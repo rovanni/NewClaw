@@ -348,6 +348,18 @@ export class MemoryManager {
         return graph.getNode(this.db, id);
     }
 
+    /**
+     * Nós cujo NOME é exatamente este texto (sem diferenciar maiúsculas ASCII, sem espaços nas pontas). As ferramentas
+     * mostram ao modelo o nome do nó, não o id (memory_search, contexto) — e o modelo passa o nome onde se pede o id
+     * (VPS, 16/11/2026). Igualdade exata, nunca semelhança: quem decide entre parecidos é o agente.
+     */
+    getNodesByName(name: string): import('./memoryTypes').MemoryNode[] {
+        const alvo = name.trim();
+        if (!alvo) return [];
+        return this.db.prepare(`SELECT * FROM memory_nodes WHERE TRIM(name) = ? COLLATE NOCASE ORDER BY id`)
+            .all(alvo) as import('./memoryTypes').MemoryNode[];
+    }
+
     getNodesByType(type: import('./memoryTypes').MemoryNode['type']): import('./memoryTypes').MemoryNode[] {
         return graph.getNodesByType(this.db, type);
     }
