@@ -105,7 +105,7 @@ export class MemoryWriteTool implements ToolExecutor {
 
     /**
      * O nó a que o agente se refere: pelo id ou pelo NOME exato que as ferramentas lhe mostram (memory_search e o contexto
-     * mostram o nome, não o id). VPS, 16/11/2026: update com id="Carro de Luciano - Peugeot 208 Allure 2014 vermelho" — o
+     * mostram o nome, não o id). VPS, 16/11/2026: update com id="Carro da Dona - Peugeot 208 Allure 2014 vermelho" — o
      * nome exato de um nó — falhou com "não encontrado"; 21/11/2026: connect/update com slugs inventados
      * ("skill_pipeline_transcricao_videos") para o nó "Pipeline de transcrição de vídeos (…)". Nos dois o modelo só acertou
      * depois de listar com memory_admin.

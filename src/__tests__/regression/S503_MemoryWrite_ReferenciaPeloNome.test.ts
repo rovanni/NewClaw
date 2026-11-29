@@ -2,8 +2,8 @@
 /**
  * TESTE DE REGRESSÃO — S503 (29/11/2026)
  *
- * VPS, 16/11/2026: `memory_write` update com id="Carro de Luciano - Peugeot 208 Allure 2014 vermelho" — o NOME exato de um
- * nó (o id era "carro_de_luciano_peugeot_208_a_<timestamp>") — falhou com "não encontrado". VPS, 21/11/2026: connect/update
+ * VPS, 16/11/2026: `memory_write` update com id="Carro da Dona - Peugeot 208 Allure 2014 vermelho" — o NOME exato de um
+ * nó (o id era "carro_da_dona_peugeot_208_all_<timestamp>") — falhou com "não encontrado". VPS, 21/11/2026: connect/update
  * com slugs inventados ("skill_transcricao_videos_1744594391", "skill_pipeline_transcricao_videos") para o nó "Pipeline de
  * transcrição de vídeos (…)", e reinforce sem id. Nos dois dias o modelo só acertou depois de listar com memory_admin.
  * Causa: memory_search e o contexto mostram ao modelo o NOME do nó, nunca o id (o id foi escondido em 03/05/2026), e o
@@ -30,7 +30,7 @@ function assert(c: boolean, m: string, d?: unknown): void {
     if (c) { console.log(`  ✅ ${m}`); passed++; } else { console.error(`  ❌ FALHOU: ${m}`, d ?? ''); failed++; }
 }
 
-const CARRO = { id: 'carro_de_luciano_peugeot_208_a_1794882282971', type: 'infrastructure' as const, name: 'Carro de Luciano - Peugeot 208 Allure 2014 vermelho', content: 'Peugeot 208 Allure 2014, vermelho.' };
+const CARRO = { id: 'carro_da_dona_peugeot_208_all_1794882282971', type: 'infrastructure' as const, name: 'Carro da Dona - Peugeot 208 Allure 2014 vermelho', content: 'Peugeot 208 Allure 2014, vermelho.' };
 const PIPELINE = { id: 'pipeline_de_transcri_o_de_v_d_1795294000000', type: 'skill' as const, name: 'Pipeline de transcrição de vídeos (yt-dlp + ffmpeg + whisper.cpp)', content: 'DUAS CAMADAS: baixar com yt-dlp, extrair o áudio com ffmpeg e transcrever com whisper.cpp.' };
 
 function montar(owner?: unknown): { db: any; mm: MemoryManager; tool: MemoryWriteTool } {
@@ -54,7 +54,7 @@ async function main(): Promise<void> {
             assert(r.success === true, 'update com o nome exato do nó → sucesso', r);
             assert(mm.getNode(CARRO.id)?.content === 'Peugeot 208 Allure 2014, vermelho, placa trocada em novembro.', 'o conteúdo do nó certo mudou');
             assert((db.prepare('SELECT COUNT(*) n FROM memory_nodes').get() as { n: number }).n === antes, 'nenhum nó novo');
-            const r2 = await tool.execute({ action: 'update', id: '  carro de luciano - peugeot 208 allure 2014 VERMELHO ', content: 'x' });
+            const r2 = await tool.execute({ action: 'update', id: '  carro da dona - peugeot 208 allure 2014 VERMELHO ', content: 'x' });
             assert(r2.success === true, 'nome com outra caixa e espaços nas pontas também resolve', r2);
         }
 
