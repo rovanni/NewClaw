@@ -63,6 +63,15 @@ export const descritorSuficienciaDoPedido: DescritorDeValidacao<DecisaoDeSuficie
     ],
     checklist: [
         'Liste como itens SOMENTE os dados específicos do usuário que a ação pedida exige e que nenhuma ferramenta descobre sozinha — por exemplo: a cidade de uma previsão do tempo, qual arquivo editar, para quem enviar. NÃO liste o que as ferramentas obtêm (cotação, notícias, a previsão em si, o conteúdo de um arquivo já indicado), nem preferências de formato ou estilo.',
+        // Produção Windows 29/11/2026: "Memorize isso!" logo depois de uma resposta virou "O que exatamente você quer que eu
+        // memorize?" — o juiz tinha a resposta inteira na conversa, mas listou "o conteúdo a memorizar" como dado faltante.
+        // Nos assistentes atuais (ChatGPT `save_memories`, LangMem `manage_memory`, Mem0) quem escreve a memória é o próprio
+        // agente, a partir da conversa; o usuário não é cobrado do texto.
+        'Conteúdo que o próprio assistente escreve a partir do que já está escrito no pedido, na conversa recente ou na memória — o que memorizar, salvar, anotar, resumir, traduzir, reenviar ou transformar — NÃO é dado faltante do usuário: o assistente o redige na execução. Pedidos como "memorize", "salva isso", "guarda essa resposta", "anota o que você disse" têm como objeto o que está escrito na conversa recente; só liste esse conteúdo como item se a conversa recente não tiver nada que possa ser esse objeto.',
+        // O mesmo juiz, 20/11/2026: "Atualmente só essas duas mesmo" — a mensagem anterior dizia "apenas de River (530) e Pi
+        // (13)" — também virou pergunta. Pesquisa (Clarify When Necessary, 2023; When to Ask, When to Answer, 2026): perguntar
+        // só enquanto há mais de uma candidata, e a pergunta nomeia as candidatas.
+        'Referência à conversa ("isso", "essas duas", "o que você disse", "a resposta anterior") se resolve pelo que está escrito na conversa recente: confere="sim", com o trecho de onde vem. Partes de uma mesma mensagem não são candidatas diferentes — "isso" logo depois de uma resposta é essa resposta. Só marque confere="nao" quando houver DUAS OU MAIS candidatas diferentes escritas na conversa e nada no pedido indicar qual; nesse caso a pergunta ao usuário cita as candidatas para ele escolher.',
         'Para cada dado: confere="sim" se o valor está no pedido, nas preferências salvas, na memória ou na conversa recente — coloque só o valor em "evidencia" e copie em "trecho" o texto LITERAL de onde ele vem; confere="nao" se ele não está em nenhum desses lugares. Nunca deduza um valor que não está escrito.',
         // Teste real 09/10: "a cidade da minha mãe" foi resolvida com a preferência "cidade padrão" — o trecho existia,
         // mas respondia a OUTRO dado.
