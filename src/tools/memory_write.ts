@@ -19,6 +19,7 @@ import { errorMessage } from '../shared/errors';
 import type { ExecutionOutcome } from '../memory/ProceduralMemoryService';
 import { classifyDomain, type DomainClassifierLLM } from '../memory/DomainRegistry';
 import { CognitiveMemoryIndex } from '../memory/CognitiveMemoryIndex';
+import { MultiLayerRetriever } from '../memory/MultiLayerRetriever';
 import type { OwnerProfileService } from '../services/OwnerProfileService';
 
 export class MemoryWriteTool implements ToolExecutor {
@@ -26,7 +27,7 @@ export class MemoryWriteTool implements ToolExecutor {
     guardaOMarcador = true as const;   // ADR-019/S463: a memória guarda <SEGREDO:nome>, nunca o valor
     description = 'Criar, atualizar, conectar, deletar ou mesclar nós na memória. REGRAS OBRIGATÓRIAS: (1) SEMPRE busque antes para evitar duplicatas. (2) SEMPRE conecte o novo nó a um nó existente no grafo (use action=connect após create, ou inclua from/relation na mesma chamada). (3) NÓS SEM CONEXÃO = GRAFO QUEBRADO. Tipos de nó: identity, preference, project, context, fact, skill, infrastructure. Relações válidas: belongs_to, owns, prefers, works_on, uses, runs_on, depends_on, contains, created, hosts. Para fatos sobre o usuário, conectar a user_identity com relação "has_trait" ou "created". Para projetos, usar tipo "project" e conectar a user_identity com "works_on" ou "owns". Para infraestrutura, usar tipo "infrastructure" e conectar a user_identity com "uses" ou ao servidor com "runs_on".';
     // ARCH-015 (S26): texto co-localizado, agregado por GoalPlanner.buildRequiredArgsReference().
-    requiredArgsHint = `- memory_write: SEMPRE forneça action (create|update|connect|delete|merge|reinforce). Para create: forneça type + name + content. Para update: forneça id + content. Para connect: forneça from + to + relation. Nunca chame memory_write sem action.
+    requiredArgsHint = `- memory_write: SEMPRE forneça action (create|update|connect|delete|merge|reinforce). Para create: forneça type + name + content. Para update: forneça id (ou o nome exato do nó, como memory_search mostra) + content. Para connect: forneça from + to + relation. Nunca invente um id: use o id que uma ferramenta devolveu ou o nome exato do nó. Nunca chame memory_write sem action.
   TIPOS DE NÓ — escolha o correto para garantir persistência:
     "fact"       → dados pessoais do usuário (portfolio, posições, watchlists, histórico). Decay muito lento. USE ESTE para dados que o usuário forneceu explicitamente.
     "preference" → preferências e configurações do usuário.
@@ -41,12 +42,12 @@ export class MemoryWriteTool implements ToolExecutor {
                 enum: ['create', 'update', 'connect', 'delete', 'merge', 'reinforce'],
                 description: 'Ação: create (novo nó), update (atualizar existente), connect (ligar dois nós), delete (remover nó), merge (mesclar duplicatas), reinforce (registrar resultado de execução de skill/strategy/rule)'
             },
-            id: { type: 'string', description: 'ID do nó. Obrigatório para update/connect/delete. Para merge: ID do nó que vai absorver.' },
+            id: { type: 'string', description: 'ID do nó — ou o NOME exato do nó, como memory_search mostra. Obrigatório para update/delete/reinforce. Para merge: o nó que vai absorver.' },
             type: { type: 'string', enum: ['identity', 'preference', 'project', 'context', 'fact', 'skill', 'infrastructure', 'trait', 'rule', 'strategy', 'knowledge'], description: 'Tipo do nó (apenas para create)' },
             name: { type: 'string', description: 'Nome do nó (create/update)' },
             content: { type: 'string', description: 'Conteúdo do nó (create/update)' },
-            from: { type: 'string', description: 'ID do nó de origem (connect)' },
-            to: { type: 'string', description: 'ID do nó de destino (connect)' },
+            from: { type: 'string', description: 'ID ou nome exato do nó de origem (connect)' },
+            to: { type: 'string', description: 'ID ou nome exato do nó de destino (connect)' },
             relation: { type: 'string', description: 'Tipo da relação (connect)' },
             merge_ids: { type: 'array', items: { type: 'string' }, description: 'Lista de IDs a mesclar no nó principal (merge). Esses nós serão removidos.' },
             domain: { type: 'string', enum: ['core_identity', 'user_modeling', 'memory_graph', 'active_context', 'skills_tools', 'governance_safety', 'cognitive_architecture'], description: 'Domínio cognitivo do nó (create/update)' },
@@ -102,6 +103,52 @@ export class MemoryWriteTool implements ToolExecutor {
         };
     }
 
+    /**
+     * O nó a que o agente se refere: pelo id ou pelo NOME exato que as ferramentas lhe mostram (memory_search e o contexto
+     * mostram o nome, não o id). VPS, 16/11/2026: update com id="Carro da Dona - Peugeot 208 Allure 2014 vermelho" — o
+     * nome exato de um nó — falhou com "não encontrado"; 21/11/2026: connect/update com slugs inventados
+     * ("skill_pipeline_transcricao_videos") para o nó "Pipeline de transcrição de vídeos (…)". Nos dois o modelo só acertou
+     * depois de listar com memory_admin.
+     *
+     * Resolve só o que é fato: id existente, ou nome igual de UM nó. Nome de dois ou mais nós, ou nada encontrado, vira
+     * erro que diz o que fazer, com as candidatas e os ids (Anthropic, "Writing effective tools for agents", 2025: nomes
+     * em vez de ids crípticos; erro com a correção acionável). Quem escolhe entre parecidas é o agente.
+     */
+    private resolverNo(ref: unknown, rotulo = 'Nó'): { node: MemoryNode } | { erro: string } {
+        const texto = typeof ref === 'string' ? ref.trim() : '';
+        const porId = texto ? this.memoryManager.getNode(texto) : undefined;
+        if (porId) return { node: porId };
+        const porNome = texto ? this.memoryManager.getNodesByName(texto) : [];
+        if (porNome.length === 1) return { node: porNome[0] };
+        const listar = (nos: MemoryNode[]) => nos.map(n => `"${n.name}" (id: ${n.id})`).join('; ');
+        if (porNome.length > 1) {
+            return { erro: `${rotulo} "${texto}": ${porNome.length} nós têm esse nome — passe o id do certo: ${listar(porNome)}.` };
+        }
+        const candidatas = this.candidatasParaReferencia(texto);
+        return {
+            erro: `${rotulo} "${texto}" não encontrado (nem como id, nem como nome exato de um nó). `
+                + (candidatas.length > 0
+                    ? `Nós parecidos na memória: ${listar(candidatas)}. Passe o id ou o nome exato de um deles.`
+                    : 'Busque com memory_search e passe o nome exato que ela mostra.'),
+        };
+    }
+
+    /** Nós com palavras da referência no nome ou no conteúdo — a mesma busca por palavras da memória (MultiLayerRetriever). */
+    private candidatasParaReferencia(texto: string): MemoryNode[] {
+        // Um id inventado tem o formato dos gerados aqui (slug_timestamp): sublinhado vira espaço e o número sai, senão o
+        // timestamp ocupa um dos termos da busca.
+        const palavras = texto.replace(/_/g, ' ').replace(/\b\d{6,}\b/g, ' ').trim();
+        if (!palavras) return [];
+        try {
+            return new MultiLayerRetriever(this.memoryManager.getDatabase()).keywordSearch(palavras, 5)
+                .slice(0, 5)
+                .map(c => this.memoryManager.getNode(c.nodeId))
+                .filter((n): n is MemoryNode => !!n);
+        } catch {
+            return [];   // a lista é ajuda; sem ela o erro ainda diz o que fazer
+        }
+    }
+
     private getCognitiveIndex(): CognitiveMemoryIndex {
         if (!this.cognitiveIndex) {
             this.cognitiveIndex = new CognitiveMemoryIndex(this.memoryManager.getDatabase());
@@ -115,24 +162,26 @@ export class MemoryWriteTool implements ToolExecutor {
      * execução vai recusá-la (nó inexistente ou protegido): perguntar sobre isso seria pedir confirmação para nada.
      */
     confirmacaoDoDono(args: Record<string, unknown>): ConfirmacaoDoDono | null {
-        const id = typeof args.id === 'string' ? args.id : '';
+        // A mesma resolução da execução (id ou nome exato): senão um "delete" pelo nome passaria sem confirmação aqui e
+        // apagaria lá.
+        if (args.action !== 'delete' && args.action !== 'merge') return null;
+        const resolvido = this.resolverNo(args.id);
+        const alvo = 'node' in resolvido ? resolvido.node : null;
         if (args.action === 'delete') {
-            if (!id || isProtectedNode(id)) return null;
-            const node = this.memoryManager.getNode(id);
-            if (!node) return null;
-            const conexoes = this.facade.countNodeEdges(id);
+            if (!alvo || isProtectedNode(alvo.id)) return null;
+            const node = alvo;
+            const conexoes = this.facade.countNodeEdges(node.id);
             return {
                 acao: 'Apagar uma informação da memória',
                 detalhes: [descreverNo(node), ...(conexoes > 0 ? [`${conexoes} ligação(ões) com outras informações saem junto`] : [])],
             };
         }
         if (args.action === 'merge' && Array.isArray(args.merge_ids)) {
-            const alvo = id ? this.memoryManager.getNode(id) : null;
-            if (!alvo || isProtectedNode(id)) return null;
+            if (!alvo || isProtectedNode(alvo.id)) return null;
             const absorvidos = (args.merge_ids as unknown[])
-                .filter((m): m is string => typeof m === 'string' && m !== id && !isProtectedNode(m))
-                .map(m => this.memoryManager.getNode(m))
-                .filter((n): n is MemoryNode => !!n);
+                .map(m => this.resolverNo(m))
+                .map(r => ('node' in r ? r.node : null))
+                .filter((n): n is MemoryNode => !!n && n.id !== alvo.id && !isProtectedNode(n.id));
             if (absorvidos.length === 0) return null;
             return {
                 acao: 'Juntar informações repetidas da memória',
@@ -370,11 +419,16 @@ export class MemoryWriteTool implements ToolExecutor {
     // ── UPDATE ────────────────────────────────────────────────
 
     private async update(args: Record<string, any>): Promise<ToolResult> {
-        const { id, name, content, domain } = args;
-        if (!id) return { success: false, output: '', error: 'update exige: id.' };
+        const { name, content, domain } = args;
+        if (!args.id) return { success: false, output: '', error: 'update exige: id (ou o nome exato do nó).' };
 
-        const node = this.memoryManager.getNode(id);
-        if (!node) return { success: false, output: '', error: `Nó "${id}" não encontrado.` };
+        const r = this.resolverNo(args.id);
+        if ('erro' in r) return { success: false, output: '', error: r.erro };
+        const node = r.node;
+        const id = node.id;
+        // A trava da identidade do dono (execute) olhou o texto passado; pelo nome, o nó resolvido pode ser o do dono.
+        const lock = this.checkOwnerLock(id, 'update', (content as string) || '');
+        if (lock) return lock;
 
         if (name) node.name = name;
         if (content) node.content = content;
@@ -393,15 +447,17 @@ export class MemoryWriteTool implements ToolExecutor {
     // ── CONNECT ────────────────────────────────────────────────
 
     private async connect(args: Record<string, any>): Promise<ToolResult> {
-        const { from, to, relation } = args;
-        if (!from || !to || !relation) {
+        const { relation } = args;
+        if (!args.from || !args.to || !relation) {
             return { success: false, output: '', error: 'connect exige: from, to, relation.' };
         }
 
-        const fromNode = this.memoryManager.getNode(from);
-        const toNode = this.memoryManager.getNode(to);
-        if (!fromNode) return { success: false, output: '', error: `Nó origem "${from}" não encontrado.` };
-        if (!toNode) return { success: false, output: '', error: `Nó destino "${to}" não encontrado.` };
+        const rFrom = this.resolverNo(args.from, 'Nó origem');
+        if ('erro' in rFrom) return { success: false, output: '', error: rFrom.erro };
+        const rTo = this.resolverNo(args.to, 'Nó destino');
+        if ('erro' in rTo) return { success: false, output: '', error: rTo.erro };
+        const fromNode = rFrom.node, toNode = rTo.node;
+        const from = fromNode.id, to = toNode.id;
 
         this.memoryManager.addEdge(from, to, relation);
 
@@ -414,15 +470,19 @@ export class MemoryWriteTool implements ToolExecutor {
     // ── DELETE ────────────────────────────────────────────────
 
     private async delete(args: Record<string, any>): Promise<ToolResult> {
-        const { id } = args;
-        if (!id) return { success: false, output: '', error: 'delete exige: id.' };
+        if (!args.id) return { success: false, output: '', error: 'delete exige: id (ou o nome exato do nó).' };
 
-        if (isProtectedNode(id as string)) {
-            return { success: false, output: '', error: `Nó protegido: "${id}" não pode ser deletado. É um núcleo cognitivo do sistema. Use action=update para modificar seu conteúdo.` };
+        if (isProtectedNode(args.id as string)) {
+            return { success: false, output: '', error: `Nó protegido: "${args.id}" não pode ser deletado. É um núcleo cognitivo do sistema. Use action=update para modificar seu conteúdo.` };
         }
 
-        const node = this.memoryManager.getNode(id);
-        if (!node) return { success: false, output: '', error: `Nó "${id}" não encontrado.` };
+        const r = this.resolverNo(args.id);
+        if ('erro' in r) return { success: false, output: '', error: r.erro };
+        const node = r.node;
+        const id = node.id;
+        if (isProtectedNode(id)) {
+            return { success: false, output: '', error: `Nó protegido: "${id}" não pode ser deletado. É um núcleo cognitivo do sistema. Use action=update para modificar seu conteúdo.` };
+        }
 
         const edgeCount = this.facade.countNodeEdges(id as string);
         this.facade.deleteNodeFull(id as string);
@@ -433,14 +493,16 @@ export class MemoryWriteTool implements ToolExecutor {
     // ── REINFORCE ─────────────────────────────────────────────
 
     private reinforce(args: Record<string, any>): ToolResult {
-        const { id, outcome, context } = args;
-        if (!id) return { success: false, output: '', error: 'reinforce exige: id (nó a reforçar).' };
+        const { outcome, context } = args;
+        if (!args.id) return { success: false, output: '', error: 'reinforce exige: id (ou o nome exato) do nó a reforçar — a skill, estratégia ou regra cujo resultado está registrando.' };
         if (!outcome || !['success', 'failure', 'partial'].includes(outcome)) {
             return { success: false, output: '', error: 'reinforce exige: outcome (success | failure | partial).' };
         }
 
-        const node = this.memoryManager.getNode(id);
-        if (!node) return { success: false, output: '', error: `Nó "${id}" não encontrado.` };
+        const r = this.resolverNo(args.id);
+        if ('erro' in r) return { success: false, output: '', error: r.erro };
+        const node = r.node;
+        const id = node.id;
 
         this.memoryManager.getProceduralMemory().recordExecution(id as string, outcome as ExecutionOutcome, context as string | undefined);
 
@@ -469,14 +531,16 @@ export class MemoryWriteTool implements ToolExecutor {
      * Safety: Never merge nodes of type 'identity' with different names.
      */
     private async merge(args: Record<string, any>): Promise<ToolResult> {
-        const { id, merge_ids } = args;
-        if (!id || !merge_ids || !Array.isArray(merge_ids) || merge_ids.length === 0) {
+        const { merge_ids } = args;
+        if (!args.id || !merge_ids || !Array.isArray(merge_ids) || merge_ids.length === 0) {
             return { success: false, output: '', error: 'merge exige: id (nó destino) e merge_ids (lista de IDs para mesclar).' };
         }
 
         // 1. Validate target
-        const target = this.memoryManager.getNode(id);
-        if (!target) return { success: false, output: '', error: `Nó destino "${id}" não encontrado.` };
+        const rTarget = this.resolverNo(args.id, 'Nó destino');
+        if ('erro' in rTarget) return { success: false, output: '', error: rTarget.erro };
+        const target = rTarget.node;
+        const id = target.id;
 
         // Safety: never merge into a protected node (core cognitive nodes are not targets for merge)
         if (isProtectedNode(id as string)) {
@@ -488,14 +552,15 @@ export class MemoryWriteTool implements ToolExecutor {
         let edgesTransferred = 0;
         let contentMerged = false;
 
-        for (const sourceId of merge_ids) {
-            if (sourceId === id) continue; // Skip self
-
-            const source = this.memoryManager.getNode(sourceId);
-            if (!source) {
-                results.push(`⚠️ "${sourceId}" não encontrado, ignorado.`);
+        for (const ref of merge_ids) {
+            const rSource = this.resolverNo(ref);
+            if ('erro' in rSource) {
+                results.push(`⚠️ ${rSource.erro} Ignorado.`);
                 continue;
             }
+            const source = rSource.node;
+            const sourceId = source.id;
+            if (sourceId === id) continue; // Skip self
 
             // 2. Safety check: never use a protected node as merge source (it would be deleted)
             if (isProtectedNode(sourceId as string)) {
