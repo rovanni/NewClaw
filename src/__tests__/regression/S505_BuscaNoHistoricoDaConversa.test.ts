@@ -38,7 +38,10 @@ function check(ok: boolean, label: string, detail = '') {
 const CONVERSA = 'telegram:u505';
 const OUTRA = 'telegram:outra-pessoa';
 const LINKS = ['https://vt.tiktok.com/AAA111/', 'https://vt.tiktok.com/BBB222/', 'https://vt.tiktok.com/CCC333/'];
-const LINK_DE_OUTRA = 'https://vt.tiktok.com/ZZZ999/';
+// A ausência do link de outra conversa é cobrada pelo id: comparar a URL como substring é o padrão que o CodeQL
+// (js/incomplete-url-substring-sanitization) acusa, mesmo em teste. O id também pega o link cortado ou partido.
+const ID_DE_OUTRA = 'ZZZ999';
+const LINK_DE_OUTRA = 'https://vt.tiktok.com/' + ID_DE_OUTRA + '/';
 const TEMAS = ['roteiro de viagem', 'impressão 3D', 'receita de pão'];
 
 function bancoComConversa(): Database.Database {
@@ -87,7 +90,7 @@ async function main() {
         for (const link of LINKS) {
             check(textos.includes(link), `acha o link antigo ${link}, gravado fora do histórico recente`, JSON.stringify(textos));
         }
-        check(!textos.includes(LINK_DE_OUTRA), 'nunca devolve mensagem de outra conversa', JSON.stringify(textos));
+        check(!textos.some(t => t.includes(ID_DE_OUTRA)), 'nunca devolve mensagem de outra conversa', JSON.stringify(textos));
         const ids = busca.trechos.flatMap(t => t.mensagens.map(m => m.mensagem.id ?? 0));
         check(ids.every((id, k) => k === 0 || id > ids[k - 1]), 'tudo sai em ordem cronológica, sem repetir mensagem', JSON.stringify(ids));
         db.close();
@@ -164,7 +167,7 @@ async function main() {
         const semConversa = await tool.execute({ query: 'links tiktok' });
         check(/Na conversa: esta chamada não sabe qual é a conversa atual/.test(semConversa.output),
             'sem contexto, diz que não sabe a conversa (não busca em todas)', semConversa.output);
-        check(!semConversa.output.includes(LINK_DE_OUTRA), 'sem contexto, nada de outra conversa', semConversa.output);
+        check(!semConversa.output.includes(ID_DE_OUTRA), 'sem contexto, nada de outra conversa', semConversa.output);
 
         tool.setContext('qualquer-chat', 'telegram', 'u505');
         const r = await tool.execute({ query: 'links dos vídeos do TikTok' });
@@ -177,7 +180,7 @@ async function main() {
         // Comparação por palavra inteira, não por substring (CodeQL js/incomplete-url-substring-sanitization).
         const palavras = r.output.split(/\s+/);
         for (const link of LINKS) check(palavras.includes(link), `o resultado leva ${link} inteiro`, r.output);
-        check(!palavras.includes(LINK_DE_OUTRA), 'o resultado não leva o link de outra conversa', r.output);
+        check(!r.output.includes(ID_DE_OUTRA), 'o resultado não leva o link de outra conversa', r.output);
         check(!/Nada encontrado nos dois lugares/.test(r.output), 'com achado na conversa, não manda parar de buscar', r.output);
 
         const nada = await tool.execute({ query: 'xilofone' });
@@ -187,7 +190,7 @@ async function main() {
         tool.setContext('outro-chat', 'telegram', 'outra-pessoa');
         const doTurno = await executarNoTurno(new AbortController().signal, () => tool.execute({ query: 'links tiktok' }), CONVERSA);
         const palavrasDoTurno = doTurno.output.split(/\s+/);
-        check(palavrasDoTurno.includes(LINKS[0]) && !palavrasDoTurno.includes(LINK_DE_OUTRA),
+        check(palavrasDoTurno.includes(LINKS[0]) && !doTurno.output.includes(ID_DE_OUTRA),
             'dentro de um turno, busca na conversa do turno, não na do último setContext', doTurno.output);
 
         tool.setContext('qualquer-chat', 'telegram', undefined);
@@ -240,7 +243,7 @@ async function main() {
         const anterior = entradas[0]?.conversa_anterior ?? '';
         const palavras = anterior.split(/\s+/);
         check(LINKS.every(l => palavras.includes(l)), 'dentro de um turno, o juiz recebe os links antigos da conversa', anterior.slice(0, 300));
-        check(!palavras.includes(LINK_DE_OUTRA), 'e nada de outra conversa', anterior.slice(0, 300));
+        check(!anterior.includes(ID_DE_OUTRA), 'e nada de outra conversa', anterior.slice(0, 300));
 
         await verificar(PEDIDO, [], 'u505');
         check((entradas[1]?.conversa_anterior ?? 'x') === '', 'fora de um turno, a entrada fica vazia (não busca em nenhuma conversa)', String(entradas[1]?.conversa_anterior));
