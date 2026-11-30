@@ -64,7 +64,8 @@ console.log('\n=== S398-3 — o juiz de suficiência recebe as skills instaladas
     assert(!!skills && skills.obrigatoria === false && skills.papel === 'contexto_da_execucao', 'o descritor declara a entrada "skills" (opcional, contexto da execução)', skills);
     assert(descritorSuficienciaDoPedido.checklist.some(c => /skill instalada já descreve como o assistente acessa/.test(c)), 'o checklist diz que acesso coberto por skill não é dado faltante');
     const orq = src('loop', 'GoalOrchestrator.ts');
-    assert(/\{ pedido, preferencias, memoria, conversa, ferramentas, skills \}/.test(orq), 'verificarSuficiencia envia as skills ao motor');
+    // ADR-045 (D4) acrescentou `conversa_anterior` entre a conversa e as ferramentas; o que este teste cobra são as skills.
+    assert(/\{ pedido, preferencias, memoria, conversa,[^}]*\bferramentas, skills \}/.test(orq), 'verificarSuficiencia envia as skills ao motor');
     // Desde S435 (21/10/2026) a fonte carrega as skills antes do resumo: o cache só era preenchido pelo AgentLoop, que roda
     // DEPOIS da suficiência — o juiz recebeu `skills: 0 chars` em 13 chamadas de 15 a 19/10.
     assert(/this\.goalOrchestrator\.setResumoDasSkills\(\(\) => \{ this\.skillLoader\.loadAll\(\); return this\.skillLoader\.getSkillSummaries\(\); \}\)/.test(src('core', 'AgentController.ts')), 'o AgentController liga o resumo ao SkillLoader (carregado e lido a cada pedido)');

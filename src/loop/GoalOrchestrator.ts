@@ -28,7 +28,8 @@ import { ProviderFactory } from '../core/ProviderFactory';
 import { MemoryManager, descreverNoDaMemoria } from '../memory/MemoryManager';
 import { ContextBuilder } from './ContextBuilder';
 import { obterMotor } from '../validation/motorPadrao';
-import { executarNoTurno } from '../shared/turnCancellation';
+import { executarNoTurno, conversaDoTurno } from '../shared/turnCancellation';
+import { formatarAchadosNaConversa } from '../memory/conversationRepository';
 import { resultadoDaTarefa } from '../shared/contratoDoTurno';
 import type { ValidationEngine } from '../validation/ValidationEngine';
 import { TIPO_SUFICIENCIA_DO_PEDIDO, type DecisaoDeSuficiencia } from '../validation/tipos/suficienciaDoPedido';
@@ -793,6 +794,15 @@ export class GoalOrchestrator {
             const conversa = (recentMessages ?? [])
                 .filter(m => m.role === 'user' || m.role === 'assistant')
                 .map(m => `${m.role === 'user' ? 'Usuário' : 'Assistente'}: ${m.content}`).join('\n');
+            // ADR-045 (D4): o que foi dito antes e já saiu da conversa recente, pela mesma busca do memory_search. Fora de um
+            // turno não há conversa conhecida, e a entrada fica vazia (nunca busca em outra conversa).
+            const chaveDaConversa = conversaDoTurno();
+            let conversaAnterior = '';
+            if (chaveDaConversa) {
+                // 5 achados, como a memória próxima do pedido logo acima: este juiz roda em todo pedido (custo, ADR-038).
+                try { conversaAnterior = formatarAchadosNaConversa(pedido, this.memory.searchMessages(chaveDaConversa, pedido, 5)); }
+                catch (e) { log.warn(`[SUFICIENCIA] busca na conversa anterior falhou — segue sem ela: ${String(e).slice(0, 160)}`); }
+            }
             const ferramentas = ToolRegistry.getEnabled().map(t => {
                 const schema = (t as unknown as { parameters?: { required?: string[]; properties?: Record<string, { description?: string }> } }).parameters;
                 const exige = (schema?.required ?? []).map(r => `${r}${schema?.properties?.[r]?.description ? ` (${schema.properties[r].description})` : ''}`);
@@ -801,7 +811,7 @@ export class GoalOrchestrator {
             let skills = '';
             try { skills = this.resumoDasSkills(); } catch { /* sem skills: o juiz decide com o resto, como antes */ }
             const r = await this.motorDeValidacao.validar<DecisaoDeSuficiencia>(TIPO_SUFICIENCIA_DO_PEDIDO,
-                { pedido, preferencias, memoria, conversa, ferramentas, skills }, { conversationId, phase: 'suficiencia', signal });
+                { pedido, preferencias, memoria, conversa, conversa_anterior: conversaAnterior, ferramentas, skills }, { conversationId, phase: 'suficiencia', signal });
             const d = r.adaptado;
             log.info(`[SUFICIENCIA] acao=${d.acao} faltando=[${d.faltando.join(' | ')}] resolvidos=[${d.resolvidos.map(x => `${x.dado}=${x.valor ?? '?'}`).join(' | ')}]${d.motivo ? ` motivo="${d.motivo.slice(0, 120)}"` : ''}`);
             return d;

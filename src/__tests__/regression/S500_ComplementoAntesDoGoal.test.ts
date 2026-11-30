@@ -99,8 +99,9 @@ function montar() {
     };
 
     const fakeAgentLoop = { process: async () => 'nunca deveria ser chamado' } as unknown as import('../../loop/AgentLoop').AgentLoop;
+    const gravados: string[] = [];               // mensagens do usuário gravadas na conversa (ADR-045)
     const fakeSession = {
-        recordUserMessage: async () => 1,
+        recordUserMessage: async (_k: unknown, texto: string) => { gravados.push(texto); return gravados.length; },
         buildContext: async () => ({ messages: [] as unknown[] }),
         recordAssistantMessage: async () => 2,
     } as unknown as import('../../session/SessionManager').SessionManager;
@@ -118,7 +119,7 @@ function montar() {
     const msg = (text: string): NormalizedMessage =>
         ({ messageId: `m${++seq}`, channel: 'telegram', userId: 'u500', userName: 'U', type: 'text', text, rawContext: {}, chatId: 'c500' });
     return {
-        db, orq, interno, goalStore, bus, msg, turnos, consumidosPeloGoal, enviados,
+        db, orq, interno, goalStore, bus, msg, turnos, consumidosPeloGoal, enviados, gravados,
         setModo: (m: Modo) => { modo = m; },
         liberar: () => liberar?.(),
         turnoParado: () => liberar !== null,
@@ -143,6 +144,8 @@ async function main() {
             'o goal do primeiro turno herdou a segunda mensagem como complemento', b.consumidosPeloGoal);
         assert(b.enviados.filter((r) => r.text === 'vídeo enviado').length === 1, 'uma única entrega', b.enviados.map((r) => r.text));
         assert(b.interno.complementosAntesDoGoal.size === 0, 'nada sobra guardado depois do turno');
+        assert(JSON.stringify(b.gravados) === JSON.stringify(['https://exemplo.test/video/123', 'Baixe e me envie esse vídeo']),
+            'ADR-045: o complemento também fica gravado na conversa, uma vez (antes: só o link ficava)', b.gravados);
         b.db.close();
     }
 
@@ -159,6 +162,8 @@ async function main() {
         assert(JSON.stringify(b.turnos) === JSON.stringify(['oi, tudo bem?', 'e a previsão do tempo?']),
             'a mensagem guardada não se perde: vira o turno seguinte, na ordem', b.turnos);
         assert(b.enviados.filter((r) => r.text === 'resposta de conversa').length === 2, 'as duas mensagens são respondidas', b.enviados.map((r) => r.text));
+        assert(JSON.stringify(b.gravados) === JSON.stringify(['oi, tudo bem?', 'e a previsão do tempo?']),
+            'ADR-045: gravado quando chegou e NÃO de novo ao ser reprocessado como órfão', b.gravados);
         b.db.close();
     }
 

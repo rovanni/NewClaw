@@ -2251,7 +2251,7 @@ export class AgentLoop {
         log.info(`[${this.ts()}] [FAST-PATH] Tool-first "${toolName}" args=${JSON.stringify(toolArgs)}`);
 
         if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
-            (tool as unknown as ContextAwareTool).setContext(channelContext.chatId || '', channelContext.channel);
+            (tool as unknown as ContextAwareTool).setContext(channelContext.chatId || '', channelContext.channel, channelContext.userId);
         }
 
         const toolResult = await tool.execute(toolArgs);
@@ -2562,7 +2562,7 @@ export class AgentLoop {
                         const tool = this.tools.get(toolCall.name);
                         if (!tool) continue;
                         if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
-                            (tool as unknown as ContextAwareTool).setContext(channelContext.chatId || '', channelContext.channel);
+                            (tool as unknown as ContextAwareTool).setContext(channelContext.chatId || '', channelContext.channel, channelContext.userId);
                         }
                         move('TOOL_REQUESTED', { step: stepCount, tool: toolCall.name, mode: 'delivery' });
                         const result = await this.proactiveRecovery.execute(toolCall.name, toolCall.arguments, (n) => this.tools.get(n) as import('./ProactiveRecovery').ToolExecutorLike | undefined, usedToolInputs, turnSignal);
@@ -2970,7 +2970,8 @@ export class AgentLoop {
                 if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
                     (tool as unknown as ContextAwareTool).setContext(
                         channelContext.chatId || '',
-                        channelContext.channel
+                        channelContext.channel,
+                        channelContext.userId
                     );
                 }
 
@@ -3850,7 +3851,8 @@ export class AgentLoop {
         if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
             (tool as unknown as ContextAwareTool).setContext(
                 channelContext.chatId || '',
-                channelContext.channel
+                channelContext.channel,
+                channelContext.userId
             );
         }
 
