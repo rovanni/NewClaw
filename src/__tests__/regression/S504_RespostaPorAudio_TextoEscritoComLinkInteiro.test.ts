@@ -31,6 +31,7 @@ function check(ok: boolean, label: string, detail = '') {
 
 const URL_DO_CASO = 'https://github.com/opensetlabs/openset-llm';
 const ESCRITO = `Achei o projeto original: ${URL_DO_CASO}. Ele roda modelos de linguagem só no processador.`;
+const FALA_ESPERADA = 'Achei o projeto original: github.com. Ele roda modelos de linguagem só no processador.';
 
 /** Troca a síntese e o ffmpeg da ferramenta; guarda o texto que iria ao sintetizador. */
 function ferramentaComSinteseFalsa() {
@@ -71,11 +72,11 @@ async function main() {
             check(result.success === true, 'envio com sucesso', JSON.stringify(result));
             check(enviados.length === 1, 'uma nota de voz enviada ao canal', String(enviados.length));
             check(result.output === ESCRITO, 'o output (a mensagem escrita) é o texto recebido, sem mudança', result.output);
-            check(result.output.includes(URL_DO_CASO), 'o texto escrito leva a URL inteira', result.output);
+            // Comparação por palavra inteira, não por substring (CodeQL js/incomplete-url-substring-sanitization).
+            check(result.output.split(/\s+/).includes(`${URL_DO_CASO}.`), 'o texto escrito leva a URL inteira', result.output);
             check(falado.length === 1, 'a síntese foi chamada uma vez', String(falado.length));
             const fala = falado[0] ?? '';
-            check(!fala.includes('https://') && !fala.includes('/opensetlabs'), 'a URL não chega crua ao sintetizador', fala);
-            check(fala.includes('github.com.'), 'a fala diz o domínio e mantém o ponto final da frase', fala);
+            check(fala === FALA_ESPERADA, 'a fala diz só o domínio, mantém o ponto final, e o resto do texto não muda', fala);
         }
 
         // ── 2. Forma do texto falado ───────────────────────────────────────────────
