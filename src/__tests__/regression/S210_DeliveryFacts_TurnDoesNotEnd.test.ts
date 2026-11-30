@@ -101,8 +101,9 @@ console.log('\n=== S210-4 — o contrato de conteúdo permanece (S201 continua v
     const retornos = SRC.match(/return \{ success: true, output: [^}]+\}/g) || [];
     assert(retornos.length > 0, 'há retornos de sucesso a inspecionar', retornos.length);
     assert(
-        retornos.every(r => /output: spokenText/.test(r)),
-        'todo retorno de sucesso devolve o texto falado como conteúdo — nunca recibo',
+        // ADR-044: o conteúdo é o texto escrito (a variável era `spokenText` antes de a fala passar a ser derivada dele).
+        retornos.every(r => /output: textoEscrito/.test(r)),
+        'todo retorno de sucesso devolve o texto escrito como conteúdo — nunca recibo',
         retornos,
     );
 }

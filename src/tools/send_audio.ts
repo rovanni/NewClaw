@@ -49,13 +49,59 @@ const DEFAULT_VOICE = 'pt-BR-AntonioNeural';
 const PIPER_MODELS_DIR = process.env.PIPER_MODELS_DIR || path.join(process.cwd(), 'models', 'piper');
 const PIPER_MODEL_FILE = 'pt-BR-razo-medium.onnx';
 
+/** Link Markdown `[rótulo](url)`: a fala diz o rótulo. */
+const LINK_MARKDOWN = /\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))+\)/g;
+/**
+ * URL solta, com esquema ou começando por `www.`. Parênteses só entram quando fecham dentro da URL (`.../Foo_(bar)`), para
+ * não engolir o ")" de uma frase entre parênteses. Pontuação no fim é da frase, não da URL (tratada abaixo).
+ */
+const URL_SOLTA = /\b(?:https?:\/\/|www\.)(?:[^\s<>"'()\[\]]|\([^\s<>"'()\[\]]*\))+/gi;
+const PONTUACAO_FINAL = /[.,;:!?]+$/;
+
+/**
+ * Texto escrito → texto para o sintetizador (ADR-044). Só forma, nunca sentido: o mesmo papel da limpeza de marcação do
+ * harness de voz (ADR-030). No lugar de uma URL, a fala diz só o domínio (D2); o texto
+ * escrito, que chega ao canal, continua com a URL inteira. Uma URL que o `URL` do Node não consegue ler fica como está —
+ * não se adivinha o domínio.
+ */
+export function textoParaFala(escrito: string): string {
+    return escrito
+        .replace(LINK_MARKDOWN, '$1')
+        .replace(URL_SOLTA, (achado) => {
+            const pontuacao = achado.match(PONTUACAO_FINAL)?.[0] ?? '';
+            const url = pontuacao ? achado.slice(0, -pontuacao.length) : achado;
+            try {
+                const host = new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`).hostname;
+                return host.replace(/^www\./i, '') + pontuacao;
+            } catch {
+                return achado;
+            }
+        })
+        // Siglas que o sintetizador soletraria.
+        .replace(/\bRIVER\b/g, 'River')
+        .replace(/\bBTC\b/g, 'Bitcoin')
+        .replace(/\bETH\b/g, 'Ethereum')
+        .replace(/\bSOL\b/g, 'Solana')
+        .replace(/\bADA\b/g, 'Cardano')
+        .replace(/\bXRP\b/g, 'Ripple')
+        .replace(/\bDOGE\b/g, 'Dogecoin')
+        .replace(/\bUSD\b/g, 'dólares')
+        .replace(/\bUSDT\b/g, 'Tether')
+        .replace(/\bMCap\b/g, 'Market cap')
+        .replace(/%/g, ' por cento')
+        .replace(/\$/g, '')
+        .replace(/[\*_`#]/g, '');
+}
+
 export class SendAudioTool implements ToolExecutor {
     name = 'send_audio';
-    description = 'Gera áudio TTS em português e envia via Telegram. Use quando o usuário pedir para ouvir, falar, narrar ou gerar áudio. NÃO chame esta ferramenta mais de uma vez por pedido.';
+    // ADR-044: o texto passado aqui também é a mensagem escrita que o usuário lê. Antes a descrição só dizia "converter em
+    // áudio", e o modelo soletrava links para a fala ("github.com, barra, ..."), que chegavam assim por escrito.
+    description = 'Gera áudio TTS em português e envia ao usuário. Use quando o usuário pedir para ouvir, falar, narrar ou gerar áudio. O texto que você passar também aparece ESCRITO na conversa, exatamente igual: escreva para leitura, com links completos (https://...) e números como se escrevem, nunca soletrados. A fala é gerada a partir desse texto (no lugar de um link, o áudio diz só o domínio). NÃO chame esta ferramenta mais de uma vez por pedido.';
     parameters = {
         type: 'object',
         properties: {
-            text: { type: 'string', description: 'Texto para converter em áudio' },
+            text: { type: 'string', description: 'Texto da resposta, escrito para leitura (links completos). Aparece igual na conversa; o áudio é gerado a partir dele.' },
             voice: { type: 'string', description: 'Voz (padrão: pt-BR-AntonioNeural)' }
         },
         required: ['text']
@@ -97,34 +143,20 @@ export class SendAudioTool implements ToolExecutor {
         const channel = this.channel;
         const conversa = `${channel}:${chatId ?? ''}`;
         const now = Date.now();
-        const spokenText = (args.text as string) || '';
+        // ADR-044: o `text` é o texto ESCRITO — é ele que volta no `output` e chega ao canal; a fala é derivada dele abaixo.
+        const textoEscrito = typeof args.text === 'string' ? args.text : '';
         const anterior = this.ultimoEnvioPorConversa.get(conversa);
-        if (anterior && anterior.texto === spokenText && now - anterior.em < SendAudioTool.MIN_INTERVAL_MS) {
+        if (anterior && anterior.texto === textoEscrito && now - anterior.em < SendAudioTool.MIN_INTERVAL_MS) {
             // Princípio das ferramentas de entrega (docs/ARCHITECTURE/FERRAMENTAS_DE_ENTREGA.md):
             // o output devolve o CONTEÚDO entregue, não o recibo da operação. O fato de o envio ter
             // sido pulado por debounce é diagnóstico — pertence ao log, não à resposta do usuário.
-            log.info('Debounced — audio already sent recently, skipping.', `textLen=${spokenText.length}`);
-            return { success: true, output: spokenText };
+            log.info('Debounced — audio already sent recently, skipping.', `textLen=${textoEscrito.length}`);
+            return { success: true, output: textoEscrito };
         }
-        let text = args.text as string;
         const voice = (args.voice as string) || DEFAULT_VOICE;
-        if (!text) return { success: false, output: '', error: 'Texto não fornecido.' };
+        if (!textoEscrito) return { success: false, output: '', error: 'Texto não fornecido.' };
 
-        // Normalize text for TTS (avoid spelling out acronyms)
-        text = text
-            .replace(/\bRIVER\b/g, 'River')
-            .replace(/\bBTC\b/g, 'Bitcoin')
-            .replace(/\bETH\b/g, 'Ethereum')
-            .replace(/\bSOL\b/g, 'Solana')
-            .replace(/\bADA\b/g, 'Cardano')
-            .replace(/\bXRP\b/g, 'Ripple')
-            .replace(/\bDOGE\b/g, 'Dogecoin')
-            .replace(/\bUSD\b/g, 'dólares')
-            .replace(/\bUSDT\b/g, 'Tether')
-            .replace(/\bMCap\b/g, 'Market cap')
-            .replace(/%/g, ' por cento')
-            .replace(/\$/g, '')
-            .replace(/[\*_`#]/g, '');
+        const fala = textoParaFala(textoEscrito);
 
         const audioDir = process.env.AUDIO_DIR || path.join(__dirname, "..", "audio");
         if (!existsSync(audioDir)) mkdirSync(audioDir, { recursive: true });
@@ -140,7 +172,7 @@ export class SendAudioTool implements ToolExecutor {
         try {
             log.info(`Generating audio with voice=${voice}...`);
             const ttsStart = Date.now();
-            const geracao = await this.generateAudio(text, voice, audioDir, timestamp);
+            const geracao = await this.generateAudio(fala, voice, audioDir, timestamp);
             rawAudioFile = geracao.file;
             fatosDaEntrega = geracao.fatos;
             log.info(`TTS done in ${Date.now() - ttsStart}ms (${path.basename(rawAudioFile)})`);
@@ -177,7 +209,7 @@ export class SendAudioTool implements ToolExecutor {
                 for (const [chave, v] of this.ultimoEnvioPorConversa) {
                     if (enviadoEm - v.em >= SendAudioTool.MIN_INTERVAL_MS) this.ultimoEnvioPorConversa.delete(chave);
                 }
-                this.ultimoEnvioPorConversa.set(conversa, { texto: spokenText, em: enviadoEm });
+                this.ultimoEnvioPorConversa.set(conversa, { texto: textoEscrito, em: enviadoEm });
             } catch (uploadError) {
                 log.error('Upload error:', errorMessage(uploadError));
                 return { success: false, output: '', error: `Upload failed: ${errorMessage(uploadError)}` };
@@ -190,13 +222,13 @@ export class SendAudioTool implements ToolExecutor {
             // áudio — canal sem reprodução, ambiente barulhento, deficiência auditiva — precisa
             // receber o conteúdo mesmo assim. E o texto já vem no idioma configurado, porque foi
             // o próprio LLM que o produziu (o Core não traduz texto fixo).
-            log.info('Audio sent', `textLen=${spokenText.length}`);
+            log.info('Audio sent', `textLen=${textoEscrito.length}`);
             // `output` continua sendo só o conteúdo (`FERRAMENTAS_DE_ENTREGA.md` §4, `S201`). O fato
             // viaja ao lado, na terceira categoria — e é ele que faz o turno não encerrar aqui, para
             // que exista um LLM depois capaz de verbalizá-lo no idioma da conversa (`ADR-007`).
             return fatosDaEntrega.length > 0
-                ? { success: true, output: spokenText, deliveryFacts: fatosDaEntrega }
-                : { success: true, output: spokenText };
+                ? { success: true, output: textoEscrito, deliveryFacts: fatosDaEntrega }
+                : { success: true, output: textoEscrito };
         } catch (error) {
             // Cleanup on error
             this.cleanupFiles([rawAudioFile, oggFile]);
