@@ -54,8 +54,12 @@ porque a mensagem era mais estranha.
 
 Ao escrever ou revisar uma ferramenta de entrega:
 
-* **`output` = conteúdo.** O texto que foi falado, o resumo do documento enviado, a descrição do que
+* **`output` = conteúdo.** O texto da resposta por áudio, o resumo do documento enviado, a descrição do que
   foi publicado. Se a ferramenta recebeu o conteúdo como argumento, é esse conteúdo que volta.
+* **Na resposta por áudio, o conteúdo é o texto escrito, e a fala é derivada dele** (`ADR-044`). O `text` do
+  `send_audio` é o que o usuário lê, com links e números inteiros. A versão para o sintetizador muda só a forma
+  (`textoParaFala`): tira a marcação, troca siglas e diz só o domínio no lugar de uma URL. Antes, o modelo escrevia
+  para o ouvido ("github.com, barra, ..."), e quem lia recebia o link cortado.
 * **Status vai para o log.** "Enviado", "pulado por debounce", "reenvio evitado", tempo de upload,
   tamanho do arquivo — tudo isso é telemetria.
 * **Caminho alternativo não muda o contrato.** Um envio pulado por deduplicação devolve o mesmo
@@ -78,4 +82,4 @@ diretamente, em lugar de construir um sistema de tradução para ele.
 ## 6. Cobertura
 
 `S201` verifica que os três caminhos do `send_audio` devolvem o conteúdo, e que nenhum deles
-devolve recibo.
+devolve recibo. `S504` verifica que o texto escrito volta com a URL inteira e que o sintetizador recebe só o domínio.
