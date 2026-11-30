@@ -49,12 +49,15 @@ export function adaptarSuficiencia(v: VereditoPadrao): DecisaoDeSuficiencia {
 
 export const descritorSuficienciaDoPedido: DescritorDeValidacao<DecisaoDeSuficiencia> = {
     tipo: TIPO_SUFICIENCIA_DO_PEDIDO,
-    pergunta: 'O pedido do usuário traz — por si mesmo, pelas preferências salvas, pela memória ou pela conversa recente — todos os dados específicos do usuário que a ação pedida exige?',
+    pergunta: 'O pedido do usuário traz — por si mesmo, pelas preferências salvas, pela memória ou pela conversa (recente ou mais antiga) — todos os dados específicos do usuário que a ação pedida exige?',
     entradas: [
         { nome: 'pedido', rotulo: 'Pedido do usuário', papel: 'objeto', obrigatoria: true },
         { nome: 'preferencias', rotulo: 'Preferências salvas do usuário', papel: 'fonte_de_verdade', obrigatoria: false },
         { nome: 'memoria', rotulo: 'Memória do usuário próxima do pedido', papel: 'fonte_de_verdade', obrigatoria: false },
         { nome: 'conversa', rotulo: 'Conversa recente (antes deste pedido)', papel: 'fonte_de_verdade', obrigatoria: false },
+        // ADR-045 (D4, teste real 30/11/2026): "Pode passar os links dos vídeos do TikTok que eu te mandei ontem à noite?" virou
+        // pergunta — os links estavam gravados, mas fora da conversa recente. Mesma ideia da memória próxima do pedido.
+        { nome: 'conversa_anterior', rotulo: 'Mensagens mais antigas desta conversa que casam com as palavras do pedido (busca por texto; pode repetir trechos da conversa recente e o próprio pedido)', papel: 'fonte_de_verdade', obrigatoria: false },
         { nome: 'ferramentas', rotulo: 'Ferramentas disponíveis e os dados que cada uma exige', papel: 'contexto_da_execucao', obrigatoria: false },
         // 14/10/2026: o mesmo pedido ("alguma novidade no meu e-mail?") foi reprovado no Windows e aprovado no Linux — mesmo
         // modelo, memória vazia nas duas. A skill gmail-himalaya existia nas duas, mas o juiz não a via e precisou adivinhar
@@ -72,7 +75,8 @@ export const descritorSuficienciaDoPedido: DescritorDeValidacao<DecisaoDeSuficie
         // (13)" — também virou pergunta. Pesquisa (Clarify When Necessary, 2023; When to Ask, When to Answer, 2026): perguntar
         // só enquanto há mais de uma candidata, e a pergunta nomeia as candidatas.
         'Referência à conversa ("isso", "essas duas", "o que você disse", "a resposta anterior") se resolve pelo que está escrito na conversa recente: confere="sim", com o trecho de onde vem. Partes de uma mesma mensagem não são candidatas diferentes — "isso" logo depois de uma resposta é essa resposta. Só marque confere="nao" quando houver DUAS OU MAIS candidatas diferentes escritas na conversa e nada no pedido indicar qual; nesse caso a pergunta ao usuário cita as candidatas para ele escolher.',
-        'Para cada dado: confere="sim" se o valor está no pedido, nas preferências salvas, na memória ou na conversa recente — coloque só o valor em "evidencia" e copie em "trecho" o texto LITERAL de onde ele vem; confere="nao" se ele não está em nenhum desses lugares. Nunca deduza um valor que não está escrito.',
+        'Para cada dado: confere="sim" se o valor está no pedido, nas preferências salvas, na memória, na conversa recente ou nas mensagens mais antigas desta conversa — coloque só o valor em "evidencia" e copie em "trecho" o texto LITERAL de onde ele vem; confere="nao" se ele não está em nenhum desses lugares. Nunca deduza um valor que não está escrito.',
+        'Quando o pedido se refere a algo dito ou enviado antes nesta conversa ("os links que te mandei ontem", "aquele arquivo de semana passada"), procure também nas mensagens mais antigas desta conversa. Se ali houver mais de uma candidata e nada no pedido indicar qual, a pergunta ao usuário cita as candidatas.',
         // Teste real 09/10: "a cidade da minha mãe" foi resolvida com a preferência "cidade padrão" — o trecho existia,
         // mas respondia a OUTRO dado.
         'O valor precisa responder EXATAMENTE ao dado pedido. Uma preferência genérica (ex.: "cidade padrão para a previsão do tempo") só vale quando o pedido não especifica outra coisa; se o pedido se refere a algo específico — a cidade de outra pessoa, um arquivo ou destinatário determinado — a preferência genérica NÃO responde, e o dado só conta como encontrado se esse valor específico estiver escrito.',
@@ -90,7 +94,7 @@ export const descritorSuficienciaDoPedido: DescritorDeValidacao<DecisaoDeSuficie
         // ADR-029 (24/10/2026): "Pode fazer?" virou um objetivo literal "Pode fazer?" — este juiz já tinha entendido, pela
         // conversa, que era criar a versão do CamScanner em Rust+HTML, mas só a decisão seguir/perguntar era usada.
         nome: 'pedido_completo',
-        instrucao: 'Reescreva o pedido do usuário como um pedido completo, que se entenda SEM a conversa: troque referências ("isso", "pode fazer?", "essa porta", "o mesmo") pelo que está ESCRITO na conversa recente, no MESMO IDIOMA do pedido. Não acrescente nada que não esteja escrito, não responda ao pedido e não invente detalhes. Se o pedido já se entende sozinho, copie-o igual.',
+        instrucao: 'Reescreva o pedido do usuário como um pedido completo, que se entenda SEM a conversa: troque referências ("isso", "pode fazer?", "essa porta", "o mesmo", "os links que te mandei") pelo que está ESCRITO na conversa recente ou nas mensagens mais antigas desta conversa, no MESMO IDIOMA do pedido. Não acrescente nada que não esteja escrito, não responda ao pedido e não invente detalhes. Se o pedido já se entende sozinho, copie-o igual.',
     }],
     raciocinio: 'livre',   // respeita o provedor e o modelo: com think:false o glm-5.3 escrevia ~25 mil chars de análise no CONTEÚDO (produção 10/10)
     semVeredito: 'liberar',   // ADR-015: sem veredito não bloqueia o pedido

@@ -322,7 +322,8 @@ export class MemoryManager {
         return conv.getRecentMessages(this.db, conversationId, limit);
     }
 
-    searchMessages(conversationId: string, query: string, limit: number = 6) {
+    /** ADR-045 — mensagens gravadas desta conversa que casam com a busca (inclusive as que saíram do contexto). */
+    searchMessages(conversationId: string, query: string, limit: number = 12) {
         return conv.searchMessages(this.db, conversationId, query, limit);
     }
 

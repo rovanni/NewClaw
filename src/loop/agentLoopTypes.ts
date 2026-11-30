@@ -3,7 +3,8 @@ import { EvidenceItem, GroundingState, ClaimVerdict } from './ObserverValidator'
 
 /** Duck-type para ferramentas que suportam injeção de contexto de canal */
 export interface ContextAwareTool {
-    setContext(chatId: string, channel?: string): void;
+    /** `userId` identifica a conversa (`canal:usuário`, ADR-045); ferramentas que não precisam dele o ignoram. */
+    setContext(chatId: string, channel?: string, userId?: string): void;
 }
 
 export interface ToolResult {

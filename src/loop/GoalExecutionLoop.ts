@@ -2721,7 +2721,7 @@ export class GoalExecutionLoop {
             this.toolRegistry.get(name) as ToolExecutorLike | undefined;
         const toolInstance = registered;
         if (typeof (toolInstance as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
-            (toolInstance as unknown as ContextAwareTool).setContext(channelContext.chatId, channelContext.channel);
+            (toolInstance as unknown as ContextAwareTool).setContext(channelContext.chatId, channelContext.channel, channelContext.userId);
         }
         // ADR-025: um passo DIRETO do objetivo não tem um modelo para acompanhar um comando em segundo plano — aguarda o fim
         // (enquanto o comando trabalha; teto do objetivo e "Parar" continuam valendo).

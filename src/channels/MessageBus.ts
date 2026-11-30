@@ -31,6 +31,9 @@ import type { GoalOrchestrator } from '../loop/GoalOrchestrator';
 
 const log = createLogger('MessageBus');
 
+/** Marca, em `metadata`, a mensagem cujo texto já foi gravado na conversa (complemento órfão reprocessado, ADR-045). */
+export const MENSAGEM_JA_GRAVADA = 'mensagemJaGravada';
+
 /**
  * Rótulo curto e seguro de um anexo, para compor os fatos que vão ao Core.
  * Sem `fileName` (Telegram não manda em foto), o tipo já identifica o suficiente.
@@ -340,6 +343,16 @@ export class MessageBus {
     }
 
     /**
+     * Grava a mensagem do usuário na conversa (transcript e tabela `messages`). Um só lugar para o turno normal e para o
+     * complemento de objetivo (ADR-045). ADR-033: `cliente` (informativo, nenhuma decisão depende dele) fica registrado.
+     */
+    private async gravarMensagemDoUsuario(msg: NormalizedMessage): Promise<void> {
+        if (msg.metadata?.[MENSAGEM_JA_GRAVADA] === true) return;
+        const cliente = typeof msg.metadata?.cliente === 'string' ? msg.metadata.cliente : undefined;
+        await this.sessionManager.recordUserMessage({ channel: msg.channel, userId: msg.userId }, msg.text, cliente ? { cliente } : undefined);
+    }
+
+    /**
      * Portão de entrada: deduplica, envia ACK se necessário e enfileira.
      * Retorna imediatamente — o processamento real ocorre em background via ConversationQueueManager.
      */
@@ -426,6 +439,12 @@ export class MessageBus {
             const guardadoNoTurno = !capturedGoal
                 && this.goalOrchestrator.guardarComplementoDoTurnoEmAndamento(msg.channel, msg.userId, msg.text);
             if (capturedGoal || guardadoNoTurno) {
+                // ADR-045 (achado 2): o complemento é mensagem do usuário como outra qualquer e entra no histórico da
+                // conversa. Antes, só o objetivo daquele momento o via; um link mandado assim sumia para os turnos
+                // seguintes (VPS, 29/11/2026 23:58). Falha ao gravar não derruba o complemento: o objetivo já o tem.
+                // Sem await: gravar pode compactar a conversa (chamada de modelo), e o "Anotado" não espera por isso.
+                void this.gravarMensagemDoUsuario(msg).catch(err =>
+                    log.warn('complemento_nao_gravado', `${errorMessage(err)}`, { queueId, correlationId }));
                 if (adapter) {
                     await adapter.send(
                         { text: '📎 Anotado — vou considerar isso no que já está em andamento.', format: 'plain' },
@@ -563,6 +582,8 @@ export class MessageBus {
                 // órfã/push direto de cada adapter (mesmo mecanismo de qualquer resposta tardia).
                 rawContext: crypto.randomUUID(),
                 chatId: msg.chatId,
+                // ADR-045: cada complemento já foi gravado na conversa quando chegou; reprocessar não grava de novo.
+                metadata: { [MENSAGEM_JA_GRAVADA]: true },
             };
             await this.processMessage(syntheticMsg);
         } catch (err) {
@@ -617,8 +638,7 @@ export class MessageBus {
 
             // 3. Text processing through AgentLoop
             // ADR-033: `cliente` (informativo, nenhuma decisão depende dele) fica registrado na mensagem da conversa.
-            const clienteDaMensagem = typeof msg.metadata?.cliente === 'string' ? msg.metadata.cliente : undefined;
-            await this.sessionManager.recordUserMessage(sessionKey, msg.text, clienteDaMensagem ? { cliente: clienteDaMensagem } : undefined);
+            await this.gravarMensagemDoUsuario(msg);
             const startTime = Date.now();
             log.info('processing_start', `User: ${msg.text.slice(0, 80)}`, { channel: msg.channel, userId: msg.userId, correlationId });
 
@@ -639,10 +659,12 @@ export class MessageBus {
                 // As mesmas mensagens, pela mesma regra, que o agente recebe (ContextBudget) — antes, as 4 últimas
                 // cortadas em 400 caracteres sem aviso: o pedido de uma ementa de 1.584 caracteres terminava em
                 // "poderia criar a aula 01" e chegava ao juiz de suficiência sem ele (VPS, 03/11/2026, S468).
+                // Complemento órfão reprocessado (ADR-045): o texto já estava gravado antes da resposta do turno anterior,
+                // então a última entrada NÃO é a mensagem atual — cortá-la tiraria do contexto essa resposta.
+                const atualFoiGravadaAgora = msg.metadata?.[MENSAGEM_JA_GRAVADA] !== true;
+                const conversaGravada = transcriptEntries.filter(m => m.role === 'user' || m.role === 'assistant');
                 recentSessionMessages = historicoNoOrcamento(
-                    transcriptEntries
-                        .filter(m => m.role === 'user' || m.role === 'assistant')
-                        .slice(0, -1) // sem a mensagem atual
+                    (atualFoiGravadaAgora ? conversaGravada.slice(0, -1) : conversaGravada) // sem a mensagem atual
                         .map(m => ({ role: m.role as string, content: m.content })),
                     DEFAULT_BUDGET,
                 );
