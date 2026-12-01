@@ -6,12 +6,12 @@
  */
 
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
-import { SchedulerService } from '../services/SchedulerService';
+import { SchedulerService, ehDataUnica } from '../services/SchedulerService';
 import { errorMessage } from '../shared/errors';
 
 export class ScheduleTool implements ToolExecutor {
     name = 'schedule';
-    description = 'Agendar mensagens recorrentes para o usuário. Exemplos: "me mande previsão do tempo às 8h, 12h e 18h", "todo dia às 9h me mande cotação de BTC e ETH", "agende relatório de cripto às 7:30". Ações: create (criar agendamento), list (listar agendamentos), delete (remover), toggle (ativar/desativar).';
+    description = 'Agendar mensagens recorrentes ou lembretes de uma vez só para o usuário. Exemplos: "me mande previsão do tempo às 8h, 12h e 18h", "todo dia às 9h me mande cotação de BTC e ETH", "me lembra de pagar a conta dia 03/12/2026 às 10h" (lembrete de data única: dispara uma vez e se desativa). Ações: create (criar agendamento), list (listar agendamentos), delete (remover), toggle (ativar/desativar).';
     parameters = {
         type: 'object',
         properties: {
@@ -21,9 +21,15 @@ export class ScheduleTool implements ToolExecutor {
                 description: 'Ação: create (novo agendamento), list (listar), delete (remover), toggle (ativar/desativar)'
             },
             label: { type: 'string', description: 'Nome/descrição do agendamento (create)' },
-            time: { type: 'string', description: 'Horários. Todo dia: lista só de horários com o mesmo minuto ("8h, 12h, 18h", "8:30", "7:30 e 19:30"). Dia da semana, dia do mês, mês ou intervalo: expressão cron de 5 campos, "minuto hora dia-do-mês mês dia-da-semana" (ex.: "0 9 * * 1" = segundas às 9h; "*/15 * * * *" = a cada 15 min; dia da semana 0 ou 7 = domingo).' },
+            // `time: 9` (número), que o `parseTimeInput` tolera desde 18/11/2026, passa a ser recusado no despacho pela validação
+            // de tipo (ADR-046), com a mensagem pedindo texto. Tipo-lista (`['string', 'number']`) não serve: o Gemini manda o
+            // esquema como está, e o formato dele aceita um tipo só. Nos goals das duas produções, `time` nunca veio número.
+            time: { type: 'string', description: 'Horários. Todo dia: lista só de horários com o mesmo minuto ("8h, 12h, 18h", "8:30", "7:30 e 19:30"). Dia da semana, dia do mês, mês ou intervalo: expressão cron de 5 campos, "minuto hora dia-do-mês mês dia-da-semana" (ex.: "0 9 * * 1" = segundas às 9h; "*/15 * * * *" = a cada 15 min; dia da semana 0 ou 7 = domingo). Uma vez só, numa data: "AAAA-MM-DD HH:MM" na hora local (ex.: "2026-12-03 10:00"), ou ISO 8601 com fuso ("2026-12-03T10:00:00-03:00"). Cron com dia e mês fixos se repete todo ano: para uma data só, use a data.' },
             type_action: { type: 'string', description: 'Tipo: weather, crypto, custom (create)' },
-            params: { type: 'string', description: 'Parâmetros extras em JSON (create)' },
+            // ADR-046 (teste real, 30/11/2026): o modelo mandou `params` como objeto em 4 de 4 chamadas, quando o esquema pedia
+            // texto JSON; cada vez custou um ciclo, e numa delas o planejador desistiu do agendador. Decisão da operadora: o
+            // contrato é o objeto, que a ferramenta grava como JSON.
+            params: { type: 'object', description: 'Parâmetros do agendamento (create). Para lembrete ou mensagem: {"message": "texto do aviso"}' },
             task_id: { type: 'number', description: 'ID da tarefa (delete/toggle)' },
             active: { type: 'boolean', description: 'Ativar ou desativar (toggle)' }
         },
@@ -63,12 +69,24 @@ export class ScheduleTool implements ToolExecutor {
                 const cronExpr = this.scheduler.parseTimeInput(args.time);
                 if (!cronExpr) return {
                     success: false, output: '',
-                    error: `Horário não aceito: "${args.time}". Formatos aceitos: lista só de horários, todo dia, com o mesmo minuto ("8h, 12h, 18h", "8:30"); ou expressão cron de 5 campos ("0 9 * * 1" = segundas às 9h). Horários com minutos diferentes precisam de um agendamento cada.`,
+                    error: `Horário não aceito: "${args.time}". Formatos aceitos: lista só de horários, todo dia, com o mesmo minuto ("8h, 12h, 18h", "8:30"); ou expressão cron de 5 campos ("0 9 * * 1" = segundas às 9h); ou uma vez só, numa data, "AAAA-MM-DD HH:MM" na hora local ("2026-12-03 10:00") ou ISO 8601 com fuso ("2026-12-03T10:00:00-03:00"). Horários com minutos diferentes precisam de um agendamento cada.`,
                 };
 
+                // O tipo (objeto) já foi conferido no despacho (`validateToolArgs`). Aqui confere de novo, para quem chama a
+                // ferramenta direto: o disparo faz `JSON.parse` do que foi gravado, e texto solto ("Lembrete: pagar…", teste
+                // real de 30/11/2026) cairia na hora de avisar, sem enviar nada.
+                const params = args.params;
+                if (params !== undefined && params !== null && (typeof params !== 'object' || Array.isArray(params))) return {
+                    success: false, output: '',
+                    error: `"params" precisa ser um objeto, ex.: {"message": "Pagar a conta"}; veio ${Array.isArray(params) ? 'lista' : typeof params === 'string' ? 'texto' : typeof params}. Nada foi feito.`,
+                };
+
+                // Sem `type_action`, o tipo sai do rótulo; o `params` que veio vale (antes era descartado e a mensagem do
+                // modelo sumia, revisão da ADR-046).
+                const doRotulo = this.scheduler.parseActionType(args.label || String(args.time));
                 const actionInfo = args.type_action
-                    ? { action_type: args.type_action, action_params: args.params || '{}' }
-                    : this.scheduler.parseActionType(args.label || args.time);
+                    ? { action_type: args.type_action, action_params: params ? JSON.stringify(params) : '{}' }
+                    : { action_type: doRotulo.action_type, action_params: params ? JSON.stringify(params) : doRotulo.action_params };
 
                 const label = args.label || `Agendamento ${actionInfo.action_type}`;
 
@@ -79,12 +97,13 @@ export class ScheduleTool implements ToolExecutor {
                 );
 
                 const timeDesc = this.scheduler.describeCron(cronExpr);
+                const umaVez = ehDataUnica(cronExpr);
                 // ADR-028 (18/11/2026): o recibo diz o que ficou gravado, com o horário que vai valer. Caso real
                 // (instância isolada, Bonsai 27B): o pedido era "toda segunda às 9h", a tarefa nasceu diária, o objetivo
                 // terminou em falha e a resposta não contava que a tarefa diária tinha ficado ativa.
                 return {
                     success: true,
-                    output: `✅ Agendamento criado!\n📋 ID: #${task.id}\n🏷️ ${label}\n⏰ ${timeDesc}\n📌 Tipo: ${actionInfo.action_type}\n\nVou te enviar automaticamente nesses horários!`,
+                    output: `✅ Agendamento criado!\n📋 ID: #${task.id}\n🏷️ ${label}\n⏰ ${timeDesc}\n📌 Tipo: ${actionInfo.action_type}\n\n${umaVez ? 'Vou te avisar nesse horário, uma vez só; depois o lembrete fica desativado na lista.' : 'Vou te enviar automaticamente nesses horários!'}`,
                     alteracao: `Criou o agendamento "${label}" (#${task.id}), ativo: ${timeDesc}`,
                 };
             }

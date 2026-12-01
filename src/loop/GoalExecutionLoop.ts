@@ -66,6 +66,7 @@ import type { EvidenceItem } from './ObserverValidator';
 import type { SessionManager } from '../session/SessionManager';
 import { parseSessionKey } from '../session/SessionKeyFactory';
 import { errorMessage } from '../shared/errors';
+import { agoraParaOPlanejador } from '../shared/horaLocal';
 
 const log = createLogger('GoalExecutionLoop');
 
@@ -3927,7 +3928,9 @@ export class GoalExecutionLoop {
      * (Inlined de GoalContextualizer para reduzir fragmentação.)
      */
     private async contextualize(goal: Goal, cycleNumber: number, priorFeedback?: string): Promise<string> {
-        const parts: string[] = [];
+        // ADR-046 (teste real, 30/11/2026): sem o instante atual, "Me avisa amanhã às 15h30" virou um passo `exec_command`
+        // com Python só para descobrir a data de amanhã — parado pelo modo SAFE. O relógio é fato medido: vai primeiro.
+        const parts: string[] = [agoraParaOPlanejador()];
 
         // Memória semântica relevante ao objetivo
         try {
