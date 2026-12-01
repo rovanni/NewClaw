@@ -195,7 +195,7 @@ export class WorkflowEngine {
             // recusa a chamada, em vez de ser ignorado sem aviso).
             const erroDosArgumentos = validateToolArgs(tool as unknown as { parameters?: unknown }, txn.params as Record<string, unknown>);
             const result = erroDosArgumentos
-                ? { success: false, output: '', error: erroDosArgumentos }
+                ? { success: false, output: '', error: erroDosArgumentos, argumentosRecusados: true as const } // ADR-047
                 : await tool.execute(txn.params as Record<string, any>);
             const finalStatus = result.success ? 'completed' : 'failed';
             this.updateStatus(txnId, finalStatus);
@@ -209,6 +209,7 @@ export class WorkflowEngine {
                 output: result.output ?? '',
                 decision: 'approved',
                 error: result.error,
+                ...('argumentosRecusados' in result && result.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
                 artifactPaths: result.artifactPaths,
                 ...(result.alteracao ? { alteracao: result.alteracao } : {}),
                 continuationCtx: {

@@ -12,7 +12,6 @@
 
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
-import { permissionRegistry } from '../core/PermissionRegistry';
 import { ToolRegistry } from '../core/ToolRegistry';
 import type { MemoryManager } from './MemoryManager';
 import type { AttemptOutcome, BlockerKind, IntentCategory } from '../shared/domainTypes';
@@ -99,6 +98,12 @@ interface PatternAggRow {
     failure_rate: number;
     top_fix: string | null;
 }
+
+// ── Fatos de ambiente (ADR-047, D3-b) ──────────────────────────────────
+// Os únicos textos de `findHardConstraints` que podam o plano (RiskAnalyzer). Comparados por igualdade, nunca por regex
+// sobre o texto: a restrição de taxa de falha leva um `top_fix` livre que pode citar "pip install" e não pode podar nada.
+export const RESTRICAO_PIP_PEP668 = `NÃO use 'pip install' direto — bloqueado pelo sistema operacional (PEP 668). Use venv isolado ou alternativa sem pip.`;
+export const RESTRICAO_VENV_INDISPONIVEL = `NÃO use 'python3 -m venv' — ensurepip indisponível neste ambiente. Use pandoc, marp ou outra abordagem.`;
 
 // ── ReflectionMemory ───────────────────────────────────────────────────
 
@@ -260,11 +265,11 @@ export class ReflectionMemory {
     private environmentWorkaroundForPattern(pattern: string): string | null {
         // PEP 668 / pip bloqueado
         if (/environment_limit|pep.?668|externally.managed/i.test(pattern)) {
-            return `NÃO use 'pip install' direto — bloqueado pelo sistema operacional (PEP 668). Use venv isolado ou alternativa sem pip.`;
+            return RESTRICAO_PIP_PEP668;
         }
         // venv / ensurepip ausente
         if (/ensurepip|python3.?venv/i.test(pattern)) {
-            return `NÃO use 'python3 -m venv' — ensurepip indisponível neste ambiente. Use pandoc, marp ou outra abordagem.`;
+            return RESTRICAO_VENV_INDISPONIVEL;
         }
         return null;
     }
@@ -273,7 +278,7 @@ export class ReflectionMemory {
      * Converte um padrão de falha em texto de constraint para o planner.
      * Retorna null se o padrão não mapear para uma constraint conhecida.
      */
-    private patternToConstraint(pattern: string, toolUsed: string, topFix: string | null): string | null {
+    private patternToConstraint(pattern: string, toolUsed: string, topFix: string | null, failures: number, total: number, failureRate: number): string | null {
         // ARCH-005: fatos de ambiente conhecidos a priori (não estatística de falha) —
         // separados explicitamente do restante do método, que é sobre INFERÊNCIA a partir de
         // taxa de falha observada. O gatilho (chamado só quando getHardFailurePatterns já
@@ -285,21 +290,14 @@ export class ReflectionMemory {
         const environmentWorkaround = this.environmentWorkaroundForPattern(pattern);
         if (environmentWorkaround) return environmentWorkaround;
 
-        // Ferramentas core nunca devem ser bloqueadas por constraints duras em SAFE/DEVELOPER.
-        // Em GOD mode (bypass_reflection_constraints=true), exec_command pode receber constraints
-        // reais — mas o RiskAnalyzer as marcará como [CONSTRAINT-BYPASSED] sem enforceá-las.
-        // SAFE/DEVELOPER: exec_command permanece protegido de hard-block por CORE_TOOLS.
-        const bypassMode = permissionRegistry.can('bypass_reflection_constraints');
-        const CORE_TOOLS = new Set(
-            bypassMode
-                ? ['read', 'write', 'edit', 'memory_search', 'memory_write', 'list_workspace', 'send_document', 'send_audio']
-                : ['read', 'write', 'edit', 'exec_command', 'memory_search', 'memory_write', 'list_workspace', 'send_document', 'send_audio']
-        );
-        if (CORE_TOOLS.has(toolUsed)) return null;
-        // Tool que falhou 100% das vezes
+        // ADR-047 (D3-b, 01/12/2026): a taxa de falha de uma ferramenta é EVIDÊNCIA para o planejador, não poda — o
+        // RiskAnalyzer não tira mais ferramenta do plano por ela. Por isso saiu a isenção das ferramentas "core" (read,
+        // write, exec_command…): ela existia para elas nunca serem PODADAS; sem poda, isentá-las só escondia do planejador um
+        // fato que as ferramentas dedicadas mostravam, e empurrava o plano para o caminho genérico (exec_command).
+        // O texto diz a taxa medida, não "100%" (o corte é ≥90%).
         if (toolUsed && toolUsed !== 'unknown' && toolUsed !== 'agentloop') {
-            const hint = topFix ? ` Alternativa: ${topFix}` : '';
-            return `A ferramenta '${toolUsed}' falhou em 100% das tentativas recentes.${hint}`;
+            const hint = topFix ? ` Alternativa registrada: ${topFix}` : '';
+            return `A ferramenta '${toolUsed}' falhou em ${Math.round(failureRate * 100)}% (${failures}/${total}) das execuções dos últimos 7 dias nesta versão.${hint}`;
         }
         return null;
     }
@@ -369,7 +367,10 @@ export class ReflectionMemory {
 
     /**
      * "Existem restrições duras (falha quase garantida) relevantes para as
-     * ferramentas deste plano?" Usada por RiskAnalyzer.analyze() ANTES de
+     * ferramentas deste plano?" ADR-047 (D3-b): o resultado tem dois tipos — fato de ambiente (PEP 668, venv), que o
+     * RiskAnalyzer ainda poda, e taxa de falha da ferramenta, que é só evidência no prompt do planejador (plano e
+     * replano). Recusa de argumento no despacho não entra aqui: não é gravada (GoalExecutionLoop.handleBlockedOutcome).
+     * Usada por RiskAnalyzer.analyze() ANTES de
      * executar — substitui a chamada que passava texto livre do objetivo do
      * usuário como se fosse uma chave técnica (achado crítico da auditoria).
      * Mesmo threshold (90%) e mesma supressão por sucesso recente de sempre —
@@ -382,6 +383,7 @@ export class ReflectionMemory {
                 const versao = this.versaoAtual(tool);
                 const row = this.db.prepare(`
                     SELECT tool_used, COUNT(*) AS total,
+                           SUM(CASE WHEN approved = 0 THEN 1 ELSE 0 END) AS failures,
                            CAST(SUM(CASE WHEN approved = 0 THEN 1 ELSE 0 END) AS REAL) / COUNT(*) AS failure_rate,
                            (SELECT suggested_fix FROM reflection_annotations r2
                             WHERE r2.tool_used = r1.tool_used AND r2.approved = 0 AND r2.suggested_fix IS NOT NULL
@@ -406,12 +408,12 @@ export class ReflectionMemory {
                         WHERE r3.tool_used = r1.tool_used
                           AND r3.approved = 1 AND r3.outcome IS NOT 'partial' AND r3.created_at > datetime('now', '-3 hours')
                       ) = 0
-                `).get({ versao, tool }) as { tool_used: string; total: number; failure_rate: number; top_fix: string | null; recent_failure_type: string | null; recent_pattern: string | null } | undefined;
+                `).get({ versao, tool }) as { tool_used: string; total: number; failures: number; failure_rate: number; top_fix: string | null; recent_failure_type: string | null; recent_pattern: string | null } | undefined;
                 if (!row) continue;
                 // patternToConstraint() já casa a string literal 'environment_limit' (e
                 // variações) via regex — passar failure_type real (quando disponível) ou o
                 // pattern legado mais recente como fallback reaproveita a função inalterada.
-                const constraint = this.patternToConstraint(row.recent_failure_type ?? row.recent_pattern ?? '', row.tool_used, row.top_fix);
+                const constraint = this.patternToConstraint(row.recent_failure_type ?? row.recent_pattern ?? '', row.tool_used, row.top_fix, row.failures, row.total, row.failure_rate);
                 if (constraint) constraints.push(constraint);
             }
             return constraints;

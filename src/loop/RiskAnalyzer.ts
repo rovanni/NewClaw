@@ -15,7 +15,7 @@
 
 import { createLogger } from '../shared/AppLogger';
 import { ToolRegistry } from '../core/ToolRegistry';
-import { ReflectionMemory } from '../memory/ReflectionMemory';
+import { ReflectionMemory, RESTRICAO_PIP_PEP668, RESTRICAO_VENV_INDISPONIVEL } from '../memory/ReflectionMemory';
 import { ProviderFactory, LLMMessage } from '../core/ProviderFactory';
 import { CapabilityRegistry } from '../core/CapabilityRegistry';
 import { permissionRegistry } from '../core/PermissionRegistry';
@@ -298,10 +298,12 @@ export class RiskAnalyzer {
 
         const risks: string[] = [];
 
-        // ── 0. Constraints duras do ReflectionMemory (cirurgia seletiva) ────
-        // Ferramentas com ≥90% de falha recente viram proibições absolutas.
-        // Em DEVELOPER/GOD mode: constraints ainda são registradas no log para rastreabilidade,
-        // mas não bloqueiam nem removem steps — o agente tem autonomia para tentar mesmo assim.
+        // ── 0. Constraints do ReflectionMemory ────
+        // ADR-047 (D3-b, 01/12/2026): a falha ≥90% de uma ferramenta é EVIDÊNCIA — o planejador já a recebe no prompt
+        // (plano e replano, GoalPlanner) e decide; aqui ela só vai para o log. Antes ela tirava a ferramenta do plano, e a
+        // poda se travava: só caía com um sucesso recente, que a ferramenta podada não tinha como ter. Só os fatos de
+        // ambiente (PEP 668, venv) continuam podando — são limites do sistema, não estatística de falha.
+        // Modo GOD: nem esses podam (bypass_reflection_constraints), só ficam registrados.
         // S3a: "Para as ferramentas deste plano, existem falhas recorrentes de alta
         // confiança que deveriam virar constraint?" — antes passava texto livre do
         // objetivo do usuário como se fosse chave técnica (achado crítico da auditoria);
@@ -309,11 +311,19 @@ export class RiskAnalyzer {
         const planTools = plan.map(s => s.toolName).filter((t): t is string => Boolean(t));
         const bypassConstraints = permissionRegistry.can('bypass_reflection_constraints');
         const constraints = this.reflectionMemory.findHardConstraints(planTools);
+        // ADR-047: a poda precisa chegar ao chamador. Antes, o plano podado só valia se o revisor LLM também ajustasse
+        // (`planAdjusted` vinha só dele) — o GoalExecutionLoop seguia com o plano cru e a poda ficava só no log
+        // (goal_1796088720826_i2c58, 30/11/2026: "pruned 1 step(s)" e o passo continuou no plano).
+        let podado = false;
         if (constraints.length > 0) {
             for (const c of constraints) {
-                risks.push(bypassConstraints
-                    ? `[CONSTRAINT-BYPASSED:${permissionRegistry.getMode()}] ${c}`
-                    : `[CONSTRAINT] ${c}`
+                // ADR-047: `[CONSTRAINT]` só para o que poda (fato de ambiente); a taxa de falha é evidência e sai como tal.
+                const deAmbiente = c === RESTRICAO_PIP_PEP668 || c === RESTRICAO_VENV_INDISPONIVEL;
+                risks.push(!deAmbiente
+                    ? `[EVIDÊNCIA] ${c}`
+                    : bypassConstraints
+                        ? `[CONSTRAINT-BYPASSED:${permissionRegistry.getMode()}] ${c}`
+                        : `[CONSTRAINT] ${c}`
                 );
             }
 
@@ -332,6 +342,7 @@ export class RiskAnalyzer {
                     }
                     log.warn(`[RiskAnalyzer] goal=${goal.id} pruned ${plan.length - prunedPlan.length} step(s) violating constraint: ${violatedConstraint}`);
                     plan = prunedPlan;
+                    podado = true;
                 }
             } else {
                 log.info(`[RiskAnalyzer] goal=${goal.id} constraints bypassed (mode=${permissionRegistry.getMode()}): ${constraints.length} constraint(s) ignored`);
@@ -562,10 +573,10 @@ export class RiskAnalyzer {
             const names = invalidTools.map(s => s.toolName).join(', ');
             const blockReason = `Plano contém apenas tools inválidas: ${names}`;
             log.warn(`[RiskAnalyzer] goal=${goal.id} BLOCKED — no viable tools`);
-            return { risks, adjustedPlan: finalPlan, planAdjusted: llmResult.planAdjusted, blocked: true, blockReason };
+            return { risks, adjustedPlan: finalPlan, planAdjusted: llmResult.planAdjusted || podado, blocked: true, blockReason };
         }
 
-        const planAdjusted = llmResult.planAdjusted;
+        const planAdjusted = llmResult.planAdjusted || podado;
         if (risks.length > 0) {
             log.info(`[RiskAnalyzer] goal=${goal.id} risks=${risks.length} planAdjusted=${planAdjusted}`);
         }
@@ -605,44 +616,32 @@ export class RiskAnalyzer {
     }
 
     /**
-     * Remove do plano os steps que violam constraints de ferramentas proibidas.
+     * Remove do plano os steps de exec_command que violam um fato de ambiente (PEP 668, venv indisponível).
      * Retorna o plano podado e a primeira constraint violada encontrada (para log).
      *
-     * Em vez de bloquear o goal inteiro quando um step usa web_search (por exemplo),
-     * apenas esse step é removido do plano, preservando os demais.
-     * Bloqueio total só ocorre se o plano ficar completamente vazio após a poda.
+     * ADR-047 (D3-b): a poda por NOME de ferramenta ("a ferramenta 'X' falhou em N%") saiu — é estatística de falha,
+     * evidência para o planejador, não limite do sistema. Bloqueio total só ocorre se o plano ficar vazio após a poda.
      */
     private pruneConstrainedSteps(plan: PlanStep[], constraints: string[]): {
         prunedPlan: PlanStep[];
         violatedConstraint: string | null;
     } {
-        const prohibitedTools = new Set<string>();
         let violatedConstraint: string | null = null;
 
-        for (const constraint of constraints) {
-            const toolMatch = constraint.match(/'([a-z][a-z0-9_]*)'/i);
-            if (toolMatch) {
-                const toolName = toolMatch[1];
-                if (plan.some(s => s.toolName === toolName)) {
-                    prohibitedTools.add(toolName);
-                    violatedConstraint ??= constraint;
-                }
-            }
-        }
-
         // Casos especiais via args de exec_command
-        const cmdConstraints: Array<{ pattern: RegExp; cmdPattern: RegExp; constraint: string }> = [];
+        // ADR-047: só os fatos de ambiente, por igualdade com os textos que a ReflectionMemory emite — a restrição de taxa
+        // de falha pode citar "pip install" no top_fix e não pode podar nada.
+        const cmdConstraints: Array<{ cmdPattern: RegExp; constraint: string }> = [];
         for (const constraint of constraints) {
-            if (/pip install/i.test(constraint)) {
-                cmdConstraints.push({ pattern: /pip install/i, cmdPattern: /pip\s+install/i, constraint });
+            if (constraint === RESTRICAO_PIP_PEP668) {
+                cmdConstraints.push({ cmdPattern: /pip\s+install/i, constraint });
             }
-            if (/python3 -m venv/i.test(constraint)) {
-                cmdConstraints.push({ pattern: /python3 -m venv/i, cmdPattern: /python3\s+-m\s+venv/i, constraint });
+            if (constraint === RESTRICAO_VENV_INDISPONIVEL) {
+                cmdConstraints.push({ cmdPattern: /python3\s+-m\s+venv/i, constraint });
             }
         }
 
         const prunedPlan = plan.filter(step => {
-            if (step.toolName && prohibitedTools.has(step.toolName)) return false;
             if (step.toolName === 'exec_command') {
                 const cmdValue = String(step.toolArgs?.command ?? step.toolArgs?.cmd ?? '');
                 for (const cc of cmdConstraints) {

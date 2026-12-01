@@ -43,6 +43,7 @@ import { ChannelContext } from './agentLoopTypes';
 import type { SessionManager } from '../session/SessionManager';
 import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory';
 import type { WorkflowEngine } from './WorkflowEngine';
+import { falhaDaAcaoAprovada } from './WorkflowTypes';
 
 const log = createLogger('GoalOrchestrator');
 
@@ -305,7 +306,7 @@ export class GoalOrchestrator {
                         if (decision === 'rejected') {
                             return this.abortGoalFromAuth(txnId);
                         }
-                        return this.resumeFromAuth(txnId, wfResult.output ?? '', wfResult.artifactPaths, wfResult.alteracao);
+                        return this.resumeFromAuth(txnId, wfResult.output ?? '', wfResult.artifactPaths, wfResult.alteracao, falhaDaAcaoAprovada(wfResult));
                     }
                     log.warn(`[GoalOrchestrator] [AUTH-DETECTED] workflowEngine.resume=null txn=${txnId} — falling back to AgentLoop`);
                 } else {
@@ -832,7 +833,11 @@ export class GoalOrchestrator {
      * Marca o step pendente como concluído com o output do workflow e continua
      * o loop de execução a partir do próximo step, sem replanejar.
      */
-    async resumeFromAuth(txnId: string, workflowOutput: string, workflowArtifactPaths?: string[], workflowAlteracao?: string): Promise<string> {
+    async resumeFromAuth(
+        txnId: string, workflowOutput: string, workflowArtifactPaths?: string[], workflowAlteracao?: string,
+        /** ADR-047: a ação aprovada falhou — o passo não está concluído; segue o caminho de falha do laço. */
+        falhaDaAcaoAprovada?: { error: string; argumentosRecusados?: true },
+    ): Promise<string> {
         const goal = this.goalStore.getByTxnId(txnId);
         if (!goal) {
             log.warn(`[GoalOrchestrator] resumeFromAuth: no goal for txn=${txnId}`);
@@ -858,6 +863,7 @@ export class GoalOrchestrator {
             },
             workflowArtifactPaths,
             workflowAlteracao,
+            falhaDaAcaoAprovada,
         );
 
         log.info(`[GoalOrchestrator] goal=${goal.id} resumed success=${result.success} cycles=${result.totalCycles}`);

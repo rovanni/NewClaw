@@ -397,7 +397,8 @@ export class ProactiveRecovery {
         const validationError = validateToolArgs(tool as unknown as { parameters?: unknown }, args);
         if (validationError) {
             return {
-                result: { success: false, output: '', error: validationError },
+                // ADR-047: a marca diz, sem texto, que a ferramenta não rodou — a recusa não é falha dela.
+                result: { success: false, output: '', error: validationError, argumentosRecusados: true },
                 finalToolName: toolName,
                 finalArgs: args,
             };

@@ -10,7 +10,12 @@
  *   (ex: "web_search→agentloop→send_document")
  * - Detecta quando um novo plano é estruturalmente equivalente a planos anteriores
  * - Injeta uma seção "RESTRIÇÕES DE DIVERSIDADE" no prompt de replan com:
- *   (a) fingerprints já usados, (b) tools esgotadas, (c) sugestão de abordagem nova
+ *   (a) fingerprints já usados, (b) tools esgotadas — só fatos deste goal
+ *
+ * ADR-047 (D5-b, 01/12/2026): saiu a tabela fixa de sugestões por ferramenta (`TOOL_ALTERNATIVES`: exec_command →
+ * "script Python inline", web_search → "web_navigate"…). Era receita no código, não fato sobre o goal — e no caso real
+ * (goal_1796088720826_i2c58) mandou "script Python inline" por causa de um exec_command que nunca rodou. Qual caminho
+ * tomar depois de uma falha é do planejador.
  */
 
 import { createLogger } from './AppLogger';
@@ -23,19 +28,38 @@ export interface DiversityConstraints {
     forbiddenFingerprints: string[];
     /** Tools que falharam em ≥2 tentativas para este goal */
     exhaustedTools: string[];
-    /** Sugestão de abordagem diversa */
-    diversitySuggestion: string;
     /** Bloco formatado para injeção no prompt de replan */
     promptBlock: string;
 }
 
-const TOOL_ALTERNATIVES: Record<string, string> = {
-    web_search:      'tente web_navigate para acessar diretamente a URL de uma fonte conhecida',
-    crypto_analysis: 'tente web_search ou web_navigate em CoinGecko/CoinMarketCap diretamente',
-    memory_search:   'tente web_search ou api_request para buscar os dados externamente',
-    exec_command:    'tente uma abordagem via script Python inline ou ferramenta diferente',
-    agentloop:       'deponha o step em tools específicas em vez de delegar ao agentloop',
-};
+/**
+ * ADR-047: tentativa que o despacho recusou (argumentos fora do esquema) não testou a ferramenta nem a estratégia — nada
+ * rodou. Não conta como falha nem como sequência "já tentada".
+ */
+function rodou(a: { argumentosRecusados?: true }): boolean {
+    return a.argumentosRecusados !== true;
+}
+
+/** Ferramentas que têm tentativa neste goal e TODAS foram recusadas no despacho — nunca rodaram. */
+function soRecusadas(goal: Goal): Set<string> {
+    const porFerramenta = new Map<string, boolean>();
+    for (const a of goal.attempts) {
+        porFerramenta.set(a.toolName, (porFerramenta.get(a.toolName) ?? false) || rodou(a));
+    }
+    return new Set([...porFerramenta].filter(([, algumaRodou]) => !algumaRodou).map(([tool]) => tool));
+}
+
+/**
+ * O que levou a este replano foi uma recusa de argumento: a última tentativa da geração atual não rodou. Aí a sequência
+ * do plano vigente não falhou — um passo dela nem chegou a rodar —, mesmo que passos anteriores tenham rodado bem
+ * (plano [write ✓, schedule recusado]: corrigir o schedule repete a sequência e é o caminho certo). Attempt sem
+ * `planGeneration` (legado) conta como da geração atual, como `domainTypes.ts` pede ("sempre elegível").
+ */
+function replanoPorRecusa(goal: Goal): boolean {
+    const geracao = goal.planGeneration ?? 0;
+    const ultima = goal.attempts.findLast(a => a.planGeneration === undefined || a.planGeneration === geracao);
+    return ultima !== undefined && !rodou(ultima);
+}
 
 export class StrategyDiversityGuard {
     /**
@@ -67,20 +91,25 @@ export class StrategyDiversityGuard {
     static extractUsedFingerprints(goal: Goal): string[] {
         const fingerprints = new Set<string>();
 
-        if (goal.currentPlan.length > 0) {
+        // ADR-047: replano disparado por recusa de argumento — a sequência vigente não foi testada até o fim; repeti-la com
+        // os argumentos corrigidos é o caminho certo, não uma repetição.
+        if (goal.currentPlan.length > 0 && !replanoPorRecusa(goal)) {
             fingerprints.add(StrategyDiversityGuard.fingerprint(goal.currentPlan));
         }
 
         // Fonte primária estruturada — nenhuma regex, nenhum parsing de texto livre.
-        if (goal.toolsTried.length >= 2) {
-            fingerprints.add(goal.toolsTried.join('→'));
+        // ADR-047: sem as ferramentas que só foram recusadas (despachadas, nunca executadas).
+        const naoRodaram = soRecusadas(goal);
+        const toolsTried = goal.toolsTried.filter(t => !naoRodaram.has(t));
+        if (toolsTried.length >= 2) {
+            fingerprints.add(toolsTried.join('→'));
         }
 
         // Fallback: só para capturar a participação de 'agentloop' (steps sem toolName),
         // a única lacuna real de toolsTried — não para reconstruir nomes de tool.
         for (const strategy of goal.strategiesTried) {
-            if (/\bagentloop\b/i.test(strategy) && goal.toolsTried.length > 0) {
-                fingerprints.add([...goal.toolsTried, 'agentloop'].join('→'));
+            if (/\bagentloop\b/i.test(strategy) && toolsTried.length > 0) {
+                fingerprints.add([...toolsTried, 'agentloop'].join('→'));
             }
         }
 
@@ -93,7 +122,8 @@ export class StrategyDiversityGuard {
     static extractExhaustedTools(goal: Goal): string[] {
         const failCounts = new Map<string, number>();
         for (const attempt of goal.attempts) {
-            if (attempt.result === 'failure') {
+            // ADR-047: recusa de argumento não é falha da ferramenta.
+            if (attempt.result === 'failure' && rodou(attempt)) {
                 failCounts.set(attempt.toolName, (failCounts.get(attempt.toolName) ?? 0) + 1);
             }
         }
@@ -164,7 +194,11 @@ export class StrategyDiversityGuard {
     static buildConstraints(goal: Goal): DiversityConstraints {
         const forbiddenFingerprints = StrategyDiversityGuard.extractUsedFingerprints(goal);
         const exhaustedTools = StrategyDiversityGuard.extractExhaustedTools(goal);
-        const diversitySuggestion = StrategyDiversityGuard.buildSuggestion(exhaustedTools, forbiddenFingerprints);
+        // ADR-047 (D2-a): sem sequência testada nem ferramenta esgotada — o goal só teve recusas de argumento —, não há
+        // restrição de diversidade a dar. Mandar "mude de estratégia" ali empurrava o plano para longe da ferramenta certa.
+        if (forbiddenFingerprints.length === 0 && exhaustedTools.length === 0 && goal.attempts.some(a => !rodou(a))) {
+            return { forbiddenFingerprints, exhaustedTools, promptBlock: '' };
+        }
 
         const lines: string[] = [];
         lines.push('⚠️  RESTRIÇÕES DE DIVERSIDADE — leia antes de planejar:');
@@ -179,35 +213,18 @@ export class StrategyDiversityGuard {
 
         if (exhaustedTools.length > 0) {
             lines.push('');
-            lines.push('TOOLS ESGOTADAS (falharam ≥2x — evite como step inicial):');
+            lines.push('TOOLS QUE FALHARAM AO RODAR ≥2x NESTE GOAL:');
             lines.push(`  ${exhaustedTools.join(', ')}`);
         }
 
-        if (diversitySuggestion) {
-            lines.push('');
-            lines.push(`SUGESTÃO: ${diversitySuggestion}`);
-        }
-
         lines.push('');
+        // Regra real, não conselho: GoalExecutionLoop descarta o plano repetido (`isDiverse`).
         lines.push('REGRA: o novo plano DEVE ter uma sequência de tools DIFERENTE de todas listadas acima.');
 
         return {
             forbiddenFingerprints,
             exhaustedTools,
-            diversitySuggestion,
             promptBlock: lines.join('\n'),
         };
-    }
-
-    private static buildSuggestion(exhaustedTools: string[], usedFingerprints: string[]): string {
-        const allUsedTools = new Set(usedFingerprints.flatMap(fp => fp.split('→')));
-
-        for (const [tool, suggestion] of Object.entries(TOOL_ALTERNATIVES)) {
-            if (exhaustedTools.includes(tool) || allUsedTools.has(tool)) {
-                return suggestion;
-            }
-        }
-
-        return 'use uma abordagem completamente diferente das listadas acima';
     }
 }
