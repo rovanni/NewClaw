@@ -78,6 +78,7 @@ import { GoalOrchestrator } from '../loop/GoalOrchestrator';
 import { GoalStore } from '../loop/GoalStore';
 import { getBackgroundQueue } from '../loop/BackgroundCognitionQueue';
 import { registerCommands } from './agentControllerCommands';
+import { horaLocalComFuso } from '../shared/horaLocal';
 import {
     transcribeAttachment,
     handleDocumentAttachment,
@@ -520,13 +521,7 @@ export class AgentController {
                     // com o NewClaw fora do ar, e este disparo é o atrasado.
                     // Horário local com o fuso medido na máquina (etapa 4, 19/11/2026): com só o UTC, o modelo escreveu "11h46 UTC"
                     // para 11h46 locais (14h46 UTC). Os dois instantes vão prontos; o modelo não converte nada.
-                    const local = (d: Date): string => {
-                        const off = -d.getTimezoneOffset();
-                        const fuso = `UTC${off >= 0 ? '+' : '-'}${String(Math.floor(Math.abs(off) / 60)).padStart(2, '0')}:${String(Math.abs(off) % 60).padStart(2, '0')}`;
-                        const p = (n: number) => String(n).padStart(2, '0');
-                        return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())} (${fuso})`;
-                    };
-                    prompt = `[DISPARO ATRASADO: o horário previsto era ${local(info.atrasadoDe)} e agora é ${local(new Date())}, no horário local desta máquina; o NewClaw estava fora do ar. Diga isso ao usuário] ${prompt}`;
+                    prompt = `[DISPARO ATRASADO: o horário previsto era ${horaLocalComFuso(info.atrasadoDe)} e agora é ${horaLocalComFuso(new Date())}, no horário local desta máquina; o NewClaw estava fora do ar. Diga isso ao usuário] ${prompt}`;
                 }
                 log.info(`[Scheduler] Triggering task #${task.id}: ${task.label} → chat ${chatId} (${task.channel})`);
                 this._eventBus.emitAppEvent({

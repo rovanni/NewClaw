@@ -59,8 +59,30 @@ export function producesUserReadableText(toolName: string | undefined): boolean 
  *  formato de `properties`. Só o suficiente pra validação estrutural abaixo. */
 interface ToolArgsSchema {
     required?: string[];
-    properties?: Record<string, { enum?: string[]; description?: string }>;
+    properties?: Record<string, { type?: unknown; enum?: string[]; description?: string }>;
     additionalProperties?: boolean | object;
+}
+
+/** Nome do tipo JSON de um valor, como o esquema o escreve. */
+function tipoJson(valor: unknown): string {
+    if (valor === null) return 'null';
+    if (Array.isArray(valor)) return 'array';
+    if (typeof valor === 'number') return Number.isInteger(valor) ? 'integer' : 'number';
+    return typeof valor;
+}
+
+/** Como o tipo aparece na mensagem de recusa, para o modelo corrigir a chamada. */
+const NOME_DO_TIPO: Record<string, string> = {
+    string: 'texto (string)', number: 'número', integer: 'número inteiro', boolean: 'true ou false',
+    object: 'objeto', array: 'lista', null: 'null', undefined: 'nada',
+};
+
+/** O valor tem o tipo declarado? `number` aceita inteiro. Tipo que não é um dos seis do JSON Schema não é conferido. */
+function temOTipo(valor: unknown, tipo: string): boolean | undefined {
+    const real = tipoJson(valor);
+    if (tipo === 'number') return real === 'number' || real === 'integer';
+    if (['string', 'integer', 'boolean', 'object', 'array'].includes(tipo)) return real === tipo;
+    return undefined;
 }
 
 /**
@@ -118,6 +140,21 @@ export function validateToolArgs(tool: { parameters?: unknown }, args: Record<st
 
     for (const [field, value] of Object.entries(args)) {
         const prop = properties[field];
+        // Produção VPS 30/11/2026: "Me lembra de pagar o Mercado Pago dia 03/12" — o `schedule` recebeu `params` como
+        // objeto quando o esquema pedia texto JSON (depois a ADR-046 passou o esquema para objeto). O objeto chegou ao
+        // `.run()` do better-sqlite3, que o lê como parâmetros nomeados, e a chamada caiu com "Too few parameter values were
+        // provided" cinco vezes; o replanejamento passou 14 minutos lendo o código-fonte atrás da causa. Tipo diferente do
+        // declarado recusa a chamada, dizendo o tipo esperado e o recebido. `null` num campo opcional conta como ausente (o
+        // obrigatório já foi cobrado acima).
+        const tipos = typeof prop?.type === 'string' ? [prop.type] : Array.isArray(prop?.type) ? prop.type.filter((t): t is string => typeof t === 'string') : [];
+        if (tipos.length > 0 && value !== null && value !== undefined) {
+            const conferidos = tipos.map(t => temOTipo(value, t));
+            if (conferidos.every(c => c === false)) {
+                const esperado = tipos.map(t => NOME_DO_TIPO[t] ?? t).join(' ou ');
+                return `Campo "${field}" precisa ser ${esperado}; veio ${NOME_DO_TIPO[tipoJson(value)] ?? tipoJson(value)}. Nada foi feito.` +
+                    (prop?.description ? ` (${prop.description})` : '');
+            }
+        }
         if (prop?.enum && typeof value === 'string' && value !== '' && !prop.enum.includes(value)) {
             return `Valor "${value}" inválido para "${field}". Valores aceitos: ${prop.enum.join(', ')}.`;
         }

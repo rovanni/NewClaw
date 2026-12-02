@@ -18,7 +18,8 @@ export interface ScheduledTask {
     chat_id: string;
     channel: string;          // telegram | discord | signal | whatsapp | web
     label: string;
-    cron_expr: string;        // e.g. "0 8,12,18 * * *"
+    /** Cron de 5 campos ("0 8,12,18 * * *") ou, desde a ADR-046, data única "AAAA-MM-DD HH:MM" (hora local, dispara uma vez). */
+    cron_expr: string;
     action_type: string;      // weather | crypto | custom
     action_params: string;    // JSON params
     active: boolean;
@@ -67,11 +68,51 @@ function lerCron(cronExpr: string): CronLido | null {
     return { minutos, horas, dias, meses, semana, diaRestrito: !partes[2].startsWith('*'), semanaRestrita: !partes[4].startsWith('*') };
 }
 
+// ── Data única (ADR-046, 30/11/2026) ────────────────────────────────────────────────────────────────────────────────
+// "Me lembra de pagar dia 03/12/2026" só cabia como `0 9 3 12 *`, que dispara todo 3 de dezembro: o cron não guarda o
+// ano. A data única fica na mesma coluna `cron_expr`, normalizada em "AAAA-MM-DD HH:MM", na hora local da máquina (D3),
+// a mesma do cron. Formato do Hermes, e o que o modelo mandou sozinho no incidente (D1).
+
+// Teste real (glm-5.3, 30/11/2026): o modelo mandou "2026-12-03T10:00:00-03:00"; recusada, ele caiu no cron anual
+// `0 10 3 12 *`. Com o fuso escrito, o instante é um fato, não uma suposição: é aceito e convertido para a hora local.
+const DATA_UNICA = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?$/;
+
+/** A data única na hora local da máquina, ou `null` se o texto não é uma data única válida (ex.: 31/02, 25h). */
+function lerDataUnica(expr: string): Date | null {
+    const m = DATA_UNICA.exec(expr.trim());
+    if (!m) return null;
+    const [ano, mes, dia, hora, minuto] = m.slice(1, 6).map(Number);
+    const fuso = m[7];
+    // Os campos escritos precisam existir (o Date "conserta" 31/02 para 03/03), conferidos no fuso em que foram escritos.
+    const escrito = new Date(Date.UTC(ano, mes - 1, dia, hora, minuto));
+    const existe = escrito.getUTCFullYear() === ano && escrito.getUTCMonth() === mes - 1 && escrito.getUTCDate() === dia
+        && escrito.getUTCHours() === hora && escrito.getUTCMinutes() === minuto;
+    if (!existe) return null;
+    if (!fuso) {
+        // Sem fuso: hora local da máquina (D3). Uma hora que o horário de verão pula não existe localmente.
+        const local = new Date(ano, mes - 1, dia, hora, minuto, 0, 0);
+        return local.getHours() === hora && local.getMinutes() === minuto ? local : null;
+    }
+    if (fuso === 'Z') return escrito;
+    const f = /^([+-])(\d{2}):?(\d{2})$/.exec(fuso)!;
+    const minutosDoFuso = (Number(f[2]) * 60 + Number(f[3])) * (f[1] === '+' ? 1 : -1);
+    if (Number(f[2]) > 14 || Number(f[3]) > 59) return null;
+    return new Date(escrito.getTime() - minutosDoFuso * 60 * 1000);
+}
+
+/** A tarefa é um lembrete de data única (dispara uma vez)? */
+export function ehDataUnica(cronExpr: string): boolean {
+    return lerDataUnica(cronExpr) !== null;
+}
+
 /**
  * Próximo instante (hora local da máquina, segundos zerados) estritamente depois de `depoisDe` em que a expressão casa.
- * `null` se a expressão é inválida ou não casa nos próximos 5 anos (ex.: 31 de fevereiro).
+ * `null` se a expressão é inválida ou não casa nos próximos 5 anos (ex.: 31 de fevereiro). Data única: ela mesma enquanto
+ * está depois de `depoisDe`, e `null` daí em diante — é o que faz criar, reativar e o timer recusarem a data que passou.
  */
 export function proximoDisparo(cronExpr: string, depoisDe: Date): Date | null {
+    const unica = lerDataUnica(cronExpr);
+    if (unica) return unica.getTime() > depoisDe.getTime() ? unica : null;
     const c = lerCron(cronExpr);
     if (!c) return null;
     const d = new Date(depoisDe.getTime());
@@ -161,6 +202,12 @@ export class SchedulerService {
     parseTimeInput(entrada: string | number): string {
         // Revisão (18/11/2026): o modelo pode mandar `time: 9` (número); vira texto em vez de lançar TypeError.
         const input = String(entrada ?? '');
+        // ADR-046: data única ("2026-12-03 09:00", "2026-12-03T09:00:00"), gravada sem segundos.
+        const unica = lerDataUnica(input);
+        if (unica) {
+            const p = (n: number) => String(n).padStart(2, '0');
+            return `${unica.getFullYear()}-${p(unica.getMonth() + 1)}-${p(unica.getDate())} ${p(unica.getHours())}:${p(unica.getMinutes())}`;
+        }
         const campos = input.trim().split(/\s+/);
         // Revisão (19/11/2026): cinco números soltos ("6 8 10 12 3") podem ser cron ou lista de horas, e os dois sentidos
         // disparam em horários diferentes. Sem como saber, recusa (o erro da ferramenta mostra os dois formatos).
@@ -213,7 +260,9 @@ export class SchedulerService {
     /** Create a new scheduled task */
     createTask(chatId: string, label: string, cronExpr: string, actionType: string, actionParams: string, channel: string = 'telegram'): ScheduledTask {
         if (!proximoDisparo(cronExpr, new Date())) {
-            throw new Error(`expressão cron "${cronExpr}" inválida ou sem data futura nos próximos 5 anos`);
+            throw new Error(ehDataUnica(cronExpr)
+                ? `a data "${cronExpr}" (hora local desta máquina) já passou`
+                : `expressão cron "${cronExpr}" inválida ou sem data futura nos próximos 5 anos`);
         }
         const info = this.db.prepare(
             'INSERT INTO scheduled_tasks (chat_id, channel, label, cron_expr, action_type, action_params) VALUES (?, ?, ?, ?, ?, ?)'
@@ -246,7 +295,9 @@ export class SchedulerService {
         // pode responder "ativado" — recusa, dizendo qual expressão.
         const atual = this.getTask(id);
         if (active && atual && !proximoDisparo(atual.cron_expr, new Date())) {
-            throw new Error(`a tarefa #${id} tem a expressão cron "${atual.cron_expr}", inválida ou sem data futura nos próximos 5 anos; recrie-a com um horário válido`);
+            throw new Error(ehDataUnica(atual.cron_expr)
+                ? `a tarefa #${id} é um lembrete de data única (${atual.cron_expr}, hora local) que já passou; crie um novo com a data que vale`
+                : `a tarefa #${id} tem a expressão cron "${atual.cron_expr}", inválida ou sem data futura nos próximos 5 anos; recrie-a com um horário válido`);
         }
         this.db.prepare('UPDATE scheduled_tasks SET active = ? WHERE id = ?').run(active ? 1 : 0, id);
         if (active) {
@@ -268,6 +319,8 @@ export class SchedulerService {
                 // dispara uma vez ao voltar, avisando que é atrasado. Vários perdidos viram um disparo só.
                 log.warn(`[Scheduler] Tarefa #${task.id} perdeu o disparo de ${perdido.toISOString()} (NewClaw fora do ar): disparando agora, uma vez`);
                 void this.disparar(task, { atrasadoDe: perdido });
+                // Data única: o disparo atrasado é o único; não há próximo horário para armar (ADR-046).
+                if (ehDataUnica(task.cron_expr)) continue;
             }
             this.startTaskTimer(task);
         }
@@ -285,12 +338,21 @@ export class SchedulerService {
         return previsto && previsto.getTime() <= agora.getTime() ? previsto : null;
     }
 
-    /** Roda o handler e grava `last_run`; a falha fica no log (o próximo horário continua agendado). */
+    /**
+     * Roda o handler e grava `last_run`; a falha fica no log (o próximo horário continua agendado). Data única que disparou
+     * é desativada e fica na lista, com o `last_run` (ADR-046, D2: o `deleteAfterRun: false` do OpenClaw). Se o disparo
+     * falhou, ela continua ativa e o `startAll` a dispara, atrasada, na próxima subida.
+     */
     private async disparar(task: ScheduledTask, info?: InfoDoDisparo): Promise<void> {
         if (!this.onTrigger) return;
         try {
             await this.onTrigger(task, info);
             this.db.prepare("UPDATE scheduled_tasks SET last_run = datetime('now') WHERE id = ?").run(task.id);
+            if (ehDataUnica(task.cron_expr)) {
+                this.db.prepare('UPDATE scheduled_tasks SET active = 0 WHERE id = ?').run(task.id);
+                this.stopTaskTimer(task.id);
+                log.info(`[Scheduler] Tarefa #${task.id} (data única ${task.cron_expr}) disparou e foi desativada`);
+            }
         } catch (e) {
             log.error(`[Scheduler] Error running task ${task.id}:`, e);
         }
@@ -327,6 +389,11 @@ export class SchedulerService {
         const scheduleNext = () => {
             const ms = this.msUntilNext(task.cron_expr, jaDisparouEm);
             if (ms === null) {
+                if (ehDataUnica(task.cron_expr)) {
+                    // Só chega aqui ativa se o disparo falhou (sem falha, `disparar` a desativou): espera a próxima subida.
+                    log.warn(`[Scheduler] Tarefa #${task.id} (data única ${task.cron_expr}) passou da data sem disparo concluído; segue ativa para o disparo atrasado na próxima subida`);
+                    return;
+                }
                 log.error(`[Scheduler] Tarefa #${task.id} não agendada: expressão cron "${task.cron_expr}" inválida ou sem data futura nos próximos 5 anos`);
                 return;
             }
@@ -371,6 +438,11 @@ export class SchedulerService {
      * intervalos de hora, dia do mês, mês), devolve a própria expressão e o próximo disparo, sem traduzir pela metade.
      */
     describeCron(cronExpr: string): string {
+        const unica = lerDataUnica(cronExpr);
+        if (unica) {
+            const p = (n: number) => String(n).padStart(2, '0');
+            return `uma vez, em ${p(unica.getDate())}/${p(unica.getMonth() + 1)}/${unica.getFullYear()} às ${p(unica.getHours())}:${p(unica.getMinutes())} (hora local)`;
+        }
         const c = lerCron(cronExpr);
         if (!c) return `cron "${cronExpr}" (inválida)`;
         const [min, hora, dia, mes, semana] = cronExpr.trim().split(/\s+/);
@@ -378,7 +450,10 @@ export class SchedulerService {
         if (!simples) {
             const proximo = proximoDisparo(cronExpr, new Date());
             const quando = proximo ? proximo.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : 'nenhum nos próximos 5 anos';
-            return `cron "${cronExpr}" (próximo: ${quando})`;
+            // ADR-046 (teste real, 30/11/2026): `0 10 3 12 *` saiu como "próximo: 03/12/2026", e a resposta disse que o lembrete
+            // não se repetiria. Dia e mês fixos se repetem todo ano: o recibo diz isso.
+            const todoAno = c.dias.size === 1 && c.meses.size === 1 && !c.semanaRestrita ? ', repete todo ano' : '';
+            return `cron "${cronExpr}" (próximo: ${quando}${todoAno})`;
         }
         const m = Number(min);
         const horas = [...c.horas].sort((a, b) => a - b).map(h => m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, '0')}`).join(', ');
