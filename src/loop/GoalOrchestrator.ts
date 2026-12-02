@@ -40,6 +40,7 @@ import { ToolRegistry } from '../core/ToolRegistry';
 import { CapabilityRegistry } from '../core/CapabilityRegistry';
 import { GOAL_LIMITS } from './GoalLimits';
 import { ChannelContext } from './agentLoopTypes';
+import { MODALIDADE_FALA, pedidoFalado } from '../channels/ChannelAdapter';
 import type { SessionManager } from '../session/SessionManager';
 import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory';
 import type { WorkflowEngine } from './WorkflowEngine';
@@ -636,6 +637,8 @@ export class GoalOrchestrator {
             isConstruction: classification.isConstruction ?? false,
             allowRoadmapAdjustment: classification.isConstruction ?? false,
             successCriteria: [],   // preenchido pelo GoalPlanner no plan inicial
+            // ADR-048: o fato do turno fica no goal, para a retomada depois de uma aprovação ainda saber que é fala.
+            ...(pedidoFalado(context?.metadata) ? { modalidade: MODALIDADE_FALA } : {}),
         });
         this.herdarComplementosAntesDoGoal(sessionKey, goal.id);
 
@@ -847,6 +850,8 @@ export class GoalOrchestrator {
             channel: channel || 'unknown',
             chatId: goal.conversationId,
             userId: sessionUserId,
+            // ADR-048: o metadata do turno original não existe mais aqui; a modalidade vem do goal.
+            ...(goal.modalidade === MODALIDADE_FALA ? { metadata: { modalidade: MODALIDADE_FALA } } : {}),
         };
 
         const result = await this.executionLoop.resumeGoal(

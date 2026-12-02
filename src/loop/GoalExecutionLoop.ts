@@ -32,6 +32,7 @@ import { DECISION_PROMPT_MAX_CHARS } from '../core/providerTypes';
 import { AgentLoop } from './AgentLoop';
 import { traceManager } from '../core/ExecutionTrace';
 import { buildLanguageDirective } from '../core/agentControllerSetup';
+import { REGRA_DA_RESPOSTA_FALADA } from './agentPrompts';
 import { GoalStore } from './GoalStore';
 import { GoalPlanner } from './GoalPlanner';
 import { GoalEvaluator } from './GoalEvaluator';
@@ -4446,7 +4447,9 @@ ${stepsContext || '(nenhum)'}
 RESULTADOS DAS FERRAMENTAS:
 ${attemptsContext || '(nenhum)'}
 
-Se a intenção original pedia uma explicação condicional (ex: "se não conseguir X, explique o motivo") e X de fato não foi alcançado, inclua essa explicação na mensagem. Não invente nada que não esteja nas dificuldades/steps acima. Responda só com o texto da mensagem final, nada mais.`;
+Se a intenção original pedia uma explicação condicional (ex: "se não conseguir X, explique o motivo") e X de fato não foi alcançado, inclua essa explicação na mensagem. Não invente nada que não esteja nas dificuldades/steps acima. Responda só com o texto da mensagem final, nada mais.${goal.modalidade === 'fala' ? `
+
+${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
 
         try {
             const llmResult = await this.providerFactory.chatWithFallback(
@@ -4653,6 +4656,8 @@ Se a intenção original pedia uma explicação condicional (ex: "se não conseg
                 contratos: `${progressBlock}${responseContractBlock}${abandonedDeliveryBlock}`.trim() || undefined,
                 // ADR-032: `resposta_ao_usuario` pode ser a mensagem final; vai no idioma da instalação, a mesma diretiva do AgentLoop.
                 idioma: buildLanguageDirective(process.env.APP_LANG || 'pt-BR'),
+                // ADR-048: pedido falado → `resposta_ao_usuario` também é escrita para o ouvido. Ausente no pedido escrito.
+                modalidade: goal.modalidade === 'fala' ? REGRA_DA_RESPOSTA_FALADA : undefined,
             }, { goalId: goal.id, phase: 'conclusao' });
             if (deveBloquear) {   // política do tipo: sem veredito não é sucesso
                 log.warn(`[OUTCOME-INTEGRITY] goal=${goal.id} validator_sem_veredito="${veredito.naoAvaliavelPorque ?? 'n/d'}" — tratando como NÃO verificado (achieved=false), não como sucesso`);

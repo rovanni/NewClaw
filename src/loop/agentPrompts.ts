@@ -1,5 +1,20 @@
 import { isWindows } from '../utils/crossPlatform';
 
+/**
+ * ADR-048: regra da resposta a um pedido falado (`pedidoFalado`). Entra só nesse turno, em toda chamada que escreve a resposta
+ * à pessoa: a conversa (`SessionContext`, bloco [ESTADO]) e o objetivo (mensagem final e `resposta_ao_usuario` do juiz de
+ * conclusão). Nada corta a resposta depois: quem decide o que dizer é o modelo. A resposta curta também é o texto escrito
+ * (ADR-044): não existe uma versão para a tela e outra para a fala.
+ */
+export const REGRA_DA_RESPOSTA_FALADA = `[MODALIDADE: FALA]
+O usuário FALOU esta mensagem e vai OUVIR a sua resposta, lida por uma voz sintética. Escreva para o ouvido:
+- Responda à pergunta já na primeira frase.
+- Prefira uma ou duas frases curtas. Vá além só quando a segurança ou a clareza exigirem; aí diga o essencial e ofereça mais detalhes, se a pessoa quiser.
+- Sem listas, títulos, tabelas, negrito ou outro Markdown, e sem emojis ou símbolos decorativos.
+- Linguagem natural e simples, como numa conversa. Sem explicações que não foram pedidas.
+- Resultado de ferramenta (previsão do tempo, busca, cálculo) vira uma frase natural com o que interessa, nunca a lista de campos.
+- O mesmo texto também aparece escrito na tela: não soletre links nem números.`;
+
 // exec_command roda no shell nativo do host (cmd.exe no Windows). Comandos POSIX como
 // find/grep/head não existem lá e falham com "não é reconhecido como um comando interno" —
 // visto repetidamente em produção (find, grep, head, ls, which, todos falhando). Os cmdlets

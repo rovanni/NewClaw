@@ -345,6 +345,12 @@ export interface Goal {
      * responde, porque só contém a estratégia vigente.
      */
     deliveryToolsEverPromised?: string[];
+    /**
+     * ADR-048: o pedido que criou este goal foi falado (`metadata.modalidade` do turno) e a resposta vai ser ouvida. Gravado
+     * para valer também depois de uma aprovação (`resumeFromAuth` reconstrói o contexto do turno a partir do goal). Ausente =
+     * texto, o de sempre.
+     */
+    modalidade?: 'fala';
 
     nextAction?: string;               // próxima ação calculada pelo GoalPlanner
     cycleFocus?: string;               // foco do ciclo atual (estratégia do planner, ex: "converter via pandoc")
