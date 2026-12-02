@@ -562,8 +562,52 @@ export class GoalExecutionLoop {
         onProgress?: ProgressCallback,
         authStepArtifactPaths?: string[],
         authStepAlteracao?: string,
+        /**
+         * ADR-047: a ação aprovada FALHOU (ou o despacho recusou os argumentos). Antes a retomada marcava o passo como
+         * concluído com o output vazio e gravava sucesso na ReflectionMemory; agora a falha segue o caminho de qualquer passo
+         * que falhou: tentativa 'failure', GoalEvaluator, bloqueio/replano.
+         */
+        falhaDaAcaoAprovada?: { error: string; argumentosRecusados?: true },
     ): Promise<GoalResult> {
-        log.info(`[GoalLoop] resuming goal=${goal.id} after auth`);
+        log.info(`[GoalLoop] resuming goal=${goal.id} after auth${falhaDaAcaoAprovada ? ' (a ação aprovada falhou)' : ''}`);
+
+        const passoAguardando = this.getPendingSteps(goal.currentPlan)[0];
+        if (falhaDaAcaoAprovada && passoAguardando) {
+            this.goalStore.update(goal.id, { status: 'executing', pendingTxnId: undefined, requiresAuth: false });
+            this.goalStore.addAttempt(goal.id, {
+                id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                planStepId: passoAguardando.id,
+                toolName: passoAguardando.toolName ?? 'agentloop',
+                args: passoAguardando.toolArgs ?? {},
+                result: 'failure',
+                error: falhaDaAcaoAprovada.error,
+                durationMs: 0,
+                executedAt: Date.now(),
+                planGeneration: goal.planGeneration ?? 0,
+                ...(falhaDaAcaoAprovada.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
+            });
+            const atual = this.goalStore.getById(goal.id)!;
+            // A tentativa deste passo nesta geração é o bloqueio de autorização (não rodou) e a que acabou de ser gravada:
+            // nenhuma das duas é uma execução anterior. Sem tirá-las, o GoalEvaluator veria "mesma chamada já falhou" e
+            // devolveria repeated_tool_call no lugar da classificação do erro real.
+            const geracao = atual.planGeneration ?? 0;
+            const semEstePasso = { ...atual, attempts: atual.attempts.filter(a => !(a.planStepId === passoAguardando.id && (a.planGeneration ?? 0) === geracao)) };
+            const cycleResult = this.evaluator.evaluate(semEstePasso, passoAguardando, {
+                success: false, output: '', error: falhaDaAcaoAprovada.error,
+                ...(falhaDaAcaoAprovada.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
+            });
+            const state: GoalExecutionState = {
+                cognitiveContext: createEmptyStepCognitiveContext(),
+                progressModel: this.buildInitialProgressModel(atual),
+                canal: channelContext,
+                saidasCompletas: new Map(),
+            };
+            const tratado = cycleResult.outcome === 'failed' || !cycleResult.blocker
+                ? await this.handleFailedOutcome(atual, passoAguardando, cycleResult, 1, 0, state, onProgress)
+                : await this.handleBlockedOutcome(atual, passoAguardando, cycleResult, 1, 0, undefined, state, onProgress);
+            if (tratado.earlyReturn) return tratado.result;
+            return this.runLoop(tratado.goal, channelContext, onProgress, 1, tratado.totalReplans, tratado.priorFeedback);
+        }
 
         // Marca o step que estava aguardando auth como concluído. Modo 'add' (default)
         // corretamente: authStepOutput vem de uma execução real e distinta via WorkflowEngine
@@ -1343,10 +1387,16 @@ export class GoalExecutionLoop {
 
         await onProgress?.({ goalId: goal.id, cycle: totalCycles, event: 'replanning', message: cycleResult.blocker.description });
 
+        // ADR-047 (D1-a): recusa de argumento no despacho não é evidência sobre a ferramenta — nada rodou. Fica no goal
+        // (attempt e blocker), não na ReflectionMemory: duas recusas bastavam para findHardConstraints acusar a ferramenta de
+        // "falhou em 100%" para todos os goals seguintes. Vale também para a recusa repetida, que o GoalEvaluator classifica como
+        // `repeated_tool_call` — por isso a decisão lê a marca da tentativa, não só o tipo do blocker.
+        const tentativaDoPasso = goal.attempts.findLast(a => a.planStepId === step.id && a.toolName === (step.toolName ?? 'agentloop'));
+        const recusadaNoDespacho = cycleResult.blocker.kind === 'invalid_args' || tentativaDoPasso?.argumentosRecusados === true;
         // Registra falha na ReflectionMemory para aprendizado futuro
         // S2a: failureType=cycleResult.blocker.kind — já é um BlockerKind tipado,
         // vindo direto do objeto blocker. Zero inferência: é o dado real do call site.
-        this.reflectionMemory.record({
+        if (!recusadaNoDespacho) this.reflectionMemory.record({
             userInput: goal.userIntent,
             intent: goal.objective.slice(0, 100),
             toolUsed: step.toolName ?? 'unknown',
@@ -3059,7 +3109,7 @@ export class GoalExecutionLoop {
         channelContext: ChannelContext,
         cycle: number,
         startMs: number,
-        toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; alteracao?: string },
+        toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; alteracao?: string; argumentosRecusados?: true },
         opts: {
             stepMutations?: import('./GoalTypes').ToolMutation[];
             stepEvalForAttempt?: { confidence: number; reason?: string };
@@ -3103,6 +3153,7 @@ export class GoalExecutionLoop {
             producedArtifactPaths: toolResult.artifactPaths,
             planGeneration: goal.planGeneration ?? 0,
             ...(alteracoes.length ? { alteracoes } : {}),
+            ...(toolResult.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
         };
         this.goalStore.addAttempt(goal.id, attempt);
 

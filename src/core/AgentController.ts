@@ -54,6 +54,7 @@ import { createLogger } from '../shared/AppLogger';
 import { MessageBus } from '../channels/MessageBus';
 import type { ChannelAdapter, ChannelType } from '../channels/ChannelAdapter';
 import type { WorkflowCallbackFn } from '../loop/WorkflowTypes';
+import { falhaDaAcaoAprovada } from '../loop/WorkflowTypes';
 import { WebChannelAdapter } from '../channels/WebChannelAdapter';
 import { TelegramAdapter } from '../channels/TelegramAdapter';
 import { DiscordAdapter } from '../channels/DiscordAdapter';
@@ -728,7 +729,7 @@ export class AgentController {
                 if (pendingGoal) {
                     const responseText = decision === 'rejected'
                         ? await this.goalOrchestrator.abortGoalFromAuth(txnId)
-                        : await this.goalOrchestrator.resumeFromAuth(txnId, result.output ?? '', result.artifactPaths, result.alteracao);
+                        : await this.goalOrchestrator.resumeFromAuth(txnId, result.output ?? '', result.artifactPaths, result.alteracao, falhaDaAcaoAprovada(result));
                     const delivered = await adapter.send({ text: responseText, format }, rawCtx);
                     await this.sessionManager.recordAssistantMessage(sessionKey, responseText, { model: 'workflow' }, delivered?.attachments).catch(err =>
                         log.error('[WF] record_auth_response_failed', err)

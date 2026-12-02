@@ -165,16 +165,16 @@ de LLM. Precedentes reais já existentes no projeto:
 - `RiskAnalyzer`/`isDestructive()` (`server_config.ts`) — bloqueio absoluto de padrões
   catastróficos (`rm -rf /`, `shutdown`, `mkfs`), em todos os modos, sem exceção. Decisão binária
   de segurança, não de estratégia.
-- `ReflectionMemory.buildConstraints()` — falha recente ≥90% vira proibição dura, não sugestão.
-  Mesmo aqui a decisão tem um escape hatch: em GOD mode a constraint é registrada mas marcada
+- `ReflectionMemory.findHardConstraints()` — **só os fatos de ambiente** (PEP 668, `venv`
+  indisponível) podam o passo que os viola. Em GOD mode a constraint é registrada mas marcada
   `[CONSTRAINT-BYPASSED]`, sem enforcement — o sistema nunca tira a autonomia final do operador
   que escolheu explicitamente mais risco.
 
-A linha entre "constraint dura por segurança" e "decisão estratégica que deveria ficar com o
-Planner" nem sempre é óbvia — `buildConstraints()` já mistura os dois motivos (parte é segurança
-real, como PEP 668; parte é "essa tool falhou muito, evite", que é mais estratégico que de
-segurança). Essa é uma tensão aceitável, registrada aqui para não ficar implícita — não é motivo
-para reescrever nada agora.
+Até 01/12/2026 a mesma consulta também transformava "essa tool falhou ≥90%, evite" em poda — a
+mistura de segurança com estratégia que esta seção registrava como tensão. A ADR-047 desfez a
+mistura: a taxa de falha da ferramenta é evidência para o Planner (plano e replano), não poda. O
+caso que a expôs: duas recusas de argumento (nada executado) contaram como falha, e a poda,
+além de travada em si mesma, só chegava ao plano quando o revisor LLM também ajustava.
 
 ### Violação já identificada, não corrigida (débito conhecido)
 

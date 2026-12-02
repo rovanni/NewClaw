@@ -25,6 +25,12 @@ export interface ToolResult {
      */
     exitCode?: number;
     /**
+     * ADR-047: o despacho recusou os argumentos pelo esquema (`validateToolArgs`) e `tool.execute()` NÃO foi chamado.
+     * Fato estruturado do despacho, como `exitCode`: quem lê decide por ele, nunca pela frase "Nada foi feito" do texto.
+     * Uma recusa não é evidência sobre a ferramenta — não conta como falha dela (`ReflectionMemory`, `StrategyDiversityGuard`).
+     */
+    argumentosRecusados?: true;
+    /**
      * ADR-025: o comando NÃO terminou — segue rodando em segundo plano com este número (exec_command com `acompanhar`).
      * Não é sucesso nem falha do comando; é o estado dele agora.
      */

@@ -300,6 +300,22 @@ export class GoalEvaluator {
             };
         }
 
+        // ADR-047: o despacho recusou os argumentos e a ferramenta não rodou. Sinal estruturado, antes de qualquer leitura do
+        // texto: não é `tool_error` (não houve erro DA ferramenta). A mensagem vai inteira — ela diz qual campo corrigir.
+        if (toolResult.argumentosRecusados) {
+            log.info(`[GoalEvaluator] step=${planStep.id} tool=${toolName} blocker=invalid_args (recusado no despacho, nada executado)`);
+            const blocker: GoalBlocker = {
+                kind: 'invalid_args',
+                toolName,
+                description: `A ferramenta '${toolName}' NÃO foi executada: o despacho recusou os argumentos pelo esquema. ${error}`,
+                suggestedActions: [`Chamar '${toolName}' de novo com os argumentos corrigidos conforme a mensagem`],
+                detectedAt: Date.now(),
+            };
+            return goal.replanBudget > 0
+                ? { outcome: 'blocked', confidence: 0.35, blocker }
+                : { outcome: 'failed', confidence: 0.1, blocker };
+        }
+
         // Classificar o tipo de falha — exitCode é dado estruturado (ToolResult.exitCode),
         // checado antes de qualquer regex sobre o texto de error/output.
         const blocker = this.classifyError(error, toolName, toolResult.exitCode);

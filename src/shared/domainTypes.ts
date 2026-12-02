@@ -41,6 +41,7 @@ export type BlockerKind =
     | 'semantic_mismatch'          // tool retornou sucesso mas output não é relevante para a intenção do step
     | 'content_stub'               // step write gravou placeholder em vez de conteúdo real — usar AgentLoop para síntese
     | 'grounding_blocked'          // issue 049: barreira de groundedness (ADR-010 C1) não autorizou a resposta do step
+    | 'invalid_args'               // ADR-047: o despacho recusou os argumentos pelo esquema — a ferramenta NÃO rodou (não é falha dela)
     | 'user_supplement';           // NÃO é falha: usuário mandou info adicional durante a execução (ver GoalOrchestrator.trySupplementActiveGoal) — dispara replan levando em conta, sem registrar como falha de tool/step
 
 export interface GoalBlocker {
@@ -300,6 +301,12 @@ export interface GoalAttempt {
      * estrita (mesmo padrão de ausência-como-sinal já usado por `subToolFailures`).
      */
     planGeneration?: number;
+    /**
+     * ADR-047: cópia de `ToolResult.argumentosRecusados` — o despacho recusou os argumentos e a ferramenta não rodou.
+     * `result` continua `'failure'` (o passo não avançou), mas a tentativa não conta como falha da ferramenta nem como
+     * teste da estratégia (`StrategyDiversityGuard`). Ausente = a ferramenta rodou (ou attempt anterior a 01/12/2026).
+     */
+    argumentosRecusados?: true;
 }
 
 // ── Goal ──────────────────────────────────────────────────────────────────────
