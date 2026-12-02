@@ -57,6 +57,15 @@ const LINK_MARKDOWN = /\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))+\)/g;
  */
 const URL_SOLTA = /\b(?:https?:\/\/|www\.)(?:[^\s<>"'()\[\]]|\([^\s<>"'()\[\]]*\))+/gi;
 const PONTUACAO_FINAL = /[.,;:!?]+$/;
+/**
+ * ADR-048: emoji e os sinais que só o desenham (seletores de variação, ZWJ, tecla, tom de pele, etiquetas e letras de bandeira).
+ * O sintetizador leria o nome ou um ruído. A mesma lista da limpeza do harness de voz (ADR-030), que no Python precisa de uma
+ * tabela por não ter propriedades Unicode no `re` (duplicação aceita entre os dois runtimes, como na ADR-044).
+ */
+const SIMBOLO_DE_EMOJI = String.raw`[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u{FE0E}\u{FE0F}\u{200D}\u{20E3}\u{E0020}-\u{E007F}]`;
+/** Antes de pontuação, sai junto com o espaço ("feito ✅." → "feito."); no resto vira espaço, sem colar palavras. */
+const EMOJI_ANTES_DE_PONTUACAO = new RegExp(String.raw`[ \t]*${SIMBOLO_DE_EMOJI}+(?=[ \t]*[.,;:!?…])`, 'gu');
+const EMOJI = new RegExp(`${SIMBOLO_DE_EMOJI}+`, 'gu');
 
 /**
  * Texto escrito → texto para o sintetizador (ADR-044). Só forma, nunca sentido: o mesmo papel da limpeza de marcação do
@@ -66,6 +75,8 @@ const PONTUACAO_FINAL = /[.,;:!?]+$/;
  */
 export function textoParaFala(escrito: string): string {
     return escrito
+        .replace(EMOJI_ANTES_DE_PONTUACAO, '')
+        .replace(EMOJI, ' ')
         .replace(LINK_MARKDOWN, '$1')
         .replace(URL_SOLTA, (achado) => {
             const pontuacao = achado.match(PONTUACAO_FINAL)?.[0] ?? '';

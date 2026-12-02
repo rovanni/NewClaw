@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import { errorMessage } from '../../shared/errors';
 import { DashboardContext } from './types';
 import type { ChannelAttachment, NormalizedMessage } from '../../channels/ChannelAdapter';
-import { mimeTypeForFile, serializeAttachment } from '../../channels/ChannelAdapter';
+import { MODALIDADE_FALA, mimeTypeForFile, serializeAttachment } from '../../channels/ChannelAdapter';
 import { MessageBus } from '../../channels/MessageBus';
 import { ToolRegistry } from '../../core/ToolRegistry';
 import { VERSAO_DO_CONTRATO, projetarTrabalho, revisaoDoTrabalho, clienteValido, modeloQueRespondeu } from '../../shared/contratoDoTurno';
@@ -312,6 +312,9 @@ export function createChatRouter(ctx: DashboardContext): Router {
             // ADR-033 §4: `client` (opcional, até 64 de [a-z0-9._-]) só identifica quem mandou; nenhuma decisão depende dele.
             const cliente = clienteValido(req.body?.client);
             if (cliente) metadata.cliente = cliente;
+            // ADR-048: `modalidade: "fala"` diz que o pedido foi falado e a resposta vai ser ouvida. Só esse valor
+            // existe; qualquer outro, ou ausente, é texto (o de sempre).
+            if (req.body?.modalidade === MODALIDADE_FALA) metadata.modalidade = MODALIDADE_FALA;
 
             const normalizedMsg: NormalizedMessage = {
                 messageId: requestId,

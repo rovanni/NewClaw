@@ -55,6 +55,7 @@ interface GoalRow {
     sent_artifacts: string | null;
     plan_generation: number;
     delivery_tools_ever_promised: string | null;
+    modalidade: string | null;
 }
 
 export class GoalStore {
@@ -136,6 +137,8 @@ export class GoalStore {
         // Campanha "O8 — Contrato de Modalidade": mesmo padrão de sent_artifacts (TEXT, JSON,
         // sem DEFAULT — goal legado sem a coluna vira `[]` via parseJson em rowToGoal()).
         try { this.db.exec('ALTER TABLE goals ADD COLUMN delivery_tools_ever_promised TEXT'); } catch { /* já existe */ }
+        // ADR-048: pedido falado. NULL = texto (goal legado ou pedido escrito).
+        try { this.db.exec('ALTER TABLE goals ADD COLUMN modalidade TEXT'); } catch { /* já existe */ }
         log.info('[GoalStore] schema ready');
     }
 
@@ -165,8 +168,8 @@ export class GoalStore {
                 requires_auth, authorization_scope, pending_txn_id,
                 created_at, updated_at, expires_at, completed_at,
                 is_construction, roadmap, current_milestone_index, allow_roadmap_adjustment,
-                success_criteria, plan_generation, sent_artifacts, delivery_tools_ever_promised
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                success_criteria, plan_generation, sent_artifacts, delivery_tools_ever_promised, modalidade
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         `).run(
             goal.id,
             goal.sessionKey,
@@ -209,6 +212,7 @@ export class GoalStore {
             // não). Achado pela auditoria "campos aceitos × campos gravados" que a issue pediu.
             JSON.stringify(goal.sentArtifacts ?? []),
             JSON.stringify(goal.deliveryToolsEverPromised ?? []),
+            goal.modalidade ?? null,
         );
 
         log.info(`[GoalStore] created goal=${goal.id} session=${goal.sessionKey}`);
@@ -701,6 +705,7 @@ export class GoalStore {
             completedAt: row.completed_at ?? undefined,
             sentArtifacts: this.parseJson<string[]>(row.sent_artifacts, []),
             deliveryToolsEverPromised: this.parseJson<string[]>(row.delivery_tools_ever_promised, []),
+            ...(row.modalidade === 'fala' ? { modalidade: 'fala' as const } : {}),
         };
     }
 
