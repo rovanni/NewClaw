@@ -161,6 +161,24 @@ async function main(): Promise<void> {
             'nota de voz: o núcleo recebe a transcrição e o contexto com modalidade "fala"', { texto: chamadas[0]?.[1], ctx: ctxVoz });
         assert(chamadas[1]?.[1] === 'e depois de amanhã?' && ctxTexto?.metadata?.modalidade === undefined,
             'mensagem de texto: o contexto chega sem modalidade', ctxTexto);
+
+        // Mensagens que esperam a vez viram um turno só (S469). Uma falada que se junta a uma escrita não perde o fato.
+        let liberar = null as (() => void) | null;
+        const antes = chamadas.length;
+        const segurada = { process: async (...args: unknown[]) => { chamadas.push(args); if (chamadas.length === antes + 1) await new Promise<void>((r) => { liberar = r; }); return { text: 'ok' }; } };
+        const bus2 = new MessageBus(segurada as unknown as import('../../loop/AgentLoop').AgentLoop, fakeSession);
+        bus2.registerAdapter(fakeAdapter as unknown as ChannelAdapter);
+        const texto = (id: string, text: string, metadata?: Record<string, unknown>): NormalizedMessage =>
+            ({ messageId: id, channel: 'telegram', userId: 'u509b', userName: 'U', type: 'text', text, chatId: 'c509b', rawContext: {}, metadata });
+        await bus2.processMessage(texto('g1', 'primeira'));
+        await waitFor(() => chamadas.length >= antes + 1);
+        await bus2.processMessage(texto('g2', 'segunda, escrita'));
+        await bus2.processMessage(texto('g3', 'terceira, falada', { modalidade: 'fala' }));
+        (liberar as (() => void) | null)?.();
+        await waitFor(() => chamadas.length >= antes + 2);
+        const juntas = chamadas[antes + 1];
+        assert(juntas?.[1] === 'segunda, escrita\nterceira, falada' && (juntas?.[3] as any)?.metadata?.modalidade === 'fala',
+            'turno juntado: com uma mensagem falada no grupo, o turno vai com modalidade "fala"', { texto: juntas?.[1], ctx: juntas?.[3] });
     }
 
     console.log('\n=== S509-5 — SessionContext real: regra de voz no [ESTADO] só com a modalidade ===');
@@ -215,6 +233,8 @@ async function main(): Promise<void> {
         const orq = lerSrc('loop/GoalOrchestrator.ts');
         assert(/goalStore\.create\(\{[\s\S]{0,2500}pedidoFalado\(context\?\.metadata\)\s*\?\s*\{\s*modalidade:\s*MODALIDADE_FALA\s*\}/.test(orq),
             'o orquestrador cria o goal com a modalidade do turno');
+        assert(/KERNEL_ESCALATION_PREFIX\)\)\s*\{[\s\S]{0,900}activeGoal\.modalidade === MODALIDADE_FALA[\s\S]{0,400}resumeFromKernelEscalation\(activeGoal, contextoDoGoal\)/.test(orq),
+            'retomada do Kernel Gate: vale a modalidade do goal, não a da mensagem de confirmação');
 
         const contextos: any[] = [];
         const retomar = async (goal: any) => {

@@ -20,7 +20,9 @@ import {
     TypingAction,
     NormalizedMessage,
     NormalizedResponse,
-    ChannelAttachment
+    ChannelAttachment,
+    MODALIDADE_FALA,
+    pedidoFalado,
 } from './ChannelAdapter';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
@@ -122,7 +124,8 @@ export class MessageBus {
      * enquanto o turno anterior terminava e viraram dois pedidos, o segundo sem objeto ("O que você gostaria que eu
      * enviasse?").
      */
-    private readonly textosEmEspera = new Map<string, string[]>();
+    // ADR-048: `fala` guarda se alguma mensagem juntada foi falada — o texto junta, e o fato não pode se perder no caminho.
+    private readonly textosEmEspera = new Map<string, { textos: string[]; fala: boolean }>();
 
     constructor(agentLoop: AgentLoop, sessionManager: SessionManager) {
         this.agentLoop = agentLoop;
@@ -469,19 +472,20 @@ export class MessageBus {
         const juntavel = msg.type === 'text' && !msg.text.startsWith('/') && !!msg.text.trim() && !(msg.attachments && msg.attachments.length > 0);
         const emEspera = juntavel ? this.textosEmEspera.get(queueId) : undefined;
         if (emEspera) {
-            emEspera.push(msg.text);
+            emEspera.textos.push(msg.text);
+            if (pedidoFalado(msg.metadata)) emEspera.fala = true;
             if (adapter) {
                 await adapter.send(
                     { text: '📎 Anotado — vai junto com a mensagem anterior, que ainda está na fila.', format: 'plain' },
                     msg.rawContext
                 ).catch(() => {});
             }
-            log.info('message_collected', `juntas=${emEspera.length + 1}`, { queueId, correlationId });
+            log.info('message_collected', `juntas=${emEspera.textos.length + 1}`, { queueId, correlationId });
             markDone();
             return;
         }
         if (!juntavel) this.textosEmEspera.delete(queueId);
-        const juntadas: string[] = [];
+        const juntadas = { textos: [] as string[], fala: false };
 
         const result = this.conversationQueues.enqueue(
             queueId,
@@ -489,9 +493,11 @@ export class MessageBus {
                 try {
                     // A vez chegou: o que se juntou a esta mensagem enquanto ela esperava entra no mesmo turno.
                     if (this.textosEmEspera.get(queueId) === juntadas) this.textosEmEspera.delete(queueId);
-                    if (juntadas.length > 0) {
-                        msg = { ...msg, text: [msg.text, ...juntadas].join('\n') };
-                        log.info('message_collected_turn', `mensagens=${juntadas.length + 1}`, { queueId, correlationId });
+                    if (juntadas.textos.length > 0) {
+                        msg = { ...msg, text: [msg.text, ...juntadas.textos].join('\n') };
+                        // ADR-048: se qualquer mensagem do grupo foi falada, a pessoa vai ouvir a resposta do turno junto.
+                        if (juntadas.fala && !pedidoFalado(msg.metadata)) msg = { ...msg, metadata: { ...msg.metadata, modalidade: MODALIDADE_FALA } };
+                        log.info('message_collected_turn', `mensagens=${juntadas.textos.length + 1}`, { queueId, correlationId });
                     }
                     await this.processMessageCore(msg, correlationId);
                     markDone();

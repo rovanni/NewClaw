@@ -294,8 +294,13 @@ export class GoalOrchestrator {
                 // Goal pausado pelo Cognitive Kernel Gate (ESCALATE), não por uma tool call
                 // bloqueada — não existe transação de WorkflowEngine nenhuma para retomar aqui.
                 if (txnId.startsWith(KERNEL_ESCALATION_PREFIX)) {
+                    const contexto: ChannelContext = context ?? { channel: 'unknown', chatId: conversationId, userId };
+                    // ADR-048: a resposta é ao pedido original; a modalidade dele (gravada no goal) vale, não a da confirmação.
+                    const { modalidade: _daConfirmacao, ...outros } = contexto.metadata ?? {};
+                    const metadata = activeGoal.modalidade === MODALIDADE_FALA ? { ...outros, modalidade: MODALIDADE_FALA } : outros;
+                    const contextoDoGoal: ChannelContext = { ...contexto, metadata: Object.keys(metadata).length > 0 ? metadata : undefined };
                     return decision === 'approved'
-                        ? this.resumeFromKernelEscalation(activeGoal, context ?? { channel: 'unknown', chatId: conversationId, userId })
+                        ? this.resumeFromKernelEscalation(activeGoal, contextoDoGoal)
                         : this.abortFromKernelEscalation(activeGoal.id);
                 }
 

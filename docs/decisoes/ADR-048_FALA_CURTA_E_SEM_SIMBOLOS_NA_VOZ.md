@@ -211,7 +211,7 @@ Riscos e hipóteses não comprovadas:
 
 ## Decisões da operadora (01/12/2026)
 
-- **D1 — Campo novo e opcional no `POST /api/chat`** (`modalidade: "fala"`, contrato do turno v3, aditivo). A janela do
+- **D1 — Campo novo e opcional no `POST /api/chat`** (`modalidade: "fala"`, aditivo; a versão do contrato ficou em 2, ver o detalhe abaixo). A janela do
   ivox manda; o núcleo não passa a conhecer o harness. Recusados: o `client` e o prefixo `voz-`.
 - **D2 — Alternativa A.** O modelo recebe o fato e a regra de voz e escreve uma resposta curta; ela é o texto escrito e a
   fala. B, C e D recusadas; a B pode voltar depois de medir a A no uso real.
@@ -246,8 +246,10 @@ Ramos locais, sem commit: `feat/adr-048-fala-curta` (newclaw) e `feat/adr-048-fa
    `resumeFromAuth` devolve a modalidade ao contexto a partir do goal.
 5. Fala. `frases.py` (ivox) e `textoParaFala` (`send_audio.ts`) tiram emoji e os sinais que só o desenham; palavra,
    número, unidade, URL e pontuação ficam. Nada é cortado por tamanho.
-6. Janela do ivox. Pedido falado (`porVoz`) vai com `modalidade: 'fala'`; texto digitado ou corrigido à mão vai sem o
-   campo, como antes.
+6. Janela do ivox. Pedido falado (`porVoz`) vai com `modalidade: 'fala'`, e a correção de um pedido falado também;
+   texto digitado vai sem o campo, como antes.
+7. Mensagens que esperam a vez e viram um turno só (`MessageBus.textosEmEspera`): se qualquer uma foi falada, o turno
+   vai com a modalidade. A retomada do Kernel Gate usa a modalidade gravada no goal, não a da mensagem de confirmação.
 
 **Limitações conhecidas:**
 
@@ -255,7 +257,8 @@ Ramos locais, sem commit: `feat/adr-048-fala-curta` (newclaw) e `feat/adr-048-fa
   texto: o complemento é guardado só como texto, sem o metadata. Caso raro na voz.
 - Turno agendado (lembrete) não tem quem fale; segue como texto.
 - Perguntas de esclarecimento do objetivo e textos fixos do núcleo não passam pela regra.
-- Na janela, um pedido digitado recebe resposta de texto, que a janela fala inteira (só sem emoji).
+- Na janela, um pedido digitado (que não corrige um falado) recebe resposta de texto, que a janela fala inteira (só sem
+  emoji).
 
 ## Fase 5 — Validação planejada
 
