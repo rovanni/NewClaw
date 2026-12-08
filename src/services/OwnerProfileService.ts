@@ -21,7 +21,14 @@ type AuditEvent =
     | 'overwrite_blocked'
     | 'lock_toggled'
     | 'onboarding_confirmed'
-    | 'capability_mode_changed';
+    | 'capability_mode_changed'
+    | 'aviso_canal_changed';
+
+/** ADR-049, T1: onde chegam os avisos agendados do dono. `painel` não tem conversa (vale para qualquer painel aberto). */
+export interface PreferenciaDeAviso {
+    canal: string;
+    conversa: string;
+}
 
 export class OwnerProfileService {
     private db: Database.Database;
@@ -49,6 +56,10 @@ export class OwnerProfileService {
         try {
             this.db.exec(`ALTER TABLE owner_profile ADD COLUMN capability_mode TEXT DEFAULT 'safe'`);
         } catch { /* coluna já existe — ignorar */ }
+        // ADR-049, T1 (08/12/2026): canal dos avisos agendados, escolhido pelo dono.
+        for (const coluna of ['aviso_canal', 'aviso_conversa']) {
+            try { this.db.exec(`ALTER TABLE owner_profile ADD COLUMN ${coluna} TEXT`); } catch { /* coluna já existe */ }
+        }
 
         this.db.exec(`
             CREATE TABLE IF NOT EXISTS owner_audit_log (
@@ -108,6 +119,22 @@ export class OwnerProfileService {
         this.audit('capability_mode_changed', newMode, source, false);
         log.info(`capability_mode_changed: ${newMode} (source=${source})`);
         return { success: true };
+    }
+
+    /** ADR-049: a preferência gravada, ou `null` quando o dono ainda não escolheu. */
+    getAviso(): PreferenciaDeAviso | null {
+        const row = this.db.prepare('SELECT aviso_canal, aviso_conversa FROM owner_profile WHERE id = 1').get() as
+            { aviso_canal: string | null; aviso_conversa: string | null } | undefined;
+        if (!row?.aviso_canal) return null;
+        return { canal: row.aviso_canal, conversa: row.aviso_conversa ?? '' };
+    }
+
+    /** ADR-049: grava a preferência e o evento de auditoria. A validação do canal e da conversa é de quem chama (AvisosDoDono). */
+    setAviso(preferencia: PreferenciaDeAviso, source: string): void {
+        this.db.prepare('UPDATE owner_profile SET aviso_canal = ?, aviso_conversa = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1')
+            .run(preferencia.canal, preferencia.conversa);
+        this.audit('aviso_canal_changed', preferencia.conversa ? `${preferencia.canal}:${preferencia.conversa}` : preferencia.canal, source, false);
+        log.info(`aviso_canal_changed: ${preferencia.canal} (source=${source})`);
     }
 
     getCapabilityMode(): OperationalMode {

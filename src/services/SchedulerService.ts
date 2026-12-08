@@ -25,6 +25,11 @@ export interface ScheduledTask {
     active: boolean;
     last_run: string | null;
     created_at: string;
+    /**
+     * ADR-049, T4 (08/12/2026): 1 = agendamento do dono, que segue o canal dos avisos escolhido por ele (lido na hora do
+     * disparo). 0 = fica no canal e na conversa onde nasceu (ex.: outra pessoa permitida no mesmo Telegram).
+     */
+    segue_aviso_do_dono?: number;
 }
 
 // ── Expressão cron de cinco campos (minuto hora dia-do-mês mês dia-da-semana) ──────────────────────────────────────────
@@ -198,6 +203,15 @@ export class SchedulerService {
         } catch {
             // Column already exists — ignore
         }
+        // ADR-049, T4: as tarefas antigas do painel (canal web) são do dono; as outras ficam onde nasceram, porque não se sabe
+        // de quem são. Só na primeira vez: o UPDATE roda quando a coluna acabou de ser criada.
+        let colunaNova = true;
+        try {
+            this.db.exec(`ALTER TABLE scheduled_tasks ADD COLUMN segue_aviso_do_dono INTEGER NOT NULL DEFAULT 0`);
+        } catch {
+            colunaNova = false;
+        }
+        if (colunaNova) this.db.exec(`UPDATE scheduled_tasks SET segue_aviso_do_dono = 1 WHERE channel = 'web'`);
     }
 
     setTriggerHandler(handler: (task: ScheduledTask, info?: InfoDoDisparo) => Promise<void>): void {
@@ -270,15 +284,15 @@ export class SchedulerService {
     }
 
     /** Create a new scheduled task */
-    createTask(chatId: string, label: string, cronExpr: string, actionType: string, actionParams: string, channel: string = 'telegram'): ScheduledTask {
+    createTask(chatId: string, label: string, cronExpr: string, actionType: string, actionParams: string, channel: string = 'telegram', segueAvisoDoDono = false): ScheduledTask {
         if (!proximoDisparo(cronExpr, new Date())) {
             throw new Error(ehDataUnica(cronExpr)
                 ? `a data "${cronExpr}" (hora local desta máquina) já passou`
                 : `expressão cron "${cronExpr}" inválida ou sem data futura nos próximos 5 anos`);
         }
         const info = this.db.prepare(
-            'INSERT INTO scheduled_tasks (chat_id, channel, label, cron_expr, action_type, action_params) VALUES (?, ?, ?, ?, ?, ?)'
-        ).run(chatId, channel, label, cronExpr, actionType, actionParams);
+            'INSERT INTO scheduled_tasks (chat_id, channel, label, cron_expr, action_type, action_params, segue_aviso_do_dono) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        ).run(chatId, channel, label, cronExpr, actionType, actionParams, segueAvisoDoDono ? 1 : 0);
 
         const task = this.getTask(info.lastInsertRowid as number);
         if (task && task.active) this.startTaskTimer(task);

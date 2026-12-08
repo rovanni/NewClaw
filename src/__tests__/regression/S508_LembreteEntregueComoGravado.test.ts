@@ -59,7 +59,7 @@ const TAREFA_3 = { mensagem: 'Hoje às 21h é a P4 — avaliação final de AOC+
         const enumErrado = validateToolArgs(tool, criar({ type_action: 'lembrete', params: { message: 'x' } }));
         assert(!!enumErrado && /Valor "lembrete" inválido para "type_action"/.test(enumErrado), 'type_action fora da lista é recusado', enumErrado);
         const fora = validateToolArgs(tool, { action: 'list', frequency: 'weekly' });
-        assert(fora === 'Campos que esta ferramenta não tem: frequency. Nada foi feito. Campos aceitos: action, label, time, type_action, params, task_id, active.', 'a recusa do nível de cima não mudou (S493)', fora);
+        assert(fora === 'Campos que esta ferramenta não tem: frequency. Nada foi feito. Campos aceitos: action, canal, conversa, label, time, type_action, params, task_id, active.', 'a recusa do nível de cima não mudou (S493)', fora);
     }
 
     console.log('\nD8 — reminder na criação');
@@ -92,7 +92,7 @@ const TAREFA_3 = { mensagem: 'Hoje às 21h é a P4 — avaliação final de AOC+
         // os nomes, a rodada seguinte gravou "hoje às 01:03" como `time: "01:03"` (todo dia): o formato está na descrição.
         const campos = argumentosDoEsquema(tool.parameters);
         const nomes = campos.map(c => c.split(/[ :(]/)[0]);
-        assert(JSON.stringify(nomes) === JSON.stringify(['action*', 'label', 'time', 'type_action', 'params', 'params.message', 'params.city', 'params.coins', 'task_id', 'active']),
+        assert(JSON.stringify(nomes) === JSON.stringify(['action*', 'canal', 'conversa', 'label', 'time', 'type_action', 'params', 'params.message', 'params.city', 'params.coins', 'task_id', 'active']),
             'um campo por linha, com obrigatório e o caminho dos campos do params', nomes);
         assert(campos.some(c => c.startsWith('type_action (reminder|custom|weather|crypto) — ')), 'o enum aparece', campos);
         assert(campos.some(c => c.startsWith('params.coins: lista — crypto')) && campos.some(c => c.startsWith('task_id: número')), 'os tipos que não são texto aparecem', campos);

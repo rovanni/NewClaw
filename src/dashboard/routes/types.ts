@@ -8,6 +8,7 @@ import { ClassificationMemory } from '../../memory/ClassificationMemory';
 import { DecisionMemory } from '../../memory/DecisionMemory';
 import { SkillInstaller } from '../../skills/SkillInstaller';
 import type { OwnerProfileService } from '../../services/OwnerProfileService';
+import type { AvisosDoDono } from '../../services/AvisosDoDono';
 import type { SkillLearner } from '../../loop/SkillLearner';
 export interface DashboardContext {
     controller?: AgentController;
@@ -21,6 +22,8 @@ export interface DashboardContext {
     skillInstaller?: SkillInstaller;
     skillLearner?: SkillLearner;
     ownerProfileService?: OwnerProfileService;
+    /** ADR-049: canal dos avisos agendados e avisos gravados para o painel. */
+    avisosDoDono?: AvisosDoDono;
     config: NewClawConfig;
 }
 

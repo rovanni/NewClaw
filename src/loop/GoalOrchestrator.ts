@@ -100,6 +100,8 @@ export class GoalOrchestrator {
      */
     private readonly recentCompletedGoals = new Map<string, RecentCompletedGoal>();
     private workflowEngine?: WorkflowEngine;
+    /** ADR-049, D1: diz ao juiz de suficiência onde chegam os avisos do dono (ou que ainda não foi escolhido). */
+    private preferenciaDosAvisos?: (origem: { canal: string; conversa: string; usuario?: string }) => { nome: string; texto: string } | undefined;
 
     constructor(
         private readonly agentLoop: AgentLoop,
@@ -161,6 +163,10 @@ export class GoalOrchestrator {
      * um step perigoso. Sem repassar, o gate do caminho de goal não teria como oferecer
      * aprovação nenhuma (o defeito que motivou a remoção do pre-flight antigo).
      */
+    setPreferenciaDosAvisos(fn: (origem: { canal: string; conversa: string; usuario?: string }) => { nome: string; texto: string } | undefined): void {
+        this.preferenciaDosAvisos = fn;
+    }
+
     setWorkflowEngine(engine: WorkflowEngine): void {
         this.workflowEngine = engine;
         this.executionLoop.setWorkflowEngine(engine);
@@ -461,7 +467,8 @@ export class GoalOrchestrator {
         // ADR-029: o pedido entendido pela conversa ("Pode fazer?" → o que ela pediu antes), escrito pelo mesmo juiz.
         let pedidoCompleto: string | undefined;
         if ((routerRequiresTools || routerRequiresGoal) && process.env.VALIDACAO_SUFICIENCIA !== 'off') {
-            const decisao = await this.verificarSuficiencia(message, recentMessages, conversationId, signal);
+            const decisao = await this.verificarSuficiencia(message, recentMessages, conversationId, signal,
+                context ? { canal: context.channel, conversa: context.chatId || conversationId, usuario: context.userId || userId } : undefined);
             if (signal.aborted) return MENSAGEM_PEDIDO_INTERROMPIDO;
             if (decisao.acao !== 'sem_veredito') suficienciaDecidiu = true;
             pedidoCompleto = decisao.pedidoCompleto;
@@ -795,10 +802,13 @@ export class GoalOrchestrator {
         recentMessages: Array<{ role: string; content: string }> | undefined,
         conversationId: string,
         signal?: AbortSignal,
+        origem?: { canal: string; conversa: string; usuario?: string },
     ): Promise<DecisaoDeSuficiencia> {
         try {
+            // ADR-049, D1: o canal dos avisos é preferência do dono, lida do perfil dele (não da memória).
+            const doAviso = origem && this.preferenciaDosAvisos ? this.preferenciaDosAvisos(origem) : undefined;
             const preferencias = ContextBuilder.blocoDePreferencias(
-                this.memory.getPreferences().map(p => ({ nome: p.name, texto: p.content })), ContextBuilder.MAX_MEMORY_CHARS_COMPLETO);
+                [...this.memory.getPreferences().map(p => ({ nome: p.name, texto: p.content })), ...(doAviso ? [doAviso] : [])], ContextBuilder.MAX_MEMORY_CHARS_COMPLETO);
             const memoria = this.memory.memoriaProximaDoPedido(pedido, 5).map(descreverNoDaMemoria).join('\n');
             const conversa = (recentMessages ?? [])
                 .filter(m => m.role === 'user' || m.role === 'assistant')

@@ -13,6 +13,19 @@ const TRANSLATIONS = {
     review: "🧪 Revisão",
     help: "❓ Ajuda",
     theme_toggle: "Alternar Tema",
+    avisos_title: "Avisos agendados",
+    avisos_empty: "Nenhum aviso novo.",
+    avisos_mark_seen: "Marcar como visto",
+    avisos_enable: "Ativar notificações do Windows",
+    avisos_denied: "As notificações do sistema estão bloqueadas neste navegador. Os avisos aparecem só aqui.",
+    avisos_insecure: "Notificação do sistema só funciona em localhost ou HTTPS. Aberto por este endereço, os avisos aparecem só aqui.",
+    avisos_channel_title: "Onde chegam os avisos",
+    avisos_channel_desc: "Lembretes e rotinas agendadas chegam por este canal. Trocar vale também para os agendamentos que já existem.",
+    avisos_channel_none: "Ainda não escolhido: o agente pergunta no primeiro agendamento.",
+    avisos_channel_now: "Agora: {destino}",
+    avisos_channel_save: "Salvar canal",
+    avisos_channel_saved: "Canal dos avisos salvo.",
+    avisos_channel_conversation: "Conversa",
     lang_toggle: "Mudar Idioma",
 
     // Chat status
@@ -920,6 +933,19 @@ const TRANSLATIONS = {
     review: "🧪 Review",
     help: "❓ Help",
     theme_toggle: "Toggle Theme",
+    avisos_title: "Scheduled notices",
+    avisos_empty: "No new notices.",
+    avisos_mark_seen: "Mark as seen",
+    avisos_enable: "Enable Windows notifications",
+    avisos_denied: "System notifications are blocked in this browser. Notices show up only here.",
+    avisos_insecure: "System notifications only work on localhost or HTTPS. Opened from this address, notices show up only here.",
+    avisos_channel_title: "Where notices arrive",
+    avisos_channel_desc: "Scheduled reminders and routines arrive through this channel. Changing it also applies to existing schedules.",
+    avisos_channel_none: "Not chosen yet: the agent asks on the first schedule.",
+    avisos_channel_now: "Now: {destino}",
+    avisos_channel_save: "Save channel",
+    avisos_channel_saved: "Notice channel saved.",
+    avisos_channel_conversation: "Conversation",
     lang_toggle: "Change Language",
     
     // Chat status
@@ -1824,6 +1850,19 @@ const TRANSLATIONS = {
     review: "🧪 Revisión",
     help: "❓ Ayuda",
     theme_toggle: "Cambiar Tema",
+    avisos_title: "Avisos programados",
+    avisos_empty: "Ningún aviso nuevo.",
+    avisos_mark_seen: "Marcar como visto",
+    avisos_enable: "Activar notificaciones de Windows",
+    avisos_denied: "Las notificaciones del sistema están bloqueadas en este navegador. Los avisos aparecen solo aquí.",
+    avisos_insecure: "La notificación del sistema solo funciona en localhost o HTTPS. Abierto desde esta dirección, los avisos aparecen solo aquí.",
+    avisos_channel_title: "Dónde llegan los avisos",
+    avisos_channel_desc: "Los recordatorios y rutinas programadas llegan por este canal. Cambiarlo también vale para las programaciones existentes.",
+    avisos_channel_none: "Aún no elegido: el agente pregunta en la primera programación.",
+    avisos_channel_now: "Ahora: {destino}",
+    avisos_channel_save: "Guardar canal",
+    avisos_channel_saved: "Canal de avisos guardado.",
+    avisos_channel_conversation: "Conversación",
     lang_toggle: "Cambiar Idioma",
 
     // Chat status
@@ -2824,6 +2863,7 @@ function newclawHeader(activePage) {
           langOptions +
         '</select>' +
       '</div>' +
+      '<button class="newclaw-btn-icon newclaw-avisos-btn" id="newclaw-avisos-btn" onclick="newclawAvisosAlternar()" data-i18n-title="avisos_title" title="' + t('avisos_title') + '">🔔<span id="newclaw-avisos-badge" class="newclaw-avisos-badge" hidden></span></button>' +
       '<button class="newclaw-btn-icon" id="newclaw-theme-btn" onclick="newclawToggleTheme()" data-i18n-title="theme_toggle" title="' + t('theme_toggle') + '">' + themeIcon + '</button>' +
       '<div class="newclaw-avatar" title="' + t('chat') + '">' + initials + '</div>' +
     '</div>' +
@@ -2962,9 +3002,99 @@ async function newclawCheckAuth() {
   }
   try { const res = await newclawFetch('/api/config'); return res.status !== 401; } catch { return false; }
 }
+// ── Avisos agendados (ADR-049, T8) ──────────────────────────────
+// O painel não recebe push: o NewClaw grava o aviso (GET /api/avisos) e cada página aberta consulta a cada 15 s. O sino do
+// cabeçalho lista os não vistos; a notificação do sistema sai uma vez por aviso, mesmo com várias abas (o último id
+// notificado fica no localStorage). Ela só existe em contexto seguro (localhost ou HTTPS), medido por isSecureContext.
+const NEWCLAW_AVISOS_NOTIFICADO_KEY = NEWCLAW_KEY + 'avisos_notificado';
+const NEWCLAW_AVISOS_INTERVALO_MS = 15000;
+let newclawAvisosNaoVistos = [];
+
+function newclawEscapar(texto) {
+  return String(texto).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/** `criado_em` vem do `datetime('now')` do SQLite (UTC, sem fuso); mostrado na hora local de quem abre o painel. */
+function newclawAvisoHora(criadoEm) {
+  const d = new Date(String(criadoEm).replace(' ', 'T') + 'Z');
+  return isNaN(d.getTime()) ? String(criadoEm) : d.toLocaleString(CURRENT_LANG, { dateStyle: 'short', timeStyle: 'short' });
+}
+
+function newclawAvisosDesenhar() {
+  const badge = document.getElementById('newclaw-avisos-badge');
+  if (badge) {
+    badge.hidden = newclawAvisosNaoVistos.length === 0;
+    badge.textContent = String(newclawAvisosNaoVistos.length);
+  }
+  const painel = document.getElementById('newclaw-avisos-painel');
+  if (!painel) return;
+  let rodape = '';
+  if (!window.isSecureContext || !('Notification' in window)) rodape = '<div class="newclaw-avisos-nota">' + t('avisos_insecure') + '</div>';
+  else if (Notification.permission === 'default') rodape = '<button class="newclaw-avisos-ativar" onclick="newclawAvisosPedirPermissao()">' + t('avisos_enable') + '</button>';
+  else if (Notification.permission === 'denied') rodape = '<div class="newclaw-avisos-nota">' + t('avisos_denied') + '</div>';
+  const itens = newclawAvisosNaoVistos.length === 0
+    ? '<div class="newclaw-avisos-vazio">' + t('avisos_empty') + '</div>'
+    : newclawAvisosNaoVistos.map(a =>
+        '<div class="newclaw-aviso"><div class="newclaw-aviso-texto">' + newclawEscapar(a.texto) + '</div>' +
+        '<div class="newclaw-aviso-rodape"><span>' + newclawEscapar(newclawAvisoHora(a.criado_em)) + '</span>' +
+        '<button onclick="newclawAvisosMarcarVisto(' + Number(a.id) + ')">' + t('avisos_mark_seen') + '</button></div></div>').join('');
+  painel.innerHTML = '<div class="newclaw-avisos-titulo">' + t('avisos_title') + '</div>' + itens + rodape;
+}
+
+function newclawAvisosAlternar() {
+  let painel = document.getElementById('newclaw-avisos-painel');
+  if (painel) { painel.remove(); return; }
+  painel = document.createElement('div');
+  painel.id = 'newclaw-avisos-painel';
+  painel.className = 'newclaw-avisos-painel';
+  document.body.appendChild(painel);
+  newclawAvisosDesenhar();
+}
+
+async function newclawAvisosPedirPermissao() {
+  try { await Notification.requestPermission(); } catch { /* navegador sem suporte: a lista continua */ }
+  newclawAvisosDesenhar();
+}
+
+async function newclawAvisosMarcarVisto(id) {
+  try {
+    await newclawFetch('/api/avisos/' + id + '/visto', { method: 'POST' });
+    newclawAvisosNaoVistos = newclawAvisosNaoVistos.filter(a => a.id !== id);
+    newclawAvisosDesenhar();
+  } catch { /* sem conexão: tenta de novo no próximo clique */ }
+}
+
+async function newclawAvisosConsultar() {
+  try {
+    const res = await newclawFetch('/api/avisos');
+    if (!res.ok) return;
+    const { avisos = [] } = await res.json();
+    newclawAvisosNaoVistos = avisos;
+    const notificado = Number(localStorage.getItem(NEWCLAW_AVISOS_NOTIFICADO_KEY) || 0);
+    const novos = avisos.filter(a => a.id > notificado);
+    if (novos.length > 0) {
+      localStorage.setItem(NEWCLAW_AVISOS_NOTIFICADO_KEY, String(Math.max(...novos.map(a => a.id))));
+      if (window.isSecureContext && 'Notification' in window && Notification.permission === 'granted') {
+        for (const a of novos) {
+          const n = new Notification('NewClaw', { body: a.texto, tag: 'newclaw-aviso-' + a.id });
+          n.onclick = () => { window.focus(); if (!document.getElementById('newclaw-avisos-painel')) newclawAvisosAlternar(); };
+        }
+      }
+    }
+    newclawAvisosDesenhar();
+  } catch { /* sem conexão ou sem login: o sino fica como está */ }
+}
+
+async function newclawAvisosIniciar(autenticado) {
+  if (!document.getElementById('header-root')) return;
+  if (!(await autenticado)) return;
+  newclawAvisosConsultar();
+  setInterval(newclawAvisosConsultar, NEWCLAW_AVISOS_INTERVALO_MS);
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   newclawInitTheme();
-  newclawCheckAuth();
+  newclawAvisosIniciar(newclawCheckAuth());
 
   // Try to fetch default language from server if not set in localStorage
   if (!localStorage.getItem(NEWCLAW_KEY + 'lang')) {
