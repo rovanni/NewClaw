@@ -59,8 +59,37 @@ export function producesUserReadableText(toolName: string | undefined): boolean 
  *  formato de `properties`. Só o suficiente pra validação estrutural abaixo. */
 interface ToolArgsSchema {
     required?: string[];
-    properties?: Record<string, { enum?: string[]; description?: string }>;
+    properties?: Record<string, ToolArgsProp>;
     additionalProperties?: boolean | object;
+}
+
+/** Um campo do esquema. Campo `object` com `properties` é conferido por dentro do mesmo jeito (ADR-046, D9). */
+interface ToolArgsProp extends ToolArgsSchema {
+    type?: unknown;
+    enum?: string[];
+    description?: string;
+}
+
+/** Nome do tipo JSON de um valor, como o esquema o escreve. */
+function tipoJson(valor: unknown): string {
+    if (valor === null) return 'null';
+    if (Array.isArray(valor)) return 'array';
+    if (typeof valor === 'number') return Number.isInteger(valor) ? 'integer' : 'number';
+    return typeof valor;
+}
+
+/** Como o tipo aparece na mensagem de recusa, para o modelo corrigir a chamada. */
+const NOME_DO_TIPO: Record<string, string> = {
+    string: 'texto (string)', number: 'número', integer: 'número inteiro', boolean: 'true ou false',
+    object: 'objeto', array: 'lista', null: 'null', undefined: 'nada',
+};
+
+/** O valor tem o tipo declarado? `number` aceita inteiro. Tipo que não é um dos seis do JSON Schema não é conferido. */
+function temOTipo(valor: unknown, tipo: string): boolean | undefined {
+    const real = tipoJson(valor);
+    if (tipo === 'number') return real === 'number' || real === 'integer';
+    if (['string', 'integer', 'boolean', 'object', 'array'].includes(tipo)) return real === tipo;
+    return undefined;
 }
 
 /**
@@ -84,11 +113,54 @@ interface ToolArgsSchema {
  * estrutural que deveria ter barrado o despacho de qualquer forma. São responsabilidades
  * diferentes: uma tenta consertar, a outra apenas constata.
  */
+/**
+ * Os argumentos de uma ferramenta, tirados do esquema dela (`tool.parameters`), para o planejador: um campo por linha,
+ * com a descrição do esquema. Campo obrigatório leva `*`; texto é o tipo implícito; os outros tipos e o enum aparecem; o
+ * campo de um objeto aninhado vem com o caminho (`params.message`).
+ * Ex.: `action* (create|list) — Ação: …` / `params.coins: lista — crypto: moedas…`.
+ *
+ * ADR-046, D10 (08/12/2026): o planejador recebia uma lista de esquemas escrita à mão, sem o `schedule`, e inventou os
+ * campos dele em todas as tentativas do teste real (`title`, `datetime`, `timezone`…). A fonte é o esquema que o
+ * `validateToolArgs` confere: o que o planejador lê e o que o despacho cobra não divergem. A descrição vai junto
+ * (Informação Completa para Decidir): só com os nomes, o teste real gravou "hoje às 01:03" como `time: "01:03"`, que é
+ * todo dia — o formato da data única está na descrição do `time`.
+ */
+export function argumentosDoEsquema(parameters: unknown, prefixo = ''): string[] {
+    const schema = parameters as ToolArgsSchema | undefined;
+    const props = schema?.properties ?? {};
+    const obrigatorios = Array.isArray(schema?.required) ? schema.required : [];
+    const linhas: string[] = [];
+    for (const [nome, prop] of Object.entries(props)) {
+        let s = prefixo + nome + (obrigatorios.includes(nome) ? '*' : '');
+        const tipo = typeof prop.type === 'string' ? prop.type : undefined;
+        if (prop.enum?.length) s += ` (${prop.enum.join('|')})`;
+        else if (tipo && tipo !== 'string') s += `: ${NOME_CURTO_DO_TIPO[tipo] ?? tipo}`;
+        if (prop.description) s += ` — ${prop.description}`;
+        linhas.push(s);
+        if (prop.properties) linhas.push(...argumentosDoEsquema(prop, `${prefixo}${nome}.`));
+    }
+    return linhas;
+}
+
+const NOME_CURTO_DO_TIPO: Record<string, string> = {
+    number: 'número', integer: 'número inteiro', boolean: 'true/false', object: 'objeto', array: 'lista',
+};
+
 export function validateToolArgs(tool: { parameters?: unknown }, args: Record<string, unknown>): string | null {
     const schema = tool.parameters as ToolArgsSchema | undefined;
     if (!schema) return null;
+    return conferirObjeto(schema, args ?? {}, null);
+}
+
+/**
+ * Confere um objeto contra o esquema dele. `campo` é `null` para os argumentos da ferramenta e o nome do campo para um
+ * objeto aninhado, que só muda o começo das mensagens. ADR-046, D9 (08/12/2026): o `params` do `schedule` era um objeto
+ * sem campos declarados, o modelo gravou `summary` e `mensagem` em vez de `message`, e o disparo nunca leu o texto.
+ */
+function conferirObjeto(schema: ToolArgsSchema, args: Record<string, unknown>, campo: string | null): string | null {
     const required = Array.isArray(schema.required) ? schema.required : [];
     const properties = schema.properties ?? {};
+    const nomeDe = (f: string) => (campo ? `${campo}.${f}` : f);
 
     // Decisão da operadora (19/11/2026), generalizando o S489: campo que a ferramenta não declara recusa a chamada inteira.
     // Antes ele era ignorado sem aviso — o `schedule` recebeu `frequency: "weekly"`/`day: "monday"` e gravou uma tarefa
@@ -96,8 +168,12 @@ export function validateToolArgs(tool: { parameters?: unknown }, args: Record<st
     // não há como saber o que é desconhecido.
     if (schema.properties && (schema.additionalProperties === undefined || schema.additionalProperties === false)) {
         const aceitos = Object.keys(properties);
-        const desconhecidos = Object.keys(args ?? {}).filter(k => !aceitos.includes(k));
+        const desconhecidos = Object.keys(args).filter(k => !aceitos.includes(k));
         if (desconhecidos.length > 0) {
+            if (campo) {
+                return `Campos que "${campo}" não tem: ${desconhecidos.join(', ')}. Nada foi feito. ` +
+                    (aceitos.length > 0 ? `Campos aceitos em "${campo}": ${aceitos.join(', ')}.` : `"${campo}" não recebe campo nenhum.`);
+            }
             return `Campos que esta ferramenta não tem: ${desconhecidos.join(', ')}. Nada foi feito. ` +
                 (aceitos.length > 0 ? `Campos aceitos: ${aceitos.join(', ')}.` : 'Ela não recebe campo nenhum.');
         }
@@ -112,14 +188,33 @@ export function validateToolArgs(tool: { parameters?: unknown }, args: Record<st
             const prop = properties[field];
             const options = prop?.enum ? ` Valores aceitos: ${prop.enum.join(', ')}.` : '';
             const desc = prop?.description ? ` (${prop.description})` : '';
-            return `Campo obrigatório "${field}" ausente ou vazio.${desc}${options}`;
+            return `Campo obrigatório "${nomeDe(field)}" ausente ou vazio.${desc}${options}`;
         }
     }
 
     for (const [field, value] of Object.entries(args)) {
         const prop = properties[field];
+        // Produção VPS 30/11/2026: "Me lembra de pagar o Mercado Pago dia 03/12" — o `schedule` recebeu `params` como
+        // objeto quando o esquema pedia texto JSON (depois a ADR-046 passou o esquema para objeto). O objeto chegou ao
+        // `.run()` do better-sqlite3, que o lê como parâmetros nomeados, e a chamada caiu com "Too few parameter values were
+        // provided" cinco vezes; o replanejamento passou 14 minutos lendo o código-fonte atrás da causa. Tipo diferente do
+        // declarado recusa a chamada, dizendo o tipo esperado e o recebido. `null` num campo opcional conta como ausente (o
+        // obrigatório já foi cobrado acima).
+        const tipos = typeof prop?.type === 'string' ? [prop.type] : Array.isArray(prop?.type) ? prop.type.filter((t): t is string => typeof t === 'string') : [];
+        if (tipos.length > 0 && value !== null && value !== undefined) {
+            const conferidos = tipos.map(t => temOTipo(value, t));
+            if (conferidos.every(c => c === false)) {
+                const esperado = tipos.map(t => NOME_DO_TIPO[t] ?? t).join(' ou ');
+                return `Campo "${nomeDe(field)}" precisa ser ${esperado}; veio ${NOME_DO_TIPO[tipoJson(value)] ?? tipoJson(value)}. Nada foi feito.` +
+                    (prop?.description ? ` (${prop.description})` : '');
+            }
+        }
         if (prop?.enum && typeof value === 'string' && value !== '' && !prop.enum.includes(value)) {
-            return `Valor "${value}" inválido para "${field}". Valores aceitos: ${prop.enum.join(', ')}.`;
+            return `Valor "${value}" inválido para "${nomeDe(field)}". Valores aceitos: ${prop.enum.join(', ')}.`;
+        }
+        if (prop?.properties && tipoJson(value) === 'object') {
+            const dentro = conferirObjeto(prop, value as Record<string, unknown>, nomeDe(field));
+            if (dentro) return dentro;
         }
     }
 
