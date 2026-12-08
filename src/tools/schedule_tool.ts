@@ -9,6 +9,19 @@ import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { SchedulerService, ehDataUnica } from '../services/SchedulerService';
 import { errorMessage } from '../shared/errors';
 
+/**
+ * Recibo (ADR-028): o que o disparo vai fazer com o que ficou gravado. ADR-046, D8: o lembrete entrega o texto como está;
+ * `custom` manda ao agente a instrução, ou só o rótulo quando ela não veio (o caso da tarefa #1 da produção Windows).
+ */
+function oQueVaiNoDisparo(tipo: string, paramsGravados: string, rotulo: string): string {
+    let mensagem: unknown;
+    try { mensagem = (JSON.parse(paramsGravados) as { message?: unknown }).message; } catch { mensagem = undefined; }
+    const texto = typeof mensagem === 'string' && mensagem.trim() ? mensagem : null;
+    if (tipo === 'reminder') return `\n📝 Vai entregar: "${texto ?? ''}"`;
+    if (tipo === 'custom') return `\n🤖 Pedido ao agente no disparo: "${texto ?? rotulo}"`;
+    return '';
+}
+
 export class ScheduleTool implements ToolExecutor {
     name = 'schedule';
     description = 'Agendar mensagens recorrentes ou lembretes de uma vez só para o usuário. Exemplos: "me mande previsão do tempo às 8h, 12h e 18h", "todo dia às 9h me mande cotação de BTC e ETH", "me lembra de pagar a conta dia 03/12/2026 às 10h" (lembrete de data única: dispara uma vez e se desativa). Ações: create (criar agendamento), list (listar agendamentos), delete (remover), toggle (ativar/desativar).';
@@ -25,11 +38,27 @@ export class ScheduleTool implements ToolExecutor {
             // de tipo (ADR-046), com a mensagem pedindo texto. Tipo-lista (`['string', 'number']`) não serve: o Gemini manda o
             // esquema como está, e o formato dele aceita um tipo só. Nos goals das duas produções, `time` nunca veio número.
             time: { type: 'string', description: 'Horários. Todo dia: lista só de horários com o mesmo minuto ("8h, 12h, 18h", "8:30", "7:30 e 19:30"). Dia da semana, dia do mês, mês ou intervalo: expressão cron de 5 campos, "minuto hora dia-do-mês mês dia-da-semana" (ex.: "0 9 * * 1" = segundas às 9h; "*/15 * * * *" = a cada 15 min; dia da semana 0 ou 7 = domingo). Uma vez só, numa data: "AAAA-MM-DD HH:MM" na hora local (ex.: "2026-12-03 10:00"), ou ISO 8601 com fuso ("2026-12-03T10:00:00-03:00"). Cron com dia e mês fixos se repete todo ano: para uma data só, use a data.' },
-            type_action: { type: 'string', description: 'Tipo: weather, crypto, custom (create)' },
+            // ADR-046, D8 (08/12/2026): `reminder` entrega `params.message` como está, sem turno do agente; `custom` é pedido de
+            // trabalho ao agente na hora do disparo. Antes não havia lista: um tipo inventado caía em `custom` sem aviso.
+            type_action: {
+                type: 'string',
+                enum: ['reminder', 'custom', 'weather', 'crypto'],
+                description: 'Tipo (create). reminder: aviso de texto pronto, entregue como está na hora marcada, sem pesquisar nem executar nada (exige params.message). custom: tarefa para o agente fazer na hora do disparo, com params.message como instrução. weather: previsão do tempo (params.city opcional). crypto: cotações (params.coins opcional).',
+            },
             // ADR-046 (teste real, 30/11/2026): o modelo mandou `params` como objeto em 4 de 4 chamadas, quando o esquema pedia
             // texto JSON; cada vez custou um ciclo, e numa delas o planejador desistiu do agendador. Decisão da operadora: o
             // contrato é o objeto, que a ferramenta grava como JSON.
-            params: { type: 'object', description: 'Parâmetros do agendamento (create). Para lembrete ou mensagem: {"message": "texto do aviso"}' },
+            // ADR-046, D9 (08/12/2026): campos declarados. Sem a lista, o modelo gravou `summary` e `mensagem`, e o disparo, que
+            // lê `message`, mandou só o rótulo ao agente (tarefa #1 da produção Windows, 25/10 a 07/12/2026).
+            params: {
+                type: 'object',
+                description: 'Parâmetros do agendamento (create), conforme o tipo.',
+                properties: {
+                    message: { type: 'string', description: 'reminder: o texto do aviso, entregue como está. custom: a instrução para o agente na hora do disparo.' },
+                    city: { type: 'string', description: 'weather: cidade da previsão.' },
+                    coins: { type: 'array', items: { type: 'string' }, description: 'crypto: moedas, ex.: ["bitcoin", "ethereum"].' },
+                },
+            },
             task_id: { type: 'number', description: 'ID da tarefa (delete/toggle)' },
             active: { type: 'boolean', description: 'Ativar ou desativar (toggle)' }
         },
@@ -81,6 +110,12 @@ export class ScheduleTool implements ToolExecutor {
                     error: `"params" precisa ser um objeto, ex.: {"message": "Pagar a conta"}; veio ${Array.isArray(params) ? 'lista' : typeof params === 'string' ? 'texto' : typeof params}. Nada foi feito.`,
                 };
 
+                // O lembrete é entregue como está (D8): sem texto, não há o que entregar.
+                if (args.type_action === 'reminder' && !(typeof params?.message === 'string' && params.message.trim())) return {
+                    success: false, output: '',
+                    error: 'O tipo "reminder" entrega params.message como está, e ele veio vazio. Mande o texto do aviso em params.message, ex.: {"message": "Pagar a conta de luz"}. Nada foi feito.',
+                };
+
                 // Sem `type_action`, o tipo sai do rótulo; o `params` que veio vale (antes era descartado e a mensagem do
                 // modelo sumia, revisão da ADR-046).
                 const doRotulo = this.scheduler.parseActionType(args.label || String(args.time));
@@ -103,7 +138,7 @@ export class ScheduleTool implements ToolExecutor {
                 // terminou em falha e a resposta não contava que a tarefa diária tinha ficado ativa.
                 return {
                     success: true,
-                    output: `✅ Agendamento criado!\n📋 ID: #${task.id}\n🏷️ ${label}\n⏰ ${timeDesc}\n📌 Tipo: ${actionInfo.action_type}\n\n${umaVez ? 'Vou te avisar nesse horário, uma vez só; depois o lembrete fica desativado na lista.' : 'Vou te enviar automaticamente nesses horários!'}`,
+                    output: `✅ Agendamento criado!\n📋 ID: #${task.id}\n🏷️ ${label}\n⏰ ${timeDesc}\n📌 Tipo: ${actionInfo.action_type}${oQueVaiNoDisparo(actionInfo.action_type, actionInfo.action_params, label)}\n\n${umaVez ? 'Vou te avisar nesse horário, uma vez só; depois o lembrete fica desativado na lista.' : 'Vou te enviar automaticamente nesses horários!'}`,
                     alteracao: `Criou o agendamento "${label}" (#${task.id}), ativo: ${timeDesc}`,
                 };
             }

@@ -207,3 +207,119 @@ A operadora decidiu (30/11/2026) investigar isso numa sessão própria, fora des
 - Teste real depois da D6: "Me lembra de pagar o mercado pago dia 03/12/2026 às 10h" criou o lembrete em 103 s, com o
   `params` objeto aceito de primeira e o objetivo "lembrete para pagar o Mercado Pago em 03/12/2026 às 10h" (D5).
 - Teste real depois da D7: a data de "amanhã" saiu do contexto, sem comando; o desvio da seção acima continua.
+
+## Adendo de 08/12/2026 — o texto do agendamento se perdia e o disparo virava trabalho
+
+Status do adendo: **aceito** (07/12/2026). A operadora escolheu "lembrete direto + contrato" (D8 e D9) e mandou
+desativar a tarefa #1 da produção Windows.
+
+### Fase 1 — Compreensão
+
+**Medição** (log de auditoria da produção Windows, 19/11 a 07/12/2026). 43,5% da entrada do `AgentLoop` foi o que cresce
+dentro do turno. As tarefas `[AGENDADO]` foram 15 de 48 turnos e somaram 56% da entrada, com cadeias de 10 a 19
+`exec_command` e de 7 a 10 `memory_search`.
+
+Exemplo: a tarefa #1 ("Prioridade UENP fim do ano: iniciar Gestão de Memória na próxima aula de AOC+SO e agendar P3/P4")
+disparava todo dia às 17h desde 25/10. Em 02/12 o turno durou 9 min 47 s, com 7 `memory_search` e 8 `exec_command`
+varrendo o disco. Um dos comandos rodou 381 s.
+
+**Causa 1 — o texto gravado não era lido.** O disparo de `custom` monta o pedido com `params.message || task.label`. O
+esquema do `main` só dizia "Parâmetros extras em JSON", e o modelo gravou outras chaves:
+
+| Tarefa | Chave gravada |
+|---|---|
+| #1 | `summary` |
+| #2 | `mensagem` |
+| #3 | `mensagem` |
+
+Nas três, o texto sumiu e o pedido do turno foi só o rótulo. Um rótulo no imperativo ("iniciar…", "aplicar P3 se
+pendente + confirmar P4") vira um pedido de trabalho. O agente ganha orçamento de 15 passos (`requiresPlanning`) e vai
+procurar no disco o que fazer.
+
+**Causa 2 — todo disparo vira um turno do agente.** Um aviso de texto fixo ("Hoje às 21h é a P4…") não precisa de
+modelo, de ferramenta nem de memória. Mesmo com o texto lido, cada lembrete custava um turno inteiro (base de 5 a 6 mil
+tokens de entrada) e dava ao agente a chance de agir.
+
+### Fase 2 — Crítica
+
+- **Ler `mensagem`/`summary` também no disparo.** Seria adivinhar a chave: na próxima vez viria `texto` ou `aviso`. O
+  defeito está no contrato aberto, não na lista de chaves lidas.
+- **Decidir pelo rótulo se é lembrete** (regex por "lembr", "avis"). Seria regex interpretando semântica, o que
+  `RESPONSABILIDADE_ANTES_DO_MECANISMO.md` proíbe.
+- **Só fechar o contrato (D9 sem D8).** O texto chegaria certo, mas todo aviso continuaria custando um turno e dando
+  ferramentas ao agente.
+- **Entrega direta sem modelo também no disparo atrasado.** O aviso "o NewClaw estava fora do ar" teria de ser texto fixo
+  do Core, e o Core não traduz (gap registrado em `docs/ARCHITECTURE.md`). O caso é raro, e o modelo verbaliza o fato no
+  idioma configurado.
+
+Questionário da responsabilidade:
+
+- **Pergunta:** este disparo entrega um texto pronto ou pede trabalho ao agente?
+- **Responsável:** quem cria o agendamento. É o modelo, interpretando o pedido do usuário no `schedule create`.
+- **Evidência:** o pedido do usuário.
+- **Autoridade:** a criação, que declara `type_action`.
+- **Estado:** `action_type`, gravado na tarefa.
+- **Consumidor:** o disparo, determinístico, executa o tipo gravado.
+
+### Fase 3 — Alternativas
+
+| | Disparo sempre pelo agente (hoje) | Só contrato | **Tipo `reminder` + contrato** |
+|---|---|---|---|
+| Texto chega | não (chave livre) | sim | sim |
+| Custo de um aviso | um turno com ferramentas | um turno com ferramentas | zero tokens |
+| O agente pode agir num aviso | sim | sim | não |
+| Arquivo novo | — | nenhum | nenhum |
+
+Gate de extensão: nenhuma ferramenta, skill ou script novo.
+
+- O tipo novo estende o `enum` de `type_action` e o ramo do disparo em `AgentController`.
+- A entrega reaproveita `messageBus.sendToChat` e `sessionManager.recordAssistantMessage`, o mesmo par do
+  `createWorkflowCallback`.
+- A checagem do objeto aninhado estende `validateToolArgs`.
+
+### Decisões
+
+**D8 — tipo `reminder`, entregue sem turno do agente.**
+- `type_action: "reminder"` com `params.message` obrigatório: o disparo envia o texto como está, à conversa da tarefa, e
+  o grava no histórico da sessão como resposta do agendador.
+- Disparo atrasado passa pelo agente com o fato do atraso, como os outros tipos.
+- `custom` continua sendo pedido de trabalho ao agente, com `params.message` como instrução.
+- `type_action` passa a ter `enum` (`weather`, `crypto`, `custom`, `reminder`). Tipo gravado desconhecido continua caindo
+  em `custom` no disparo.
+
+**D9 — `params` com campos declarados.**
+- O esquema declara `params.properties` (`message`, `city`, `coins`), e `validateToolArgs` passa a conferir objeto
+  aninhado com `properties`: campo não declarado recusa a chamada; tipo errado também.
+- Não usa `additionalProperties`: a convenção do `validateToolArgs` já trata a ausência como esquema fechado, e o
+  esquema enviado aos provedores fica igual ao dos outros campos.
+
+**D10 — o planejador lê os argumentos do esquema de cada ferramenta (decidida em 08/12/2026, "corrige o planejador
+também").**
+- No teste real desta mudança (instância isolada, Qwen4-35B-A3B local), o planejador inventou os campos do `schedule`
+  em todas as tentativas:
+  - na primeira, `title`, `message`, `datetime`, `timezone` e `repeat`;
+  - na segunda, `title`, `text`, `message`, `datetime`, `date` e `note`, e depois `text`, `date`, `timezone` e `note`
+    dentro do `params`.
+- Causa: os prompts de plano e replano têm uma lista de esquemas escrita à mão ("SCHEMAS OBRIGATÓRIOS") que não inclui
+  o `schedule`. Como ele também está em `STANDARD_TOOLS`, não recebe nem a descrição. É uma segunda fonte de verdade
+  sobre os argumentos, e ela já tinha divergido.
+- Correção: `buildToolContracts` ganha, para cada ferramenta, os campos gerados do próprio `tool.parameters`, um por
+  linha, com a descrição do esquema (`argumentosDoEsquema`, ao lado do `validateToolArgs`, que confere o mesmo esquema).
+  O que o planejador lê e o que o despacho cobra passam a ter a mesma fonte.
+- A primeira versão levava só os nomes (1.866 caracteres, 20 de 22 ferramentas). Com ela o goal criou o lembrete de
+  primeira, mas gravou "hoje às 01:03" como `time: "01:03"`, que repete todo dia, e a resposta disse "para hoje". O
+  formato da data única está na descrição do `time`, por isso a descrição entrou.
+- Os exemplos escritos à mão ficam, rebatizados de "EXEMPLOS": eles dão valores (caminho relativo, uma moeda por
+  chamada), coisa que o esquema não tem.
+- O tamanho do bloco gerado vai para o log a cada plano (`[PLANNER-TOOLS]`), para medir o custo.
+
+**Dados antigos.**
+- As tarefas gravadas com `mensagem`/`summary` continuam sem o texto no disparo; o código não adivinha a chave.
+- Na produção Windows: a #1 foi desativada em 08/12/2026 (backup do banco antes, pela API do SQLite, e
+  `newclaw restart`); a #2 (cron anual `0 18 3 12 *`, já disparada) e a #3 (P4, 10/12 18h) ficam para decisão no deploy.
+
+### Riscos
+
+- Modelos podem mandar `reminder` para um pedido que precisa de dado no disparo ("me avisa a cotação às 9h"). A
+  descrição do tipo diz que o texto sai como está; a cotação tem tipo próprio (`crypto`).
+- O canal `web` sem página aberta pode não mostrar a entrega (vale também para o caminho do agente, não muda aqui).

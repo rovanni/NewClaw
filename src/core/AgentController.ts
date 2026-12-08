@@ -46,7 +46,7 @@ import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory
 import { SessionContext } from '../session/SessionContext';
 import { ClassificationMemory } from '../memory/ClassificationMemory';
 import { DecisionMemory } from '../memory/DecisionMemory';
-import { SchedulerService } from '../services/SchedulerService';
+import { SchedulerService, textoDoLembreteNoHorario } from '../services/SchedulerService';
 import { ScheduleTool } from '../tools/schedule_tool';
 import { SessionLearner } from '../session/SessionLearner';
 import { MemoryGovernor } from '../memory/MemoryGovernor';
@@ -516,6 +516,11 @@ export class AgentController {
                     const params = JSON.parse(task.action_params || '{}');
                     prompt = `[AGENDADO] ${params.message || task.label}`;
                 }
+                // ADR-046, D8 (08/12/2026): o lembrete no horário é entregue como foi gravado, sem turno do agente. Um aviso
+                // fixo não precisa de modelo nem de ferramenta, e o turno dava ao agente a chance de agir (a tarefa #1 da
+                // produção Windows varria o disco todo dia). O atrasado passa pelo agente, que verbaliza o atraso no idioma
+                // configurado; o Core não traduz texto fixo (docs/ARCHITECTURE.md, gaps conhecidos).
+                const entregaDireta = textoDoLembreteNoHorario(task, info);
                 if (info?.atrasadoDe) {
                     // Fato para o modelo verbalizar no idioma configurado (S489, 19/11/2026): o horário previsto passou
                     // com o NewClaw fora do ar, e este disparo é o atrasado.
@@ -526,7 +531,7 @@ export class AgentController {
                 log.info(`[Scheduler] Triggering task #${task.id}: ${task.label} → chat ${chatId} (${task.channel})`);
                 this._eventBus.emitAppEvent({
                     type: EventTypes.SCHEDULER_TRIGGER,
-                    payload: { chatId, channel: task.channel || 'telegram', prompt, taskId: task.id, actionType: task.action_type, label: task.label },
+                    payload: { chatId, channel: task.channel || 'telegram', prompt, taskId: task.id, actionType: task.action_type, label: task.label, entregaDireta },
                     source: 'scheduler',
                     correlationId: `scheduler-${task.id}`,
                 });
@@ -543,10 +548,25 @@ export class AgentController {
         this.eventBusUnsubscribe = this._eventBus.onAny(async (event: AppEvent) => {
             if (event.type !== EventTypes.SCHEDULER_TRIGGER) return;
             try {
-                const { chatId, channel, prompt, taskId } = event.payload as {
-                    chatId: string; channel: string; prompt: string; taskId: number; actionType: string; label: string;
+                const { chatId, channel, prompt, taskId, entregaDireta } = event.payload as {
+                    chatId: string; channel: string; prompt: string; taskId: number; actionType: string; label: string; entregaDireta?: string;
                 };
-                log.info(`[EVENTBUS] Processing scheduler.trigger #${taskId} → chat ${chatId} (${channel})`);
+                log.info(`[EVENTBUS] Processing scheduler.trigger #${taskId} → chat ${chatId} (${channel})${entregaDireta !== undefined ? ' — lembrete entregue como gravado, sem turno do agente' : ''}`);
+                if (entregaDireta !== undefined) {
+                    // Mesmo par do createWorkflowCallback: entrega no canal e grava no histórico, para o agente saber, no
+                    // próximo turno, que o aviso saiu.
+                    const sessionKey = { channel, userId: chatId };
+                    await this.messageBus.sendToChat(channel as import('../channels/ChannelAdapter').ChannelType, chatId, { text: entregaDireta, format: 'markdown' });
+                    await this.sessionManager.recordAssistantMessage(sessionKey, entregaDireta, { model: 'agendador' })
+                        .catch(err => log.error('[Scheduler] record_reminder_failed', err));
+                    this._eventBus.emitAppEvent({
+                        type: EventTypes.SCHEDULER_COMPLETED,
+                        payload: { taskId, chatId },
+                        source: 'scheduler',
+                        correlationId: event.correlationId,
+                    });
+                    return;
+                }
                 // BUG REAL (microauditoria de continuidade conversacional, 2026-07-08): antes
                 // desta correção, process() era chamado SEM ChannelContext — o AgentLoop então
                 // caía no fallback 'telegram' pra montar a sessionKey (ver AgentLoop.ts), então

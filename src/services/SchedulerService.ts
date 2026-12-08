@@ -143,6 +143,18 @@ export interface InfoDoDisparo {
     atrasadoDe?: Date;
 }
 
+/**
+ * ADR-046, D8 (08/12/2026): o texto que o disparo entrega como está, sem turno do agente, ou `undefined` quando o disparo
+ * passa pelo agente. Só o lembrete (`reminder`) no horário, com `message` gravado. O atrasado vai ao agente, que verbaliza o
+ * atraso no idioma configurado; `params` ilegível ou sem `message` também vai, com o rótulo, como os outros tipos.
+ */
+export function textoDoLembreteNoHorario(task: Pick<ScheduledTask, 'action_type' | 'action_params'>, info?: InfoDoDisparo): string | undefined {
+    if (task.action_type !== 'reminder' || info?.atrasadoDe) return undefined;
+    let mensagem: unknown;
+    try { mensagem = (JSON.parse(task.action_params || '{}') as { message?: unknown }).message; } catch { return undefined; }
+    return typeof mensagem === 'string' && mensagem.trim() ? mensagem : undefined;
+}
+
 /** `datetime('now')` do SQLite é UTC sem fuso ("AAAA-MM-DD HH:MM:SS"); `null` se ausente ou ilegível. */
 function lerDataDoSqlite(valor: string | null | undefined): Date | null {
     if (!valor) return null;
