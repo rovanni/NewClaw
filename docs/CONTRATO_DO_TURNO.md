@@ -92,6 +92,12 @@ Corpo em JSON `{ message, sessionId }`, ou `multipart/form-data` com `message`, 
 - (v2) `client` (opcional): o nome do cliente, até 64 caracteres de `[a-z0-9._-]` (ex.: `newclaw-ivox`). Fica gravado na
   mensagem e aparece em `GET /api/chat/context`. **Só informativo:** nenhuma decisão do núcleo depende dele. Fora do
   formato, é ignorado.
+- `modalidade` (opcional, ADR-048): `"fala"` quando a pessoa **falou** o pedido e vai **ouvir** a resposta (ex.: a interface
+  de voz). O núcleo passa esse fato ao modelo, que responde curto, primeiro a resposta, sem lista, Markdown nem emoji. A
+  resposta continua sendo um texto só: o mesmo que aparece escrito é o que se fala (ADR-044). Qualquer outro valor, ou o
+  campo ausente, é texto, como sempre. Campo novo de pedido, aditivo: a versão do contrato não muda (um servidor anterior o
+  ignora e responde como texto). O cliente público aceita `send({ ..., modalidade: 'fala' })`. Uma nota de voz de um canal
+  de mensagem (Telegram) recebe o mesmo fato na transcrição.
 - O mesmo `sessionId` é o `conversationId` de `/active` e o `sessionId` de `pendingAuth` e de `auth-decision`.
 - O histórico **não** usa o `sessionId` como chave; ver a operação 7.
 

@@ -1,6 +1,7 @@
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import type { NormalizedMessage, ChannelAttachment } from '../channels/ChannelAdapter';
+import { MODALIDADE_FALA } from '../channels/ChannelAdapter';
 import { MessageBus } from '../channels/MessageBus';
 import type { MemoryManager } from '../memory/MemoryManager';
 import type { ProviderFactory } from './ProviderFactory';
@@ -142,9 +143,14 @@ function attachmentTooLargeMessage(): string {
  * Antes era `msg.text = transcription`, atribuição direta: a legenda que acompanhava o áudio era
  * perdida, e num canal que aceita vários anexos por mensagem (Discord, Dashboard) o segundo áudio
  * apagava a transcrição do primeiro. RFC-004, Princípio 2 — ingestão não descarta input do usuário.
+ *
+ * ADR-048 (D3): a transcrição de uma nota de voz (`voice`) é um pedido falado, e quem fala espera ouvir. Isso vira o fato
+ * `metadata.modalidade = 'fala'`, que segue o turno até o modelo. Um arquivo de áudio (`audio`: música, gravação
+ * encaminhada) é transcrito igual, mas não diz como a pessoa quer a resposta, então não marca nada.
  */
-function appendTranscription(msg: NormalizedMessage, transcription: string): void {
+export function appendTranscription(msg: NormalizedMessage, transcription: string, tipoDoAnexo: ChannelAttachment['type']): void {
     msg.text = msg.text ? `${msg.text}\n${transcription}` : transcription;
+    if (tipoDoAnexo === 'voice') msg.metadata = { ...msg.metadata, modalidade: MODALIDADE_FALA };
 }
 
 export async function transcribeAttachment(
@@ -250,7 +256,7 @@ export async function transcribeAttachment(
                             return '⚠️ Não consegui entender o áudio (muito baixo ou com ruído). Pode falar novamente ou enviar como texto?';
                         }
                         voiceLog.info('whisper_transcription_ok', `textLen=${transcription.length}`);
-                        appendTranscription(msg, transcription.trim());
+                        appendTranscription(msg, transcription.trim(), attachment.type);
                         return null;
                     }
                 }
@@ -283,7 +289,7 @@ export async function transcribeAttachment(
                     return '⚠️ Não consegui entender o áudio (muito baixo ou com ruído). Pode falar novamente ou enviar como texto?';
                 }
                 voiceLog.info('local_whisper_ok', `textLen=${transcription.length}`);
-                appendTranscription(msg, transcription);
+                appendTranscription(msg, transcription, attachment.type);
                 return null;
             }
         } catch (e) {

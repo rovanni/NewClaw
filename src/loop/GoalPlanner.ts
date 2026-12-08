@@ -18,7 +18,7 @@ import { errorMessage } from '../shared/errors';
 import { ProviderFactory, LLMMessage } from '../core/ProviderFactory';
 import { computeDynamicTimeout } from '../shared/dynamicTimeout';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
-import { ToolRegistry } from '../core/ToolRegistry';
+import { ToolRegistry, argumentosDoEsquema } from '../core/ToolRegistry';
 import { SkillLoader } from '../skills/SkillLoader';
 import { PromptComposer } from '../core/PromptComposer';
 import { Goal, GoalBlocker, GoalAttempt, PlanStep, SuccessCriterion, CriterionCheck, GoalProgressModel } from './GoalTypes';
@@ -52,6 +52,22 @@ export interface PlanResult {
 // Gera a seção de contratos de tools dinamicamente a partir da lista real de tools
 // registradas no ToolRegistry — evita hardcode e garante que tools de terceiros
 // (instaladas via plugin/skill) sejam automaticamente reconhecidas pelo planner.
+/** Uma linha por tool com os argumentos do esquema dela (ADR-046, D10). Tool sem esquema registrado não entra. */
+function argumentosDasTools(callableTools: string[]): string {
+    let comEsquema = 0;
+    const bloco = callableTools
+        .map(nome => {
+            const campos = argumentosDoEsquema(ToolRegistry.get(nome)?.parameters);
+            if (campos.length === 0) return null;
+            comEsquema++;
+            return `  ${nome}:\n${campos.map(c => `    ${c}`).join('\n')}`;
+        })
+        .filter((linha): linha is string => linha !== null)
+        .join('\n');
+    log.info(`[PLANNER-TOOLS] argumentos do esquema: ${comEsquema}/${callableTools.length} tools, ${bloco.length} chars`);
+    return bloco;
+}
+
 function buildToolContracts(callableTools: string[]): string {
     return `
 CATEGORIAS DE FERRAMENTAS — leia antes de planejar:
@@ -69,7 +85,10 @@ CATEGORIAS DE FERRAMENTAS — leia antes de planejar:
   pptx-generator, content-validator, html-pdf-converter, system-provisioner
   → São guias de comportamento. Não aparecem no campo toolName.
 
-SCHEMAS OBRIGATÓRIOS (use caminhos RELATIVOS ao workspace — sem prefixo de servidor):
+ARGUMENTOS DE CADA TOOL (do esquema da própria tool; * = obrigatório; campo fora desta lista é recusado):
+${argumentosDasTools(callableTools)}
+
+EXEMPLOS (use caminhos RELATIVOS ao workspace — sem prefixo de servidor):
   send_document:   {"file_path": "arquivo.pptx"}
   read:            {"path": "arquivo.html"}
   write:           {"path": "arquivo.md", "content": "..."}

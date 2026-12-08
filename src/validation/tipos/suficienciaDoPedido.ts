@@ -66,6 +66,9 @@ export const descritorSuficienciaDoPedido: DescritorDeValidacao<DecisaoDeSuficie
     ],
     checklist: [
         'Liste como itens SOMENTE os dados específicos do usuário que a ação pedida exige e que nenhuma ferramenta descobre sozinha — por exemplo: a cidade de uma previsão do tempo, qual arquivo editar, para quem enviar. NÃO liste o que as ferramentas obtêm (cotação, notícias, a previsão em si, o conteúdo de um arquivo já indicado), nem preferências de formato ou estilo.',
+        // ADR-046 (D4, produção VPS 30/11/2026): "Me lembra de pagar o mercado pago dia 03/12/2026" não dizia a hora, e o
+        // planejador escolheu 09:00 sozinho. Quando o lembrete dispara é dado de quem pede (Nunca Adivinhar).
+        'Lembrete, aviso ou agendamento: a data e a HORA em que ele deve disparar são dados do usuário. Se o pedido, as preferências salvas, a memória ou a conversa não trazem a hora escrita, liste a hora como item, com confere="nao" — nunca suponha um horário. "Todo dia às 8h", "amanhã às 15h" e "dia 03/12 às 10h" trazem a hora.',
         // Produção Windows 29/11/2026: "Memorize isso!" logo depois de uma resposta virou "O que exatamente você quer que eu
         // memorize?" — o juiz tinha a resposta inteira na conversa, mas listou "o conteúdo a memorizar" como dado faltante.
         // Nos assistentes atuais (ChatGPT `save_memories`, LangMem `manage_memory`, Mem0) quem escreve a memória é o próprio

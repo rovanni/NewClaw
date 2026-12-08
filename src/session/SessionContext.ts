@@ -20,6 +20,8 @@ import { MemoryManager } from '../memory/MemoryManager';
 import { ContextBudget, ContextBlock, DEFAULT_BUDGET } from '../loop/ContextBudget';
 import { LLMMessage } from '../core/ProviderFactory';
 import { createLogger } from '../shared/AppLogger';
+import { pedidoFalado } from '../channels/ChannelAdapter';
+import { REGRA_DA_RESPOSTA_FALADA } from '../loop/agentPrompts';
 const log = createLogger('SessionContext');
 
 export interface SessionContextResult {
@@ -122,6 +124,12 @@ export class SessionContext {
         const quotedText = channelMetadata?.quotedText as string | undefined;
         if (quotedText) {
             stateBlock += `\n\n[MENSAGEM RESPONDIDA]\nO usuário respondeu diretamente a esta mensagem sua (recurso de reply do Telegram):\n"${quotedText.slice(0, 500)}"\nUse isso para entender a que "isso"/"aquilo"/referências vagas na mensagem atual se referem.`;
+        }
+
+        // ADR-048: pedido falado → a regra da resposta para o ouvido. Também depois da classificação, como o quotedText: só
+        // muda como a resposta é escrita, nunca se o turno vira conversa ou objetivo.
+        if (pedidoFalado(channelMetadata)) {
+            stateBlock += `\n\n${REGRA_DA_RESPOSTA_FALADA}`;
         }
 
         const activeFiles = this.sessionManager.getActiveFilesBlock(key);

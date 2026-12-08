@@ -11,6 +11,18 @@ import path from 'path';
 
 export type ChannelType = 'telegram' | 'discord' | 'signal' | 'whatsapp' | 'web';
 
+/**
+ * ADR-048: `metadata.modalidade = 'fala'` diz que a pessoa FALOU o pedido e vai OUVIR a resposta. É um fato do turno, não do
+ * canal nem do cliente: vem do contrato do turno (`modalidade` no POST /api/chat, ex.: a interface de voz) ou da transcrição de
+ * uma nota de voz (`agentMediaHandlers`). Ausente = texto, o comportamento de sempre. Nenhum outro valor existe.
+ */
+export const MODALIDADE_FALA = 'fala' as const;
+
+/** O pedido deste turno foi falado? (ADR-048) Só o valor exato conta; qualquer outra coisa é texto. */
+export function pedidoFalado(metadata?: Record<string, unknown>): boolean {
+    return metadata?.modalidade === MODALIDADE_FALA;
+}
+
 /** Mensagem normalizada de qualquer canal */
 export interface NormalizedMessage {
     /** ID único da mensagem no canal */

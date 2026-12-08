@@ -116,18 +116,23 @@ export function createTurnClient(options = {}) {
   const url = (path) => baseUrl + path;
   const jsonHeaders = () => Object.assign({ 'Content-Type': 'application/json' }, headers);
 
-  /** Envia uma mensagem. `files` (opcional): lista de `{ blob, fileName }`, enviada como multipart — exige `FormData`. */
-  async function send({ sessionId, message, files } = {}) {
+  /**
+   * Envia uma mensagem. `files` (opcional): lista de `{ blob, fileName }`, enviada como multipart — exige `FormData`.
+   * `modalidade` (opcional, ADR-048): `'fala'` quando a pessoa falou o pedido e vai ouvir a resposta; outro valor não é enviado.
+   */
+  async function send({ sessionId, message, files, modalidade } = {}) {
+    const fala = modalidade === 'fala' ? { modalidade: 'fala' } : {};
     let init;
     if (files && files.length > 0) {
       const form = new FormData();
       form.append('message', message || '');
       form.append('sessionId', sessionId);
       if (client) form.append('client', client);
+      if (fala.modalidade) form.append('modalidade', fala.modalidade);
       for (const f of files) form.append('files', f.blob, f.fileName);
       init = { method: 'POST', headers: Object.assign({}, headers), body: form };
     } else {
-      init = { method: 'POST', headers: jsonHeaders(), body: JSON.stringify(Object.assign({ message: message || '', sessionId }, client ? { client } : {})) };
+      init = { method: 'POST', headers: jsonHeaders(), body: JSON.stringify(Object.assign({ message: message || '', sessionId }, client ? { client } : {}, fala)) };
     }
     const res = await fetchFn(url('/api/chat'), init);
     const body = await readJson(res);
