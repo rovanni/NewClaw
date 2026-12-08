@@ -98,8 +98,10 @@ function createFakeCore() {
             if (text === 'lento' || text === 'fila' || text === 'perigo') {
                 heldContext.set(conv, ctx);
                 if (text === 'fila') {
-                    // conversa ocupada: o MessageBus manda o ACK pelo mesmo send() e a resposta final sai depois, mesmo rawContext
-                    await adapter.send({ text: '🧠 Estou concluindo a tarefa anterior.', format: 'plain' }, ctx);
+                    // conversa ocupada: o MessageBus manda o ACK pelo mesmo send() e a resposta final sai depois, mesmo rawContext.
+                    // `provisoria: true` como no MessageBus real (ADR-033 §5): sem a marca, o WebChannelAdapter trata a entrega
+                    // como resposta do turno (S511) e a que vem depois se junta a ela em vez de substituí-la.
+                    await adapter.send({ text: '🧠 Estou concluindo a tarefa anterior.', format: 'plain', provisoria: true }, ctx);
                 }
                 await sleep(20); // classificação: aqui o turno ainda não está em activeTurns
                 if (text === 'perigo') {

@@ -82,6 +82,13 @@ interface TimedOutRequest {
     cleanupTimer: NodeJS.Timeout;
 }
 
+/** Turno que já saiu da espera (assíncrona ou síncrona): a conversa dele e se o cliente já recebeu a resposta final. */
+interface TurnoEncerrado {
+    chatId: string;
+    respondido: boolean;
+    cleanupTimer: NodeJS.Timeout;
+}
+
 /** ADR-033 §3: quantos relatos de progresso por conversa o contrato do turno devolve. */
 const MAX_RELATOS = 20;
 
@@ -128,7 +135,43 @@ export class WebChannelAdapter implements ChannelAdapter {
 
     private outbox: Map<string, NormalizedResponse> = new Map();
 
+    // Turnos que já saíram da espera. O complemento reprocessado depois do turno (MessageBus.reprocessOrphanedSupplements)
+    // responde pelo mesmo requestId da mensagem do turno. Depois que o cliente recebeu a resposta final (leu a Outbox ou
+    // a requisição síncrona foi resolvida), o que chega por esse requestId é entrega tardia da conversa: ninguém mais lê
+    // aquela Outbox. Antes disso, a Outbox junta as respostas em vez de sobrescrever (ver storeOutbox).
+    private turnosEncerrados: Map<string, TurnoEncerrado> = new Map();
+
+    private lembrarTurno(requestId: string, chatId: string, respondido: boolean): void {
+        const atual = this.turnosEncerrados.get(requestId);
+        if (atual) clearTimeout(atual.cleanupTimer);
+        const cleanupTimer = setTimeout(() => this.turnosEncerrados.delete(requestId), TIMED_OUT_REQUEST_TTL_MS);
+        cleanupTimer.unref?.();
+        this.turnosEncerrados.set(requestId, { chatId, respondido: (atual?.respondido ?? false) || respondido, cleanupTimer });
+    }
+
+    /**
+     * Guarda a resposta do turno até o cliente buscá-la. Se já há uma resposta não provisória esperando, a nova não a apaga:
+     * um aviso de fila (`provisoria`) é descartado, e outra resposta é juntada a ela. Antes, a última sobrescrevia: o aviso
+     * de "segredo guardado" ou a resposta do turno sumia sob a mensagem seguinte enviada pelo mesmo requestId.
+     */
     public storeOutbox(turnId: string, response: NormalizedResponse): void {
+        const anterior = this.outbox.get(turnId);
+        if (anterior && !anterior.provisoria) {
+            if (response.provisoria) {
+                log.info('aviso_de_fila_descartado', `turnId=${turnId} motivo=resposta_do_turno_ainda_nao_lida`);
+                return;
+            }
+            const textos = [anterior.text, response.text].filter(t => !!t && t.trim().length > 0);
+            const anexos = [...(anterior.attachments ?? []), ...(response.attachments ?? [])];
+            const opcoes = [...(anterior.options ?? []), ...(response.options ?? [])];
+            response = {
+                ...response,
+                text: textos.join('\n\n'),
+                attachments: anexos.length > 0 ? anexos : undefined,
+                options: opcoes.length > 0 ? opcoes : undefined,
+                ...(response.resultado ?? anterior.resultado ? { resultado: response.resultado ?? anterior.resultado } : {}),
+            };
+        }
         this.outbox.set(turnId, response);
     }
 
@@ -136,6 +179,8 @@ export class WebChannelAdapter implements ChannelAdapter {
         const response = this.outbox.get(turnId);
         if (response) {
             this.outbox.delete(turnId);
+            const turno = this.turnosEncerrados.get(turnId);
+            if (turno && !response.provisoria) this.lembrarTurno(turnId, turno.chatId, true);
         }
         return response;
     }
@@ -177,6 +222,8 @@ export class WebChannelAdapter implements ChannelAdapter {
         this.asyncTurns.clear();
         for (const [, t] of this.timedOutRequests) clearTimeout(t.cleanupTimer);
         this.timedOutRequests.clear();
+        for (const [, t] of this.turnosEncerrados) clearTimeout(t.cleanupTimer);
+        this.turnosEncerrados.clear();
         this.orphanedDeliveries.clear();
         this.relatosPorConversa.clear();
     }
@@ -222,6 +269,19 @@ export class WebChannelAdapter implements ChannelAdapter {
     async send(response: NormalizedResponse, context: unknown): Promise<NormalizedResponse | void> {
         const requestId = typeof context === 'string' ? context : String(context);
 
+        // Turno cuja resposta final o cliente já recebeu: o que chega depois por ele é entrega tardia da conversa.
+        const encerrado = this.turnosEncerrados.get(requestId);
+        if (encerrado?.respondido) {
+            if (response.provisoria) {
+                // Aviso de fila para um turno já respondido: não há espera a avisar, e a resposta que vem depois chega.
+                log.info('aviso_de_fila_de_turno_respondido', `chatId=${encerrado.chatId} requestId=${requestId}`);
+                return response;
+            }
+            this.queueOrphaned(encerrado.chatId, response);
+            log.info('response_queued_orphaned', `chatId=${encerrado.chatId} requestId=${requestId} reason=turno_ja_respondido has_attachments=${(response.attachments?.length ?? 0) > 0}`);
+            return response;
+        }
+
         // Fluxo Assíncrono (Incremento 2)
         const a = this.asyncTurns.get(requestId);
         if (a) {
@@ -230,6 +290,7 @@ export class WebChannelAdapter implements ChannelAdapter {
                 ? { ...response, attachments: [...(response.attachments ?? []), ...a.attachments] }
                 : response;
             const final = this.mergeOrphaned(a.chatId, withTurnAttachments);
+            this.lembrarTurno(requestId, a.chatId, false);   // respondido só quando o cliente ler a Outbox
             this.storeOutbox(requestId, final);
             return final;
         }
@@ -243,6 +304,7 @@ export class WebChannelAdapter implements ChannelAdapter {
                 ? { ...response, attachments: [...(response.attachments ?? []), ...p.attachments] }
                 : response;
             const final = this.mergeOrphaned(p.chatId, withTurnAttachments);
+            this.lembrarTurno(requestId, p.chatId, !final.provisoria);
             p.resolve(final);
             return final;
         }
@@ -254,7 +316,8 @@ export class WebChannelAdapter implements ChannelAdapter {
             return response;
         }
 
-        // Caso 6: sem conexão HTTP original. A resposta ainda deve chegar à Outbox.
+        // Caso 6: sem conexão HTTP original. A resposta ainda deve chegar à Outbox. É também o caminho de toda resposta do
+        // turno depois da primeira (aviso de fila, aviso de segredo guardado), enquanto o cliente não leu a Outbox.
         this.storeOutbox(requestId, response);
         return response;
     }
@@ -273,6 +336,8 @@ export class WebChannelAdapter implements ChannelAdapter {
         }
         clearTimeout(timedOut.cleanupTimer);
         this.timedOutRequests.delete(requestId);
+        // A requisição HTTP já desistiu: o que vier depois por este requestId também é entrega tardia.
+        this.lembrarTurno(requestId, timedOut.chatId, !response.provisoria);
         // A resposta final desta conversa chegou (atrasada): o relato de andamento deixa de valer, como em mergeOrphaned.
         this.relatosPorConversa.delete(timedOut.chatId);
         this.queueOrphaned(timedOut.chatId, response);
