@@ -129,7 +129,7 @@ console.log('\n=== S375-6 — encaixe no código: comando, checkpoints e ciclo d
     const orq = lerFonte('src/loop/GoalOrchestrator.ts');
     const iSuf = orq.indexOf('ADR-015: suficiência do pedido');
     assert(/signal\.aborted\) return MENSAGEM_PEDIDO_INTERROMPIDO;\s*\n\s*\n\s*\/\/ ── ADR-015/.test(orq), 'checkpoint ANTES da suficiência');
-    assert(/verificarSuficiencia\(message, recentMessages, conversationId, signal\)/.test(orq), 'o sinal chega ao juiz de suficiência (abortado em voo)');
+    assert(/verificarSuficiencia\(message, recentMessages, conversationId, signal[,)]/.test(orq), 'o sinal chega ao juiz de suficiência (abortado em voo)');
     assert(/cancelado antes de existir o goal: nada é criado/.test(orq) && orq.indexOf('cancelado antes de existir o goal') > iSuf, 'checkpoint antes de criar o goal');
     assert(!/this\.agentLoop\.process\(conversationId/.test(orq.replace(/return this\.agentLoop\.process\(conversationId, message, userId, context\);\s*\n\s*\}\s*\n\s*\n\s*private async processarTurno/, '')),
         'nenhuma entrega direta ao agente fora de entregarAoAgente');

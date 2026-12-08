@@ -42,7 +42,7 @@ import { SshExecTool } from '../tools/ssh_exec';
 import { WeatherTool } from '../tools/weather';
 import { ToolRegistry } from './ToolRegistry';
 import { SessionManager } from '../session/SessionManager';
-import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory';
+import { composeSessionKey, parseSessionKey, fromFileSafeId } from '../session/SessionKeyFactory';
 import { SessionContext } from '../session/SessionContext';
 import { ClassificationMemory } from '../memory/ClassificationMemory';
 import { DecisionMemory } from '../memory/DecisionMemory';
@@ -72,6 +72,8 @@ import { getEventLoopMonitor } from '../shared/EventLoopMonitor';
 import type { NewClawConfig } from './agentControllerTypes';
 import { openDatabase, buildLanguageDirective, buildSystemPrompt } from './agentControllerSetup';
 import { OwnerProfileService } from '../services/OwnerProfileService';
+import { AvisosDoDono, PAINEL } from '../services/AvisosDoDono';
+import * as fs from 'fs';
 import { OnboardingService } from '../services/OnboardingService';
 import { bootstrapDomains, createDomainClassifierLLM } from '../memory/DomainRegistry';
 import { WorkflowEngine } from '../loop/WorkflowEngine';
@@ -119,6 +121,7 @@ export class AgentController {
     private memoryCurator: MemoryCurator;
     private confidenceClassifier: ConfidenceClassifier;
     private ownerProfileService: OwnerProfileService;
+    private avisosDoDono!: AvisosDoDono;
     private telegramAdapter: TelegramAdapter | null = null;
     private webAdapter: WebChannelAdapter;
     private discordAdapter: DiscordAdapter | null = null;
@@ -147,6 +150,7 @@ export class AgentController {
     public getSessionAutoCleaner(): SessionAutoCleaner { return this.sessionAutoCleaner; }
     public getMemoryCurator(): MemoryCurator { return this.memoryCurator; }
     public getOwnerProfileService(): OwnerProfileService { return this.ownerProfileService; }
+    public getAvisosDoDono(): AvisosDoDono { return this.avisosDoDono; }
     public getCircuitBreakerStates() { return circuitRegistry.getAllMetrics(); }
     public getPromptRegistry() { return promptRegistry; }
 
@@ -495,9 +499,53 @@ export class AgentController {
             log.info('Signal adapter registered');
         }
 
+        // ADR-049 (08/12/2026): onde chegam os avisos agendados do dono. Opções e destinos medidos aqui, a cada chamada: os
+        // adaptadores registrados com `sendToChat` (o web não avisa sozinho) e as conversas gravadas em data/sessions.
+        const pastaDasSessoes = './data/sessions';
+        this.avisosDoDono = new AvisosDoDono({
+            db: this.db,
+            perfil: this.ownerProfileService,
+            canaisComPush: () => this.messageBus.listAdapters()
+                .filter(a => a.channel !== 'web' && typeof this.messageBus.getAdapter(a.channel)?.sendToChat === 'function')
+                .map(a => ({ canal: a.channel, nome: a.name })),
+            // A sessão guarda o id de quem escreveu (`msg.userId`), e o envio precisa do id da conversa. Só no Telegram eles
+            // coincidem: a conversa privada com o bot tem o mesmo id do usuário. No Discord a conversa é o canal
+            // (`message.channelId`), que a sessão não guarda; lá a escolha é feita pela própria conversa (T3).
+            conversasDoCanal: (canal) => {
+                if (canal !== 'telegram') return [];
+                try {
+                    return fs.readdirSync(pastaDasSessoes)
+                        .filter(f => f.endsWith('.jsonl'))
+                        .map(f => parseSessionKey(fromFileSafeId(f.slice(0, -'.jsonl'.length))))
+                        .filter(k => k.channel === canal && !!k.userId)
+                        .map(k => k.userId);
+                } catch (e) {
+                    log.warn(`[AVISOS] conversas do canal ${canal} não lidas em ${pastaDasSessoes}: ${(e as Error).message}`);
+                    return [];
+                }
+            },
+            usuariosPermitidos: (canal) => canal === 'telegram' ? this.config.telegramAllowedUserIds
+                : canal === 'discord' ? (this.config.discordAllowedUserIds ?? []) : [],
+            donoConfigurado: () => this.config.ownerUserId || '',
+        });
+
+        // ADR-049, D1: o juiz de suficiência pergunta o canal no primeiro agendamento do dono, como pergunta a hora.
+        this.goalOrchestrator.setPreferenciaDosAvisos((origem) => {
+            if (!this.avisosDoDono.ehDoDono({ canal: origem.canal, conversa: origem.conversa, usuario: origem.usuario })) return undefined;
+            const pref = this.avisosDoDono.preferencia();
+            return {
+                nome: 'Canal dos avisos agendados',
+                texto: pref ? this.avisosDoDono.descrever(pref) : `NÃO ESCOLHIDO. Opções desta instalação: ${this.avisosDoDono.descreverOpcoes()}`,
+            };
+        });
+
         this.scheduler.setTriggerHandler(async (task, info) => {
             try {
-                const chatId = task.chat_id;
+                // ADR-049, T7: o destino é lido agora, não na criação (D3).
+                const destino = this.avisosDoDono.destinoDoDisparo(task);
+                if (destino.motivo) log.warn(`[Scheduler] tarefa #${task.id}: ${destino.motivo}; o aviso vai para o painel`);
+                const chatId = destino.canal === PAINEL ? task.chat_id : destino.conversa;
+                const canalDoDisparo = destino.canal === PAINEL ? (task.channel || 'telegram') : destino.canal;
                 let prompt = '';
                 if (task.action_type === 'weather') {
                     const params = JSON.parse(task.action_params || '{}');
@@ -529,10 +577,10 @@ export class AgentController {
                     // para 11h46 locais (14h46 UTC). Os dois instantes vão prontos; o modelo não converte nada.
                     prompt = `[DISPARO ATRASADO: o horário previsto era ${horaLocalComFuso(info.atrasadoDe)} e agora é ${horaLocalComFuso(new Date())}, no horário local desta máquina; o NewClaw estava fora do ar. Diga isso ao usuário] ${prompt}`;
                 }
-                log.info(`[Scheduler] Triggering task #${task.id}: ${task.label} → chat ${chatId} (${task.channel})`);
+                log.info(`[Scheduler] Triggering task #${task.id}: ${task.label} → chat ${chatId} (${canalDoDisparo})${destino.canal === PAINEL ? ' → avisos do painel' : ''}`);
                 this._eventBus.emitAppEvent({
                     type: EventTypes.SCHEDULER_TRIGGER,
-                    payload: { chatId, channel: task.channel || 'telegram', prompt, taskId: task.id, actionType: task.action_type, label: task.label, entregaDireta },
+                    payload: { chatId, channel: canalDoDisparo, prompt, taskId: task.id, actionType: task.action_type, label: task.label, entregaDireta, paraOPainel: destino.canal === PAINEL },
                     source: 'scheduler',
                     correlationId: `scheduler-${task.id}`,
                 });
@@ -549,15 +597,21 @@ export class AgentController {
         this.eventBusUnsubscribe = this._eventBus.onAny(async (event: AppEvent) => {
             if (event.type !== EventTypes.SCHEDULER_TRIGGER) return;
             try {
-                const { chatId, channel, prompt, taskId, entregaDireta } = event.payload as {
-                    chatId: string; channel: string; prompt: string; taskId: number; actionType: string; label: string; entregaDireta?: string;
+                const { chatId, channel, prompt, taskId, entregaDireta, paraOPainel } = event.payload as {
+                    chatId: string; channel: string; prompt: string; taskId: number; actionType: string; label: string; entregaDireta?: string; paraOPainel?: boolean;
+                };
+                // ADR-049, T8: o painel não tem push; o aviso fica gravado e o painel mostra a notificação do sistema. A
+                // conversa (`chatId`/`channel`) é a da própria tarefa: o histórico e o turno do agente continuam nela.
+                const entregar = async (texto: string, options?: import('../channels/ChannelAdapter').NormalizedResponse['options']) => {
+                    if (paraOPainel) { this.avisosDoDono.gravarAvisoDoPainel(texto, taskId); return; }
+                    await this.messageBus.sendToChat(channel as import('../channels/ChannelAdapter').ChannelType, chatId, { text: texto, format: 'markdown', options });
                 };
                 log.info(`[EVENTBUS] Processing scheduler.trigger #${taskId} → chat ${chatId} (${channel})${entregaDireta !== undefined ? ' — lembrete entregue como gravado, sem turno do agente' : ''}`);
                 if (entregaDireta !== undefined) {
                     // Mesmo par do createWorkflowCallback: entrega no canal e grava no histórico, para o agente saber, no
                     // próximo turno, que o aviso saiu.
                     const sessionKey = { channel, userId: chatId };
-                    await this.messageBus.sendToChat(channel as import('../channels/ChannelAdapter').ChannelType, chatId, { text: entregaDireta, format: 'markdown' });
+                    await entregar(entregaDireta);
                     await this.sessionManager.recordAssistantMessage(sessionKey, entregaDireta, { model: 'agendador' })
                         .catch(err => log.error('[Scheduler] record_reminder_failed', err));
                     this._eventBus.emitAppEvent({
@@ -580,11 +634,7 @@ export class AgentController {
                 // essa era exatamente a assimetria leitura/escrita que a auditoria pediu pra achar.
                 const schedulerContext: ChannelContext = { channel, chatId, userId: chatId, correlationId: event.correlationId };
                 const result = await this.agentLoop.process(chatId, prompt, chatId, schedulerContext);
-                await this.messageBus.sendToChat(channel as import('../channels/ChannelAdapter').ChannelType, chatId, {
-                    text: typeof result === 'string' ? result : result.text,
-                    format: 'markdown',
-                    options: typeof result === 'string' ? undefined : result.options
-                });
+                await entregar(typeof result === 'string' ? result : result.text, typeof result === 'string' ? undefined : result.options);
                 this._eventBus.emitAppEvent({
                     type: EventTypes.SCHEDULER_COMPLETED,
                     payload: { taskId, chatId },
@@ -800,7 +850,7 @@ export class AgentController {
         // URL ou corpo controlado pelo LLM), exige aprovação em modo SAFE por padrão.
         ToolRegistry.register(new ApiRequestTool(), { dangerous: true });
         ToolRegistry.register(new WeatherTool());
-        ToolRegistry.register(new ScheduleTool(this.scheduler));
+        ToolRegistry.register(new ScheduleTool(this.scheduler, this.avisosDoDono));
 
         for (const tool of ToolRegistry.getEnabled()) {
             this.agentLoop.registerTool(tool);

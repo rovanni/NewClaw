@@ -8,6 +8,7 @@
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { SchedulerService, ehDataUnica } from '../services/SchedulerService';
 import { errorMessage } from '../shared/errors';
+import type { AvisosDoDono, ConversaDoPedido } from '../services/AvisosDoDono';
 
 /**
  * Recibo (ADR-028): o que o disparo vai fazer com o que ficou gravado. ADR-046, D8: o lembrete entrega o texto como está;
@@ -24,15 +25,19 @@ function oQueVaiNoDisparo(tipo: string, paramsGravados: string, rotulo: string):
 
 export class ScheduleTool implements ToolExecutor {
     name = 'schedule';
-    description = 'Agendar mensagens recorrentes ou lembretes de uma vez só para o usuário. Exemplos: "me mande previsão do tempo às 8h, 12h e 18h", "todo dia às 9h me mande cotação de BTC e ETH", "me lembra de pagar a conta dia 03/12/2026 às 10h" (lembrete de data única: dispara uma vez e se desativa). Ações: create (criar agendamento), list (listar agendamentos), delete (remover), toggle (ativar/desativar).';
+    description = 'Agendar mensagens recorrentes ou lembretes de uma vez só para o usuário. Exemplos: "me mande previsão do tempo às 8h, 12h e 18h", "todo dia às 9h me mande cotação de BTC e ETH", "me lembra de pagar a conta dia 03/12/2026 às 10h" (lembrete de data única: dispara uma vez e se desativa). Ações: create (criar agendamento), list (listar agendamentos), delete (remover), toggle (ativar/desativar), aviso (ver ou trocar por qual canal os avisos chegam).';
     parameters = {
         type: 'object',
         properties: {
             action: {
                 type: 'string',
-                enum: ['create', 'list', 'delete', 'toggle'],
-                description: 'Ação: create (novo agendamento), list (listar), delete (remover), toggle (ativar/desativar)'
+                enum: ['create', 'list', 'delete', 'toggle', 'aviso'],
+                description: 'Ação: create (novo agendamento), list (listar), delete (remover), toggle (ativar/desativar), aviso (sem canal: mostra onde os avisos chegam e as opções; com canal: troca, quando o usuário escolheu)'
             },
+            // ADR-049, T6 (08/12/2026): o canal é texto, conferido na execução contra as opções medidas nesta instalação
+            // (AvisosDoDono.opcoes). Um enum no esquema seria uma lista fixa, e os canais configurados mudam.
+            canal: { type: 'string', description: 'aviso: o canal escolhido pelo usuário para receber os avisos, um dos listados por action "aviso" sem canal (ex.: "telegram", "painel").' },
+            conversa: { type: 'string', description: 'aviso: a conversa do canal, só quando o canal tem mais de uma e o usuário disse qual.' },
             label: { type: 'string', description: 'Nome/descrição do agendamento (create)' },
             // `time: 9` (número), que o `parseTimeInput` tolera desde 18/11/2026, passa a ser recusado no despacho pela validação
             // de tipo (ADR-046), com a mensagem pedindo texto. Tipo-lista (`['string', 'number']`) não serve: o Gemini manda o
@@ -68,14 +73,22 @@ export class ScheduleTool implements ToolExecutor {
     private scheduler: SchedulerService;
     private currentChatId: string = '';
     private currentChannel: string = 'telegram';
+    private currentUserId: string | undefined;
+    private avisos?: AvisosDoDono;
 
-    constructor(scheduler: SchedulerService) {
+    /**
+     * `avisos` (ADR-049): onde chegam os avisos do dono. Sem ele (testes antigos), a tarefa fica na conversa do pedido, como
+     * antes da ADR-049.
+     */
+    constructor(scheduler: SchedulerService, avisos?: AvisosDoDono) {
         this.scheduler = scheduler;
+        this.avisos = avisos;
     }
 
-    setContext(chatId: string, channel?: string): void {
+    setContext(chatId: string, channel?: string, userId?: string): void {
         this.currentChatId = chatId;
         this.currentChannel = channel || 'telegram';
+        this.currentUserId = userId;
     }
 
     async execute(args: Record<string, any>): Promise<ToolResult> {
@@ -89,10 +102,35 @@ export class ScheduleTool implements ToolExecutor {
             // O destino e a dona da tarefa são SEMPRE a conversa do pedido (setContext); `chat_id` saiu do esquema e é recusado.
             const chatId = this.currentChatId;
             if (!chatId) return { success: false, error: 'A conversa deste pedido não é conhecida; nada foi feito.', output: '' };
-            /** Só tarefas desta conversa: outra conversa não lista, apaga nem liga/desliga o que não é dela. */
-            const daConversa = (id: number) => { const tarefa = this.scheduler.getTask(id); return tarefa && tarefa.chat_id === chatId ? tarefa : undefined; };
+            const origem: ConversaDoPedido = { canal: this.currentChannel, conversa: chatId, usuario: this.currentUserId };
+            // ADR-049, T4: o dono enxerga, de qualquer conversa dele, os agendamentos que seguem o canal dos avisos.
+            const doDono = this.avisos ? this.avisos.ehDoDono(origem) : false;
+            const visivel = (tarefa: { chat_id: string; segue_aviso_do_dono?: number }) => tarefa.chat_id === chatId || (doDono && tarefa.segue_aviso_do_dono === 1);
+            /** Só tarefas desta conversa (ou do dono, na conversa dele): outra conversa não lista, apaga nem liga/desliga o que não é dela. */
+            const daConversa = (id: number) => { const tarefa = this.scheduler.getTask(id); return tarefa && visivel(tarefa) ? tarefa : undefined; };
+
+            if (action === 'aviso') {
+                if (!this.avisos) return { success: false, output: '', error: 'Esta instalação não tem a escolha do canal dos avisos; nada foi feito.' };
+                if (!args.canal) {
+                    const pref = this.avisos.preferencia();
+                    const atual = pref ? `📨 Os avisos chegam em: ${this.avisos.descrever(pref)}.` : '📨 Os avisos ainda não têm canal escolhido.';
+                    return { success: true, output: `${atual} Opções: ${this.avisos.descreverOpcoes()}.` };
+                }
+                const r = this.avisos.trocar(String(args.canal), args.conversa ? String(args.conversa) : undefined, origem, `conversa ${origem.canal}:${chatId}`);
+                if (!r.ok) return { success: false, output: '', error: `Canal dos avisos não trocado: ${r.erro}. Nada foi feito.` };
+                return {
+                    success: true,
+                    output: `✅ Os avisos agendados passam a chegar em: ${this.avisos.descrever(r.preferencia)}. Vale também para os agendamentos que já existem.`,
+                    alteracao: `Trocou o canal dos avisos para ${this.avisos.descrever(r.preferencia)}`,
+                };
+            }
 
             if (action === 'create') {
+                // ADR-049, D1: o primeiro agendamento do dono sem canal escolhido para: o agente pergunta e grava com "aviso".
+                if (this.avisos && doDono && !this.avisos.preferencia()) return {
+                    success: false, output: '',
+                    error: `Os avisos ainda não têm canal escolhido. Pergunte ao usuário por qual canal quer receber os avisos (a escolha é dele: não escolha por ele, nem com uma opção só), grave a resposta dele com action "aviso" e canal, e depois crie o agendamento. Opções: ${this.avisos.descreverOpcoes()}. Nada foi feito.`,
+                };
                 if (!args.time) return { success: false, error: 'Informe os horários. Ex: "8h, 12h, 18h"', output: '' };
 
                 const cronExpr = this.scheduler.parseTimeInput(args.time);
@@ -128,7 +166,7 @@ export class ScheduleTool implements ToolExecutor {
                 const task = this.scheduler.createTask(
                     chatId, label, cronExpr,
                     actionInfo.action_type, actionInfo.action_params,
-                    this.currentChannel
+                    this.currentChannel, doDono
                 );
 
                 const timeDesc = this.scheduler.describeCron(cronExpr);
@@ -138,13 +176,13 @@ export class ScheduleTool implements ToolExecutor {
                 // terminou em falha e a resposta não contava que a tarefa diária tinha ficado ativa.
                 return {
                     success: true,
-                    output: `✅ Agendamento criado!\n📋 ID: #${task.id}\n🏷️ ${label}\n⏰ ${timeDesc}\n📌 Tipo: ${actionInfo.action_type}${oQueVaiNoDisparo(actionInfo.action_type, actionInfo.action_params, label)}\n\n${umaVez ? 'Vou te avisar nesse horário, uma vez só; depois o lembrete fica desativado na lista.' : 'Vou te enviar automaticamente nesses horários!'}`,
+                    output: `✅ Agendamento criado!\n📋 ID: #${task.id}\n🏷️ ${label}\n⏰ ${timeDesc}\n📌 Tipo: ${actionInfo.action_type}${oQueVaiNoDisparo(actionInfo.action_type, actionInfo.action_params, label)}${this.avisos ? `\n📨 O aviso chega em: ${this.avisos.descrever(this.avisos.destinoDoDisparo(task))}` : ''}\n\n${umaVez ? 'Vou te avisar nesse horário, uma vez só; depois o lembrete fica desativado na lista.' : 'Vou te enviar automaticamente nesses horários!'}`,
                     alteracao: `Criou o agendamento "${label}" (#${task.id}), ativo: ${timeDesc}`,
                 };
             }
 
             if (action === 'list') {
-                const tasks = this.scheduler.listTasks(chatId);
+                const tasks = this.scheduler.listTasks().filter(visivel);
 
                 if (tasks.length === 0) {
                     return { success: true, output: '📭 Nenhum agendamento ativo.' };

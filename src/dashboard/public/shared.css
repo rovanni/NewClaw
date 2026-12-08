@@ -179,3 +179,15 @@ body {
 
 /* ── Shared text helpers ─────────────────────────────────────── */
 .mono { font-family: var(--font-mono); }
+
+/* Avisos agendados (ADR-049, T8): sino do cabeçalho e lista dos não vistos */
+.newclaw-avisos-btn { position: relative; }
+.newclaw-avisos-badge { position: absolute; top: -2px; right: -2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: #e5484d; color: #fff; font-size: 10px; line-height: 16px; text-align: center; }
+.newclaw-avisos-painel { position: fixed; top: 56px; right: 16px; width: 340px; max-height: 70vh; overflow-y: auto; z-index: 9999; background: var(--bg-surface, #1a1a2e); border: 1px solid var(--border-color, #333); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); padding: 12px; color: var(--text-main, #eee); font-size: 0.85rem; }
+.newclaw-avisos-titulo { font-weight: 600; margin-bottom: 8px; }
+.newclaw-aviso { border-top: 1px solid var(--border-color, #333); padding: 8px 0; }
+.newclaw-aviso-texto { white-space: pre-wrap; word-break: break-word; }
+.newclaw-aviso-rodape { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; color: var(--text-muted, #888); font-size: 0.75rem; }
+.newclaw-aviso-rodape button, .newclaw-avisos-ativar { background: var(--accent, #6c63ff); color: #fff; border: none; border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 0.75rem; }
+.newclaw-avisos-ativar { margin-top: 8px; width: 100%; padding: 8px; }
+.newclaw-avisos-vazio, .newclaw-avisos-nota { color: var(--text-muted, #888); padding: 6px 0; }
