@@ -167,7 +167,13 @@ export interface ModelInfo {
     /** Ollama: servidor remoto que roda o modelo (modelo de nuvem). Ausente = roda nesta máquina. */
     remoteHost?: string;
     capabilities: ModelCapability[];
-    status: 'available';
+    /**
+     * 'unavailable' só com evidência do próprio servidor de que o modelo não roda (ex.: o Ollama lista o modelo em /api/tags,
+     * mas /api/show responde que os arquivos dele sumiram do disco). Sem essa evidência, o modelo listado é 'available'.
+     */
+    status: 'available' | 'unavailable';
+    /** O que o servidor respondeu quando `status` é 'unavailable', nas palavras dele. */
+    unavailableReason?: string;
 }
 
 /**

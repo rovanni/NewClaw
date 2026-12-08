@@ -141,7 +141,13 @@ export class OllamaProvider implements ILLMProvider {
                 details?: { family?: string; context_length?: number };
             }>
         };
-        return (data.models || []).map(m => ({
+        const modelos = data.models || [];
+        // /api/tags lista o que está REGISTRADO, não o que roda: com os arquivos do modelo apagados do disco ele continua na lista
+        // e ainda anuncia "completion" (medido em 08/12/2026: nomic-embed-text:v1.5, um modelo de busca, aparecia como Chat e
+        // "Disponível" no painel, com /api/show respondendo "O sistema não pode encontrar o arquivo especificado"). Quem confirma
+        // que um modelo LOCAL roda é o /api/show, que lê os arquivos. Modelo de nuvem (remote_host) não tem arquivo aqui.
+        const falhas = await Promise.all(modelos.map(m => m.remote_host ? Promise.resolve(undefined) : this.motivoDeNaoRodar(m.name, headers)));
+        return modelos.map((m, i) => ({
             id: m.name,
             provider: 'ollama',
             label: m.name,
@@ -153,8 +159,26 @@ export class OllamaProvider implements ILLMProvider {
             // antiga do servidor). Quando o campo vem preenchido, mapOllamaCapabilities ainda
             // recebe o nome pra complementar 'code' — ver comentário em modelCapabilityHeuristics.ts.
             capabilities: m.capabilities?.length ? mapOllamaCapabilities(m.capabilities, m.name) : guessCapabilities(m.name),
-            status: 'available' as const,
+            ...(falhas[i] ? { status: 'unavailable' as const, unavailableReason: falhas[i] } : { status: 'available' as const }),
         }));
+    }
+
+    /**
+     * O que o Ollama responde quando NÃO consegue abrir um modelo local (/api/show com erro HTTP), nas palavras dele. Sem resposta
+     * do servidor (rede, servidor caindo no meio) não há evidência de nada: devolve undefined e o modelo segue como listado.
+     */
+    private async motivoDeNaoRodar(nome: string, headers: Record<string, string>): Promise<string | undefined> {
+        let resp: Response;
+        try {
+            resp = await fetch(`${this.baseUrl}/api/show`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: nome }) });
+        } catch {
+            return undefined;
+        }
+        if (resp.ok) return undefined;
+        const corpo = await resp.text().catch(() => '');
+        let erro = '';
+        try { erro = String((JSON.parse(corpo) as { error?: unknown }).error ?? ''); } catch { erro = corpo; }
+        return erro.trim() || `/api/show respondeu HTTP ${resp.status}`;
     }
 
     async chat(messages: LLMMessage[], tools?: ToolDefinition[], options?: ChatOptions): Promise<LLMResponse> {

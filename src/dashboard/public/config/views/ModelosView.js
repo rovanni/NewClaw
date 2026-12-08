@@ -28,13 +28,24 @@ function getCategoryMeta() {
     { key: 'light',     icon: '⚡', label: t('route_light_cat') },
     { key: 'analysis',  icon: '📊', label: t('route_analysis_cat') },
     { key: 'execution', icon: '🧠', label: t('route_execution_cat') },
-    { key: 'classifierModel', icon: '🔎', label: t('classifier_model_label'), internal: true, desc: t('ml_classifier_desc') },
-    { key: 'plannerModel',  icon: '📋', label: 'GoalPlanner',       internal: true, desc: t('internal_planner_desc') },
-    { key: 'riskModel',     icon: '🛡️', label: 'RiskAnalyzer',      internal: true, desc: t('internal_risk_desc') },
+    { key: 'classifierModel', icon: '🔎', label: t('classifier_model_label'), internal: true, medeVelocidade: true },
+    { key: 'plannerModel',  icon: '📋', label: 'GoalPlanner',       internal: true },
+    { key: 'riskModel',     icon: '🛡️', label: 'RiskAnalyzer',      internal: true, medeVelocidade: true },
     // O juiz tem destaque próprio (grupo e explicação): é decisivo para o funcionamento e precisa ser rápido.
     // A chave continua sendo a mesma (OBSERVER_MODEL) e ele segue "interno" no que toca a gravação (sem provider próprio).
-    { key: 'observerModel', icon: '⚖️', label: t('judge_label'), internal: true, judge: true, desc: t('judge_desc') },
+    { key: 'observerModel', icon: '⚖️', label: t('judge_label'), internal: true, judge: true, medeVelocidade: true },
   ];
+}
+
+/**
+ * O guia de cada item, em três perguntas que quem escolhe o modelo faz: para que serve, quando roda e que tipo de modelo
+ * escolher. Vale para as 10 opções (antes só os componentes internos tinham uma frase, e nenhuma dizia que modelo escolher —
+ * QA de 08/12/2026). O texto descreve o TIPO de modelo, nunca um nome: os modelos são escolha de quem usa.
+ * `medeVelocidade`: itens em que a velocidade pesa (rodam muitas vezes ou travam o início do trabalho) e por isso a tabela
+ * mostra o botão Medir e o tempo medido, não só no juiz.
+ */
+function guiaDaCategoria(key) {
+  return { serve: t(`ml_guide_${key}_what`), roda: t(`ml_guide_${key}_when`), escolha: t(`ml_guide_${key}_pick`) };
 }
 
 /** Chaves dos componentes internos — usadas para distinguir o que é categoria de tarefa (que tem
@@ -406,11 +417,17 @@ export function render(container) {
             <div class="cat-selector" id="rt-catSelectorInternal">
               ${categoryMeta.filter(c => c.internal && !c.judge).map(c => `<button type="button" class="cat-btn" data-cat="${c.key}"><span>${c.icon} ${c.label}</span><span class="cat-btn-model" id="rt-catmodel-${c.key}">—</span></button>`).join('')}
             </div>
-            <div class="form-hint" id="rt-catDesc" style="margin:8px 0 4px;"></div>
+            <!-- Para QUEM é a escolha e o que esse item precisa. Antes a descrição ficava solta logo abaixo do último grupo de
+                 botões e parecia falar do RiskAnalyzer, e o "Modelo atual" não dizia de qual item era (QA de 08/12/2026). -->
+            <div class="rt-target" id="rt-target">
+              <div class="rt-target-title" id="rt-targetTitle"></div>
+              <dl class="rt-target-guide" id="rt-catDesc"></dl>
+              <div class="form-hint rt-target-steps">${t('ml_routing_steps')}</div>
+            </div>
 
             <div class="rt-picker-header">
               <div class="rt-picker-info">
-                <span class="overview-label">${t('ml_routing_current')}</span>
+                <span class="overview-label" id="rt-currentLabel">${t('ml_routing_current')}</span>
                 <span class="rt-current-model" id="rt-currentModel">—</span>
               </div>
               <div class="rt-picker-info" id="rt-pendingWrap" style="display:none;">
@@ -833,8 +850,12 @@ function wireTabs(container) {
     tabBtn.addEventListener('click', () => {
       tabs.forEach(b => b.classList.toggle('active', b === tabBtn));
       panels.forEach(p => p.classList.toggle('active', p.dataset.panel === tabBtn.dataset.tab));
+      // A aba vai para o endereço (#modelos/routing): recarregar a página volta à mesma aba (ver navigate() em app.js).
+      history.replaceState(null, '', `#modelos/${tabBtn.dataset.tab}`);
     });
   });
+  const abaDoEndereco = location.hash.slice(1).split('/')[1];
+  if (abaDoEndereco) [...tabs].find(b => b.dataset.tab === abaDoEndereco)?.click();
 }
 
 // ─── Overview ───────────────────────────────────────────────
@@ -1517,7 +1538,9 @@ function buildModelRows(models, { selectable = false, selectedId = null, current
   return models.map(m => {
     const isCurrent = !!currentId && m.id === currentId;
     const isSelected = selectable && !!selectedId && m.id === selectedId;
-    const rowClass = [selectable ? 'model-row-selectable' : '', isCurrent ? 'model-row-current' : ''].filter(Boolean).join(' ');
+    const indisponivel = m.status === 'unavailable';
+    // A linha escolhida tem destaque próprio — antes só o ícone do rádio mudava de tom (QA de 08/12/2026).
+    const rowClass = [selectable && !indisponivel ? 'model-row-selectable' : '', isCurrent ? 'model-row-current' : '', isSelected ? 'model-row-selected' : '', indisponivel ? 'model-row-unavailable' : ''].filter(Boolean).join(' ');
     // Ação/status sempre na ÚLTIMA coluna — é o que o usuário mais precisa clicar (instalar/
     // selecionar), fica mais fácil de achar no final da linha em vez de no meio da tabela.
     // Arquivo em disco: o que importa saber é se ALGUM servidor já o está servindo agora — é a
@@ -1540,7 +1563,9 @@ function buildModelRows(models, { selectable = false, selectedId = null, current
         ? (installedIds.has(m.id)
             ? `<span class="model-installed-badge">${t('ml_installed_badge')}</span>`
             : `<button type="button" class="btn btn-primary btn-sm" data-activate-cloud="${esc(m.id)}">${t('ml_install_btn')}</button>`)
-        : `<span class="dot online" style="display:inline-block;"></span> ${t('ml_available_status')}`;
+        : indisponivel
+          ? `<span class="dot offline" style="display:inline-block;"></span> <span title="${esc(m.unavailableReason || '')}">${t('ml_unavailable_status')}</span>`
+          : `<span class="dot online" style="display:inline-block;"></span> ${t('ml_available_status')}`;
     const sizeBadge = (localFiles && m.sizeBytes)
       ? ` <span class="model-size-badge">${esc(formatBytes(m.sizeBytes))}</span>` : '';
     // Engrenagem por modelo: opções de carregamento dependem da GPU/RAM da máquina e do modelo
@@ -1550,7 +1575,7 @@ function buildModelRows(models, { selectable = false, selectedId = null, current
       ? ` <button type="button" class="btn btn-ghost btn-sm model-opts-btn${m.options ? ' has-options' : ''}" data-opts-local="${esc(m.id)}" title="${t('ml_local_opts_title')}">⚙️</button>`
       : '';
     return `
-    <tr class="${rowClass}" data-model-id="${esc(m.id)}" data-model-provider="${esc(m.provider)}">
+    <tr class="${rowClass}" data-model-id="${esc(m.id)}" data-model-provider="${esc(m.provider)}"${indisponivel ? ` data-unavailable="${esc(m.unavailableReason || t('ml_unavailable_status'))}"` : ''}>
       ${selectable ? `<td class="model-radio-cell">${isSelected ? '🔘' : '⚪'}</td>` : ''}
       <td class="model-table-id">${esc(m.id)}${sizeBadge}${isCurrent ? ` <span class="model-current-badge">${t('ml_current_badge')}</span>` : ''}</td>
       <td><span class="badge badge-${m.provider === 'ollama' ? 'local' : 'cloud'}">${esc(m.provider)}</span></td>
@@ -2107,14 +2132,23 @@ function renderCategoryPicker() {
     const ordem = { rapido: 0, sem_medicao: 1, lento: 2 };
     compatible = compatible.toSorted((a, b) => (ordem[fatoDoJuiz.get(a.id)?.classe] ?? 1) - (ordem[fatoDoJuiz.get(b.id)?.classe] ?? 1));
   }
+  // Modelo que o servidor diz que não roda (ex.: arquivos sumiram do disco) vai para o fim da lista e não pode ser escolhido.
+  compatible = compatible.toSorted((a, b) => (a.status === 'unavailable') - (b.status === 'unavailable'));
   const wrapTodos = document.getElementById('rt-judgeShowAllWrap');
   if (wrapTodos) wrapTodos.style.display = ehJuiz ? '' : 'none';
-  const etiquetasDeJuiz = ehJuiz ? (m) => {
+  // O tempo medido e o botão Medir aparecem onde a velocidade pesa (juiz, classificador, RiskAnalyzer). A medição é a mesma
+  // conferência curta de teste do juiz; fora do juiz mostra só os segundos, sem a classe rápido/lento, que é calibrada para ele.
+  const metaSelecionada = getCategoryMeta().find(c => c.key === routingSelectedCategory);
+  const etiquetasDeVelocidade = metaSelecionada?.medeVelocidade ? (m) => {
+    if (m.status === 'unavailable') return '';
     const c = fatoDoJuiz.get(m.id);
-    if (!c) return '';
-    const seg = c.medido && c.medido.sondagem ? ` ≈ ${Math.round(c.medido.sondagem.ms / 1000)} s` : '';
-    const rotulo = c.classe === 'rapido' ? t('judge_tag_fast') : c.classe === 'lento' ? t('judge_tag_slow') : t('judge_tag_unmeasured');
-    return ` <span class="model-cap-tag">${rotulo}${seg}</span> <button type="button" class="btn btn-ghost btn-sm" data-judge-measure="${esc(m.id)}">${t('judge_measure_btn')}</button>`;
+    const sond = c && c.medido && c.medido.sondagem ? c.medido.sondagem : null;
+    const seg = sond ? ` ≈ ${Math.round(sond.ms / 1000)} s` : '';
+    let rotulo;
+    if (ehJuiz) rotulo = c ? (c.classe === 'rapido' ? t('judge_tag_fast') : c.classe === 'lento' ? t('judge_tag_slow') : t('judge_tag_unmeasured')) + seg : '';
+    else if (!sond) rotulo = t('judge_tag_unmeasured');
+    else rotulo = t(sond.ok ? 'speed_tag_measured' : 'speed_tag_failed', { s: String(Math.round(sond.ms / 1000)) });
+    return `${rotulo ? ` <span class="model-cap-tag">${rotulo}</span>` : ''} <button type="button" class="btn btn-ghost btn-sm" data-judge-measure="${esc(m.id)}">${t('judge_measure_btn')}</button>`;
   } : null;
 
   // Estado do juiz ATUAL, em palavras de leigo: medido > declarado > ainda sem dado (nunca um número inventado).
@@ -2135,6 +2169,8 @@ function renderCategoryPicker() {
 
   const curEl = document.getElementById('rt-currentModel');
   if (curEl) curEl.textContent = currentModel || t('ml_routing_notconfigured');
+  const curLabel = document.getElementById('rt-currentLabel');
+  if (curLabel && metaSelecionada) curLabel.textContent = t('ml_routing_current_of', { label: metaSelecionada.label });
 
   // Modelo atribuído visível em cada botão — o slot se explica sem precisar clicar. Inclui os
   // componentes internos, que agora vivem no mesmo seletor.
@@ -2143,13 +2179,14 @@ function renderCategoryPicker() {
     if (sub) sub.textContent = r[c.key] || '—';
   });
 
-  // Descrição do que aquele slot faz — os componentes internos precisam dela (ninguém sabe o que
-  // é um "ObserverValidator" de cabeça); as categorias de tarefa se explicam pelo nome.
+  // Para quem é a escolha e o guia dele (para que serve, quando roda, que modelo escolher) — vale para os 10 itens.
+  const tituloEl = document.getElementById('rt-targetTitle');
+  if (tituloEl && metaSelecionada) tituloEl.textContent = t('ml_routing_target_title', { item: `${metaSelecionada.icon} ${metaSelecionada.label}` });
   const descEl = document.getElementById('rt-catDesc');
-  if (descEl) {
-    const meta = getCategoryMeta().find(c => c.key === routingSelectedCategory);
-    descEl.textContent = meta?.desc || '';
-    descEl.style.display = meta?.desc ? '' : 'none';
+  if (descEl && metaSelecionada) {
+    const g = guiaDaCategoria(metaSelecionada.key);
+    descEl.innerHTML = [[t('ml_guide_label_what'), g.serve], [t('ml_guide_label_when'), g.roda], [t('ml_guide_label_pick'), g.escolha]]
+      .map(([rotulo, texto]) => `<dt>${esc(rotulo)}</dt><dd>${esc(texto)}</dd>`).join('');
   }
 
   const pendingWrap = document.getElementById('rt-pendingWrap');
@@ -2183,7 +2220,7 @@ function renderCategoryPicker() {
 
   const tbody = document.getElementById('rt-tbody');
   if (tbody) {
-    tbody.innerHTML = buildModelRows(compatible, { selectable: true, selectedId: routingPendingModel || currentModel, currentId: currentModel, extraTags: etiquetasDeJuiz });
+    tbody.innerHTML = buildModelRows(compatible, { selectable: true, selectedId: routingPendingModel || currentModel, currentId: currentModel, extraTags: etiquetasDeVelocidade });
   }
 }
 
@@ -2198,7 +2235,7 @@ function wireCategoryPicker(container) {
       routingPendingModel = null;
       routingPendingProvider = '';
       renderCategoryPicker();
-      if (routingSelectedCategory === 'observerModel') carregarCandidatosAJuiz();
+      if (getCategoryMeta().find(c => c.key === routingSelectedCategory)?.medeVelocidade) carregarCandidatosAJuiz();
     });
   });
   document.getElementById('rt-judgeShowAll')?.addEventListener('change', e => {
@@ -2211,6 +2248,12 @@ function wireCategoryPicker(container) {
     if (e.target.closest('[data-judge-measure]')) return; // o botão Medir tem o próprio tratamento (abaixo)
     const tr = e.target.closest('tr[data-model-id]');
     if (!tr) { logAcaoUI('selecionar-modelo', 'ignorado — clique fora de uma linha'); return; }
+    if (tr.dataset.unavailable) {
+      // Escolher um modelo que o servidor diz que não roda só trocaria o erro de lugar: avisa o motivo e não seleciona.
+      logAcaoUI('selecionar-modelo', 'recusado — modelo indisponível', tr.dataset.modelId);
+      showToast(t('ml_unavailable_pick_toast', { model: tr.dataset.modelId, motivo: tr.dataset.unavailable }), 'warn');
+      return;
+    }
     routingPendingModel = tr.dataset.modelId;
     routingPendingProvider = tr.dataset.modelProvider || '';
     logAcaoUI('selecionar-modelo', 'selecionado', `${routingPendingModel} (${routingPendingProvider || 'provedor desconhecido'})`);
@@ -2227,7 +2270,8 @@ function wireCategoryPicker(container) {
     try {
       const res = await medirJuiz(modelo);
       const seg = String(Math.round(res.ms / 1000));
-      showToast(res.classe === 'rapido' ? t('judge_measure_ok', { model: modelo, s: seg }) : t('judge_measure_slow', { model: modelo, s: seg }), res.classe === 'rapido' ? 'success' : 'warn');
+      if (routingSelectedCategory !== 'observerModel') showToast(t(res.ok ? 'speed_measure_done' : 'speed_measure_failed', { model: modelo, s: seg }), res.ok ? 'success' : 'warn');
+      else showToast(res.classe === 'rapido' ? t('judge_measure_ok', { model: modelo, s: seg }) : t('judge_measure_slow', { model: modelo, s: seg }), res.classe === 'rapido' ? 'success' : 'warn');
     } catch (err) {
       showToast(t('judge_measure_error', { model: modelo, erro: String(err && err.message || err) }), 'warn');
     }
@@ -2255,17 +2299,30 @@ function wireCategoryPicker(container) {
     // Slots que este modelo NÃO consegue atender ficam como estão. É melhor manter o modelo de
     // visão anterior do que apontar Visão para um modelo que não processa imagem — e o aviso
     // explica o que foi pulado, para a exceção não virar surpresa depois.
+    if (info?.status === 'unavailable') {
+      logAcaoUI('usar-para-tudo', 'NADA FEITO — modelo indisponível', model);
+      showToast(t('ml_unavailable_pick_toast', { model, motivo: info.unavailableReason || t('ml_unavailable_status') }), 'warn');
+      return;
+    }
     const skipped = [];
+    const trocados = [];
     for (const meta of getCategoryMeta()) {
       const required = CATEGORY_CAPABILITY[meta.key];
       if (required && info?.capabilities && !info.capabilities.includes(required)) {
         skipped.push(meta.label);
         continue;
       }
+      if ((mr[meta.key] || '') !== model) trocados.push(`${meta.icon} ${meta.label}: ${mr[meta.key] || t('ml_routing_notconfigured')} → ${model}`);
       mr[meta.key] = model;
       if (!meta.internal && provider) {
         mr[`provider_${meta.key}`] = provider === def ? '' : provider;
       }
+    }
+    // Troca até 10 escolhas de uma vez — o juiz inclusive (decisão do operador, 08/10) — e não tem desfazer: confirma mostrando
+    // o que muda. Antes trocava o juiz escolhido sem perguntar (QA de 08/12/2026).
+    if (trocados.length && !confirm(t('ml_routing_apply_all_confirm', { model, lista: trocados.join('\n') }))) {
+      logAcaoUI('usar-para-tudo', 'cancelado pelo operador', model);
+      return;
     }
     cs.set('modelRouter', mr);
     acompanharPadraoDoOllama(model, provider);
@@ -2280,8 +2337,17 @@ function wireCategoryPicker(container) {
     showToast(skipped.length
       ? t('ml_routing_applied_all_partial', { model, skipped: skipped.join(', ') })
       : t('ml_routing_applied_all', { model }), 'success');
-    // O juiz acompanha "usar para tudo" (decisão do operador, 08/10), mas um modelo que pensa muito é lento como juiz: avisa, sem trocar.
-    if (info?.capabilities?.includes('reasoning')) showToast(t('judge_applyall_warn', { model }), 'warn');
+    // O juiz acompanha "usar para tudo" (decisão do operador, 08/10). O aviso sai da MEDIÇÃO do modelo como juiz, não da
+    // etiqueta "Raciocínio": quase todo modelo declara raciocínio, e o aviso chamava de "pensa muito" um modelo medido como
+    // rápido (QA de 08/12/2026). Sem medição, diz que não há medição; medido rápido, não avisa nada.
+    await carregarCandidatosAJuiz();
+    const fato = judgeCandidatos.find(c => c.id === model);
+    if (fato?.classe === 'lento') {
+      const sond = fato.medido && fato.medido.sondagem;
+      showToast(t('judge_applyall_warn', { model, s: sond ? String(Math.round(sond.ms / 1000)) : '—' }), 'warn');
+    } else if (!fato || fato.classe !== 'rapido') {
+      showToast(t('judge_applyall_unmeasured', { model }), 'warn');
+    }
   });
 
   document.getElementById('rt-applyBtn')?.addEventListener('click', async e => {

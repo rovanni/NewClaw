@@ -554,6 +554,14 @@ body { display:flex; flex-direction:column; height:100vh; overflow:hidden; }
 }
 .cat-btn.active .cat-btn-model { color:var(--accent); opacity:.85; }
 
+/* Para quem é a escolha e o guia do item (para que serve, quando roda, que modelo escolher). */
+.rt-target { margin:16px 0 12px; padding:12px 14px; border-left:3px solid var(--accent); background:var(--bg-input); border-radius:0 10px 10px 0; }
+.rt-target-title { font-weight:700; font-size:.92rem; margin-bottom:8px; }
+.rt-target-guide { display:grid; grid-template-columns:max-content 1fr; gap:4px 12px; margin:0 0 8px; font-size:.8rem; line-height:1.45; }
+.rt-target-guide dt { color:var(--text-soft); font-weight:600; }
+.rt-target-guide dd { margin:0; }
+.rt-target-steps { margin:0; }
+
 .rt-picker-header { display:flex; align-items:center; gap:22px; flex-wrap:wrap; margin-bottom:13px; padding:11px 14px; background:var(--bg-input); border:1px solid var(--border-color); border-radius:10px; }
 .rt-picker-info { display:flex; flex-direction:column; gap:2px; font-size:.8rem; }
 .rt-current-model, .rt-pending-model { font-weight:700; }
@@ -562,6 +570,9 @@ body { display:flex; flex-direction:column; height:100vh; overflow:hidden; }
 .model-radio-cell { width:26px; text-align:center; }
 .model-row-selectable { cursor:pointer; }
 .model-row-current { background:rgba(74,222,128,.06); }
+.model-row-selected { background:rgba(125,211,252,.12); box-shadow:inset 3px 0 0 var(--accent); }
+.model-row-selected .model-table-id { color:var(--accent); }
+.model-row-unavailable { opacity:.55; cursor:not-allowed; }
 .model-current-badge { font-size:.62rem; padding:1px 6px; border-radius:8px; background:rgba(74,222,128,.15); color:var(--success); font-weight:600; margin-left:4px; }
 .model-installed-badge { font-size:.72rem; padding:3px 9px; border-radius:8px; background:rgba(74,222,128,.15); color:var(--success); font-weight:600; }
 

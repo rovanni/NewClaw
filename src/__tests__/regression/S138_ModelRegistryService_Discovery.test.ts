@@ -64,6 +64,8 @@ async function main() {
     // 2. OllamaProvider.discoverModels() — normaliza /api/tags, preferindo capabilities reais
     {
         const { restore } = mockFetch(url => {
+            // /api/show confirma que cada modelo LOCAL abre (S512); aqui todos abrem — a regra do modelo quebrado é testada no S512.
+            if (url.includes('/api/show')) return { ok: true, json: async () => ({}) };
             assert(url.includes('/api/tags'), 'OllamaProvider bate em /api/tags', url);
             return {
                 ok: true, json: async () => ({

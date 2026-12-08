@@ -1,4 +1,4 @@
-import { runtimeStore, skillsStore, toolsStore, providersStore, activeChatModel } from '../state.js';
+import { runtimeStore, skillsStore, toolsStore, providersStore, activeChatModel, ondeRodaOModelo } from '../state.js';
 import { stopLocalModel } from '../api.js';
 import { showToast } from '../components/Toast.js';
 import { loadProviders } from '../app.js';
@@ -141,6 +141,7 @@ export function render(container) {
     toolsStore.on('stats', updateTopToolMetric),
     skillsStore.on('*', updateSkillMetrics),
     providersStore.on('*', updateHealthPanels),
+    providersStore.on('catalog', () => updateRuntime(runtimeStore.snap())),
     cs ? cs.on('*', updateHealthPanels) : () => {},
   ];
 
@@ -176,7 +177,11 @@ function updateRuntime(s) {
     const heroModel = el('heroModel');
     const heroBadge = el('heroModelBadge');
     if (heroModel) heroModel.textContent = model;
-    if (heroBadge) heroBadge.textContent = model.includes(':cloud') ? 'cloud' : 'local';
+    if (heroBadge) {
+      const onde = ondeRodaOModelo(model);
+      heroBadge.textContent = onde;
+      heroBadge.style.display = onde ? '' : 'none';
+    }
   }
 }
 

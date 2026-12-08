@@ -62,6 +62,9 @@ let currentPage = 'dashboard';
 
 async function navigate(page) {
   currentPage = page;
+  // A seção vai para o endereço (#modelos), para recarregar a página voltar ao mesmo lugar (antes voltava sempre ao Dashboard,
+  // achado de QA em 08/12/2026). Uma aba dentro da seção acrescenta "/<aba>" — se o endereço já aponta para esta seção, mantém.
+  if (location.hash.slice(1).split('/')[0] !== page) history.replaceState(null, '', '#' + page);
   document.querySelectorAll('#sidebar-nav .nav-item').forEach(n => {
     n.classList.toggle('active', n.dataset.page === page);
   });
@@ -397,7 +400,10 @@ document.getElementById('header-root').innerHTML = window.newclawHeader('config'
 window.newclawInitTheme?.();
 window.newclawApplyI18n?.();
 
-navigate('dashboard');
+// Abre a seção que o endereço indica (recarregar a página não perde o lugar); endereço vazio ou desconhecido → Dashboard.
+const paginaDoEndereco = location.hash.slice(1).split('/')[0];
+const paginaPermitida = VIEW_MAP[paginaDoEndereco] && (paginaDoEndereco !== 'desenvolvedor' || newclawIsDevMode());
+navigate(paginaPermitida ? paginaDoEndereco : 'dashboard');
 
 // Load data in background — stores update reactively
 loadConfig();

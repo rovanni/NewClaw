@@ -205,3 +205,15 @@ export function activeChatModel(store) {
   const router = store.salvo('modelRouter') || {};
   return router.chat || store.salvo('currentModel') || store.salvo('ollamaModel') || '';
 }
+
+/**
+ * Onde o modelo roda — 'cloud', 'local' ou '' (não se sabe) — só pelo FATO do catálogo: o Ollama informa `remote_host` nos
+ * modelos de nuvem. Pelo nome não dá: o Dashboard testava ':cloud' e marcava "local" um modelo de nuvem chamado
+ * "deepseek-v4.1-flash:1017-cloud" (08/12/2026). Modelo fora do catálogo, ou de outro provedor, fica sem rótulo.
+ */
+export function ondeRodaOModelo(id) {
+  const m = (providersStore.get('catalog') || []).find(x => x.id === id);
+  if (!m) return '';
+  if (m.remoteHost) return 'cloud';
+  return m.provider === 'ollama' ? 'local' : '';
+}
