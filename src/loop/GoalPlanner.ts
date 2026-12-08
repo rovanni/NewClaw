@@ -898,7 +898,9 @@ export class GoalPlanner {
         if (priorEvidence.length > 0) {
             log.debug(`[GoalPlanner] plan: evidência histórica injetada (${priorEvidence.length} restrição(ões))`);
             const evidenceBlock = `[EVIDÊNCIA HISTÓRICA — sinal a considerar antes de escolher a ferramenta]\n${priorEvidence.map(c => `- ${c}`).join('\n')}`;
-            enrichedContext = enrichedContext ? `${enrichedContext}\n\n${evidenceBlock}` : evidenceBlock;
+            // ADR-047: no início — o orçamento de memória (enforceMemoryBudget) corta o FIM do contexto, e esta evidência
+            // substituiu a poda do RiskAnalyzer (D3-b): cortada, o planejador não a veria de jeito nenhum.
+            enrichedContext = enrichedContext ? `${evidenceBlock}\n\n${enrichedContext}` : evidenceBlock;
         }
 
         // RFC-002 (24/07): "já resolvi algo suficientemente relacionado a ESTE objetivo, com
@@ -996,6 +998,14 @@ export class GoalPlanner {
 
         const skillsSummary     = this.loadSkillsSummary();
         const availableTools    = ToolRegistry.getEnabled().map(t => t.name);
+        // ADR-047 (D3-b): a mesma evidência histórica do plan(). A taxa de falha ≥90% deixou de podar o passo no
+        // RiskAnalyzer; chega ao replano como fato, e o planejador decide. No início do contexto, pelo mesmo motivo do plan().
+        const evidenciaDoReplano = this.reflectionMemory.findHardConstraints(availableTools);
+        if (evidenciaDoReplano.length > 0) {
+            log.debug(`[GoalPlanner] replan: evidência histórica injetada (${evidenciaDoReplano.length} restrição(ões))`);
+            const blocoDeEvidencia = `[EVIDÊNCIA HISTÓRICA — sinal a considerar antes de escolher a ferramenta]\n${evidenciaDoReplano.map(c => `- ${c}`).join('\n')}`;
+            runtimeContext = runtimeContext ? `${blocoDeEvidencia}\n\n${runtimeContext}` : blocoDeEvidencia;
+        }
         const compressedRefl    = PromptComposer.compressReflection(reflectionHint);
         const goalText          = `${goal.objective} ${goal.userIntent}`;
         const capBlock          = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, skillsSummary, compressedRefl);

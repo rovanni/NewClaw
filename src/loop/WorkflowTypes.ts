@@ -76,6 +76,20 @@ export interface WorkflowStepResult {
     artifactPaths?: string[];
     /** ADR-028: o que a ação aprovada mudou (ToolResult.alteracao), repassado — a resposta da aprovação o mostra. */
     alteracao?: string;
+    /** ADR-047: o despacho recusou os argumentos da ação aprovada; a ferramenta não rodou (ToolResult.argumentosRecusados). */
+    argumentosRecusados?: true;
+}
+
+/**
+ * ADR-047: a falha da ação aprovada, no formato que `GoalOrchestrator.resumeFromAuth` recebe — `undefined` quando ela deu
+ * certo. Um lugar só para os dois caminhos de aprovação (botão do canal e texto na conversa).
+ */
+export function falhaDaAcaoAprovada(result: Pick<WorkflowStepResult, 'success' | 'error' | 'argumentosRecusados'>): { error: string; argumentosRecusados?: true } | undefined {
+    if (result.success) return undefined;
+    return {
+        error: result.error ?? '(a ação aprovada falhou sem mensagem de erro)',
+        ...(result.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
+    };
 }
 
 /** Callback registrado pelo AgentController nos adapters de canal */

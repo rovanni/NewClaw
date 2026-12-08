@@ -137,6 +137,14 @@ uma chamada à camada de julgamento. Duas classes de exceção comprovada existe
 Fora dessas duas classes, qualquer componente que decida em vez de informar deve ser tratado como
 desvio do padrão, não como uma terceira exceção implícita.
 
+**Desvio corrigido (ADR-047, 01/12/2026).** A memória de padrões de falha decidia: com ≥90% de falha
+recente, o `RiskAnalyzer` tirava a ferramenta do plano. Não era nenhuma das duas classes acima — era
+estatística, não segurança — e a poda se travava (só caía com um sucesso, que a ferramenta podada não
+tinha como ter). Hoje a taxa vai ao planejador como evidência, no plano e no replano. Continuam podando
+só os **fatos de ambiente** que a mesma consulta devolve (PEP 668, `venv` indisponível): não são
+estatística sobre a ferramenta, são limites medidos do sistema, e um comando que os viola não tem como
+funcionar.
+
 ## 8. Benefícios
 
 - **Um único ponto de decisão estratégica**: novas fontes de conhecimento aumentam a qualidade
