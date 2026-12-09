@@ -255,9 +255,15 @@ São comportamentos reais da versão 1, cobertos pelo `S457`. Não são erros do
    - Se ninguém tiver retirado o aviso, a resposta final o substitui na outbox.
    - A versão 1 não tinha campo que dissesse "esta entrega é provisória". Na versão 2, o aviso vem com `provisoria: true`, e
      o `waitForTurn` do cliente público continua esperando a resposta final (o aviso vai para `onProvisional`).
+   - (S511, 08/12/2026) Uma entrega sem `provisoria` (o aviso de "segredo guardado", ou a resposta a um complemento
+     reprocessado) não é substituída pela seguinte do mesmo `turnId`:
+     - se ninguém a retirou, a seguinte é juntada a ela, e um aviso de fila que chegue depois é descartado;
+     - se já foi retirada, a seguinte segue o item 3.
 2. **Complemento de objetivo:**
    - Texto enviado enquanto um objetivo da conversa executa é incorporado a ele.
    - A entrega deste `turnId` é a nota "Anotado"; o resultado vem na entrega do turno que criou o objetivo.
+   - Se o objetivo termina sem ler o complemento, ele é reprocessado como pedido novo. A resposta sai pelo `turnId` do
+     turno que terminou e segue as regras do item 1.
 3. **Entregas atrasadas:** a resposta de uma tarefa anterior que perdeu o turno dela vem mesclada no início da próxima
    entrega da mesma conversa, com anexos e opções.
 4. **Falha do turno:** não há campo de erro na entrega. Falhas chegam como texto da resposta, escrito pelo próprio NewClaw.

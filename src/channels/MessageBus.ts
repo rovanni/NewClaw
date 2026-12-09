@@ -584,9 +584,12 @@ export class MessageBus {
                 userId: msg.userId,
                 type: 'text',
                 text: orphaned.join('\n'),
-                // Sem requisição HTTP viva esperando por isso — sempre cai no caminho de entrega
-                // órfã/push direto de cada adapter (mesmo mecanismo de qualquer resposta tardia).
-                rawContext: crypto.randomUUID(),
+                // O complemento veio desta mesma conversa: responde pelo contexto da mensagem do turno (o `ctx` do
+                // Telegram, o canal do Discord, o jid do WhatsApp, o número do Signal). Antes era um UUID inventado, que
+                // só o painel entendia: no Telegram, `ctx.reply` falhava e a resposta ao complemento se perdia (VPS,
+                // 01–08/12/2026). No painel, o turno já respondido trata o que chega depois como entrega tardia
+                // (WebChannelAdapter.turnosEncerrados), sem sobrescrever a resposta original na Outbox.
+                rawContext: msg.rawContext,
                 chatId: msg.chatId,
                 // ADR-045: cada complemento já foi gravado na conversa quando chegou; reprocessar não grava de novo.
                 metadata: { [MENSAGEM_JA_GRAVADA]: true },
