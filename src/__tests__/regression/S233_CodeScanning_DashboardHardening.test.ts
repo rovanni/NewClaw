@@ -160,7 +160,9 @@ console.log('\n=== S233-4 — #91/#104: SSRF — endpoint de metadado de nuvem b
     assert(/import \{ assertNotSsrfTarget \} from '\.\/ssrfGuard';/.test(OLLAMA_PROVIDER_SRC),
         'OllamaProvider.ts importa assertNotSsrfTarget de ssrfGuard.ts — mesma autoridade do OpenAIProvider');
     const ollamaCallSites = [
-        ['discoverModels', /async discoverModels\(\): Promise<ModelInfo\[\]> \{\s*\n\s*assertNotSsrfTarget\(this\.baseUrl\);/],
+        // Parâmetros livres desde a S512 (`opcoes.conferirArquivos`, que também consulta /api/show): a checagem continua sendo a
+        // primeira linha do método, antes do /api/tags e do /api/show.
+        ['discoverModels', /async discoverModels\([^)]*\): Promise<ModelInfo\[\]> \{\s*\n\s*assertNotSsrfTarget\(this\.baseUrl\);/],
         ['fallbackNonStreaming', /try \{\s*\n\s*assertNotSsrfTarget\(this\.baseUrl\);\s*\n\s*const response = await fetch\(`\$\{this\.baseUrl\}\/api\/chat`/],
     ];
     for (const [name, pattern] of ollamaCallSites) {
