@@ -67,8 +67,15 @@ console.log('\n=== S512-1 — o catálogo marca o modelo local que não roda ===
     });
     await new Promise<void>(r => servidor.listen(0, '127.0.0.1', () => r()));
     const porta = (servidor.address() as { port: number }).port;
-    const modelos = await new OllamaProvider(`http://127.0.0.1:${porta}`, '', '').discoverModels();
+    const provedor = new OllamaProvider(`http://127.0.0.1:${porta}`, '', '');
+    const modelos = await provedor.discoverModels({ conferirArquivos: true });
+    // Revisão de 08/12: a janela de contexto é lida no meio do turno; lá a lista não espera uma chamada por modelo.
+    const antes = consultados.length;
+    const janela = await provedor.discoverModels();
     servidor.close();
+    assert(consultados.length === antes && janela.every(m => m.status === 'available'), 'sem conferirArquivos, nenhum /api/show (caminho do turno)', consultados.slice(antes));
+    const registro = ler('src/core/ModelRegistryService.ts');
+    assert(/ollama\.discoverModels\(\{ conferirArquivos: true \}\)/.test(registro), 'o catálogo (ModelRegistryService) pede a conferência dos arquivos');
     const por = Object.fromEntries(modelos.map(m => [m.id, m]));
     assert(por['modelo-sem-arquivos']?.status === 'unavailable', 'modelo que /api/show não consegue abrir fica "unavailable"', por['modelo-sem-arquivos']);
     assert(por['modelo-sem-arquivos']?.unavailableReason === ERRO_DO_OLLAMA, 'o motivo é a resposta do servidor, nas palavras dele', por['modelo-sem-arquivos']?.unavailableReason);
@@ -122,6 +129,9 @@ console.log('\n=== S512-3 — local ou nuvem pelo fato do catálogo ===');
     assert(onde(catalogo, 'deepseek-v4.1-flash:1017-cloud') === 'cloud', 'modelo com remote_host é de nuvem, seja qual for o nome');
     assert(onde(catalogo, 'gemma-local') === 'local', 'modelo do Ollama sem remote_host roda nesta máquina');
     assert(onde(catalogo, 'modelo-de-outro-provedor') === '' && onde(catalogo, 'fora-do-catalogo') === '', 'sem fato, sem rótulo');
+    assert(onde([{ id: 'llama3.1:latest', provider: 'ollama' }], 'llama3.1') === 'local', 'modelo sem etiqueta acha o ":latest" do catálogo');
+    const assistente = ler('src/dashboard/public/config/components/ConfigWizard.js');
+    assert(/chatCapable\(m\) && m\.status !== 'unavailable'/.test(assistente), 'o assistente de configuração não oferece modelo que não roda');
     const dashboard = ler('src/dashboard/public/config/views/DashboardView.js');
     assert(/ondeRodaOModelo\(model\)/.test(dashboard) && !/includes\(':cloud'\) \? 'cloud' : 'local'/.test(dashboard), 'o Dashboard usa a regra do catálogo, não o nome');
 }

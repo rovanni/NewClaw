@@ -212,7 +212,9 @@ export function activeChatModel(store) {
  * "deepseek-v4.1-flash:1017-cloud" (08/12/2026). Modelo fora do catálogo, ou de outro provedor, fica sem rótulo.
  */
 export function ondeRodaOModelo(id) {
-  const m = (providersStore.get('catalog') || []).find(x => x.id === id);
+  // Sem etiqueta ("llama3.1"), o Ollama lista como "llama3.1:latest" — o mesmo par que janelaEfetiva() já aceita.
+  const catalogo = providersStore.get('catalog') || [];
+  const m = catalogo.find(x => x.id === id) || catalogo.find(x => x.id === `${id}:latest`);
   if (!m) return '';
   if (m.remoteHost) return 'cloud';
   return m.provider === 'ollama' ? 'local' : '';

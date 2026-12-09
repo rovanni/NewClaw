@@ -468,7 +468,9 @@ export function mountConfigWizard(container, { cloudProviders, provLabels, local
   function ollamaModelList() {
     const catalog = providersStore.get('catalog') || [];
     const chatCapable = m => m.capabilities?.includes('chat');
-    const local = catalog.filter(m => m.provider === 'ollama' && chatCapable(m));
+    // Modelo que o servidor diz que não roda (arquivos sumiram do disco, ver OllamaProvider.discoverModels) não é oferecido:
+    // escolhido aqui, toda conversa falharia. Mesma regra do Escolher Modelo (revisão de 08/12/2026).
+    const local = catalog.filter(m => m.provider === 'ollama' && chatCapable(m) && m.status !== 'unavailable');
     if (session.ollamaMode !== 'cloud') return local;
     // Cloud: além do que o daemon já conhece (`local`, que pode incluir modelos :cloud já usados
     // antes), soma o catálogo remoto completo (mesma fonte que a aba Registry já usa no toggle

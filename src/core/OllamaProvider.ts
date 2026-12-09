@@ -126,8 +126,10 @@ export class OllamaProvider implements ILLMProvider {
     /**
      * Lista os modelos instalados no servidor Ollama (local ou cloud) via /api/tags.
      * Único ponto de leitura desse endpoint — antes duplicado inline em routes/providers.ts.
+     * `conferirArquivos`: confirma no /api/show que cada modelo LOCAL abre (uma chamada por modelo). Só o catálogo que a
+     * pessoa vê pede isso (ModelRegistryService); quem só lê a janela de contexto no meio do turno (janelaEfetiva) não espera.
      */
-    async discoverModels(): Promise<ModelInfo[]> {
+    async discoverModels(opcoes: { conferirArquivos?: boolean } = {}): Promise<ModelInfo[]> {
         assertNotSsrfTarget(this.baseUrl);
         const headers: Record<string, string> = {};
         if (this.apiKey) headers['Authorization'] = `Bearer ${this.apiKey}`;
@@ -146,7 +148,9 @@ export class OllamaProvider implements ILLMProvider {
         // e ainda anuncia "completion" (medido em 08/12/2026: nomic-embed-text:v1.5, um modelo de busca, aparecia como Chat e
         // "Disponível" no painel, com /api/show respondendo "O sistema não pode encontrar o arquivo especificado"). Quem confirma
         // que um modelo LOCAL roda é o /api/show, que lê os arquivos. Modelo de nuvem (remote_host) não tem arquivo aqui.
-        const falhas = await Promise.all(modelos.map(m => m.remote_host ? Promise.resolve(undefined) : this.motivoDeNaoRodar(m.name, headers)));
+        const falhas = opcoes.conferirArquivos
+            ? await Promise.all(modelos.map(m => m.remote_host ? Promise.resolve(undefined) : this.motivoDeNaoRodar(m.name, headers)))
+            : [];
         return modelos.map((m, i) => ({
             id: m.name,
             provider: 'ollama',
