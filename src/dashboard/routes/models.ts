@@ -392,7 +392,9 @@ export function createModelsRouter(ctx: DashboardContext): Router {
         if (!modelo || !ctx.modelRegistryService || !ctx.providerFactory) return res.status(400).json({ success: false, error: 'modelo ausente' });
         try {
             const catalogo = await ctx.modelRegistryService.getCatalog();
-            if (!catalogo.some(m => m.id === modelo)) return res.status(404).json({ success: false, error: 'modelo fora do catálogo' });
+            const doCatalogo = catalogo.find(m => m.id === modelo);
+            if (!doCatalogo) return res.status(404).json({ success: false, error: 'modelo fora do catálogo' });
+            if (doCatalogo.status === 'unavailable') return res.status(409).json({ success: false, error: `o servidor diz que o modelo não roda: ${doCatalogo.unavailableReason ?? ''}`.trim() });
             if (!ctx.providerFactory.modeloPermitidoPelaSoberania(modelo)) return res.status(403).json({ success: false, error: 'modelo de nuvem não autorizado nesta instalação' });
             if (medindo.has(modelo)) return res.status(409).json({ success: false, error: 'já está sendo medido' });
             medindo.add(modelo);

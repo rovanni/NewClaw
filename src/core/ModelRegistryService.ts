@@ -141,7 +141,8 @@ export class ModelRegistryService {
         const ollama = this.providerFactory.getOllamaProvider();
         if (ollama) {
             try {
-                const models = await ollama.discoverModels();
+                // O catálogo é o que a pessoa escolhe: confirma que cada modelo local abre (/api/show), não só que está listado.
+                const models = await ollama.discoverModels({ conferirArquivos: true });
                 results.push(...models);
                 health.push({ provider: 'ollama', baseUrl: ollama.getBaseUrl(), online: true, modelCount: models.length });
                 this.registrarSucesso('Ollama');
