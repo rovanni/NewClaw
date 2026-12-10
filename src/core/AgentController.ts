@@ -42,7 +42,7 @@ import { SshExecTool } from '../tools/ssh_exec';
 import { WeatherTool } from '../tools/weather';
 import { ToolRegistry } from './ToolRegistry';
 import { SessionManager } from '../session/SessionManager';
-import { composeSessionKey, parseSessionKey, fromFileSafeId } from '../session/SessionKeyFactory';
+import { composeSessionKey, parseSessionKey, fromFileSafeId, toFileSafeId } from '../session/SessionKeyFactory';
 import { SessionContext } from '../session/SessionContext';
 import { ClassificationMemory } from '../memory/ClassificationMemory';
 import { DecisionMemory } from '../memory/DecisionMemory';
@@ -51,7 +51,7 @@ import { ScheduleTool } from '../tools/schedule_tool';
 import { SessionLearner } from '../session/SessionLearner';
 import { MemoryGovernor } from '../memory/MemoryGovernor';
 import { createLogger } from '../shared/AppLogger';
-import { MessageBus } from '../channels/MessageBus';
+import { MessageBus, MENSAGEM_JA_GRAVADA } from '../channels/MessageBus';
 import type { ChannelAdapter, ChannelType } from '../channels/ChannelAdapter';
 import type { WorkflowCallbackFn } from '../loop/WorkflowTypes';
 import { falhaDaAcaoAprovada } from '../loop/WorkflowTypes';
@@ -73,6 +73,7 @@ import type { NewClawConfig } from './agentControllerTypes';
 import { openDatabase, buildLanguageDirective, buildSystemPrompt } from './agentControllerSetup';
 import { OwnerProfileService } from '../services/OwnerProfileService';
 import { AvisosDoDono, PAINEL } from '../services/AvisosDoDono';
+import { ReinicioDoProcesso } from './ReinicioDoProcesso';
 import * as fs from 'fs';
 import { OnboardingService } from '../services/OnboardingService';
 import { bootstrapDomains, createDomainClassifierLLM } from '../memory/DomainRegistry';
@@ -122,6 +123,8 @@ export class AgentController {
     private confidenceClassifier: ConfidenceClassifier;
     private ownerProfileService: OwnerProfileService;
     private avisosDoDono!: AvisosDoDono;
+    /** ADR-050: turnos em andamento e ciclos do processo, para avisar no desligamento e na volta. */
+    private reinicio!: ReinicioDoProcesso;
     private telegramAdapter: TelegramAdapter | null = null;
     private webAdapter: WebChannelAdapter;
     private discordAdapter: DiscordAdapter | null = null;
@@ -321,6 +324,8 @@ export class AgentController {
         });
 
         this.messageBus = new MessageBus(this.agentLoop, this.sessionManager);
+        this.reinicio = new ReinicioDoProcesso(this.db);
+        this.messageBus.setRegistroDeTurnos(this.reinicio);
 
         // OnboardingService: apresentação única na primeira instalação (banco vazio)
         const onboardingService = new OnboardingService(
@@ -527,6 +532,14 @@ export class AgentController {
             usuariosPermitidos: (canal) => canal === 'telegram' ? this.config.telegramAllowedUserIds
                 : canal === 'discord' ? (this.config.discordAllowedUserIds ?? []) : [],
             donoConfigurado: () => this.config.ownerUserId || '',
+            // ADR-050: a hora da última gravação da conversa (o arquivo da transcrição), medida a cada chamada.
+            ultimaAtividade: (canal, conversa) => {
+                try {
+                    return fs.statSync(path.join(pastaDasSessoes, `${toFileSafeId(composeSessionKey({ channel: canal as ChannelType, userId: conversa }))}.jsonl`)).mtimeMs;
+                } catch {
+                    return undefined;
+                }
+            },
         });
 
         // ADR-049, D1: o juiz de suficiência pergunta o canal no primeiro agendamento do dono, como pergunta a hora.
@@ -688,6 +701,9 @@ export class AgentController {
 
         await this.messageBus.startAll();
 
+        // ADR-050: com os canais no ar, avisa que voltou e retoma o pedido que o reinício cortou.
+        await this.avisarVoltaERetomar();
+
         // ADR-024: modelo escolhido ainda sem velocidade medida → uma sonda mínima agora, em segundo plano, para que o primeiro
         // pedido já tenha o prazo pelo trabalho (cada modelo é medido uma vez; a medição fica em data/).
         const mr = this.config.modelRouter;
@@ -763,9 +779,66 @@ export class AgentController {
         } catch {
             // GoalStore pode já ter sido destruído; ignorar
         }
+        // ADR-050: avisa antes de os canais pararem (lifecycle.shutdown desliga o MessageBus).
+        await this.avisarDesligamento(reason);
         this.syncAgent?.stop();
         await this.lifecycle.shutdown(reason);
         log.info('NewClaw stopped');
+    }
+
+    /** ADR-050: entrega um aviso do próprio NewClaw — na conversa, ou gravado no painel quando o destino é ele. */
+    private async entregarAvisoDoSistema(destino: { canal: string; conversa: string }, texto: string): Promise<void> {
+        if (destino.canal === PAINEL) { this.avisosDoDono.gravarAvisoDoPainel(texto); return; }
+        await this.messageBus.sendToChat(destino.canal as ChannelType, destino.conversa, { text: texto, format: 'markdown' });
+    }
+
+    /** ADR-050: no desligamento normal, grava o fim do ciclo e avisa o dono e cada conversa com pedido no meio. */
+    private async avisarDesligamento(reason: string): Promise<void> {
+        try {
+            const agora = new Date();
+            this.reinicio.registrarDesligamento(reason, agora);
+            const turnos = this.reinicio.emAndamento();
+            const dono = this.avisosDoDono.destinoDoAvisoDoSistema();
+            if (dono.motivo) log.warn(`[REINICIO] aviso de desligamento vai para o painel: ${dono.motivo}`);
+            const avisos = ReinicioDoProcesso.planoDoDesligamento(reason, agora, dono, turnos);
+            const r = await Promise.allSettled(avisos.map(a => this.entregarAvisoDoSistema(a.destino, a.texto)));
+            log.info(`[REINICIO] aviso_de_desligamento motivo=${reason} conversas=${avisos.length} turnos_no_meio=${turnos.length} falhas=${r.filter(x => x.status === 'rejected').length}`);
+        } catch (e) {
+            log.warn(`[REINICIO] aviso de desligamento falhou: ${(e as Error).message}`);
+        }
+    }
+
+    /**
+     * ADR-050 (D1, D2 da dona, 10/12/2026): na volta, avisa sempre (o dono e cada conversa com pedido cortado) e retoma
+     * cada pedido cortado uma vez, como pedido novo da mesma conversa, com o fato do reinício para o agente conferir o
+     * que já tinha feito. Pedido que já era uma retomada não se repete sozinho.
+     */
+    private async avisarVoltaERetomar(): Promise<void> {
+        try {
+            const agora = new Date();
+            const anterior = this.reinicio.registrarInicio(agora);
+            const interrompidos = this.reinicio.consumirInterrompidos();
+            const dono = this.avisosDoDono.destinoDoAvisoDoSistema();
+            const { avisos, retomadas } = ReinicioDoProcesso.planoDaVolta(agora, dono, anterior, interrompidos);
+            if (avisos.length === 0) { log.info('[REINICIO] primeiro boot desta instalação: nada a avisar'); return; }
+            if (dono.motivo) log.warn(`[REINICIO] aviso de volta vai para o painel: ${dono.motivo}`);
+            const r = await Promise.allSettled(avisos.map(a => this.entregarAvisoDoSistema(a.destino, a.texto)));
+            log.info(`[REINICIO] aviso_de_volta anterior=${anterior ? (anterior.desligadoEm ? `desligado ${anterior.motivo}` : 'sem desligamento registrado') : 'nenhum'} interrompidos=${interrompidos.length} retomados=${retomadas.length} falhas=${r.filter(x => x.status === 'rejected').length}`);
+            for (const p of retomadas) {
+                await this.messageBus.processMessage({
+                    messageId: `retomada-${p.correlationIdOriginal}`,
+                    channel: p.canal as ChannelType,
+                    userId: p.usuario,
+                    chatId: p.conversa,
+                    type: 'text',
+                    text: p.texto,
+                    // O pedido original já está gravado na conversa (não grava de novo).
+                    metadata: { ...p.metadata, [MENSAGEM_JA_GRAVADA]: true },
+                });
+            }
+        } catch (e) {
+            log.warn(`[REINICIO] aviso de volta/retomada falhou: ${(e as Error).message}`);
+        }
     }
 
     /**

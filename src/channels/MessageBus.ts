@@ -37,6 +37,15 @@ const log = createLogger('MessageBus');
 export const MENSAGEM_JA_GRAVADA = 'mensagemJaGravada';
 
 /**
+ * ADR-050: registro durável dos turnos em andamento (ReinicioDoProcesso). O turno entra quando começa e sai quando termina;
+ * o que sobra no boot é o que um reinício cortou. Interface, para o MessageBus não conhecer o banco.
+ */
+export interface RegistroDeTurnos {
+    abrir(t: { correlationId: string; canal: string; usuario: string; conversa: string; texto: string; metadata: Record<string, unknown> | undefined }): void;
+    fechar(correlationId: string): void;
+}
+
+/**
  * Rótulo curto e seguro de um anexo, para compor os fatos que vão ao Core.
  * Sem `fileName` (Telegram não manda em foto), o tipo já identifica o suficiente.
  */
@@ -340,6 +349,25 @@ export class MessageBus {
         }
     }
 
+    private registroDeTurnos?: RegistroDeTurnos;
+
+    /** ADR-050: onde ficam registrados os turnos em andamento, para o boot saber o que um reinício cortou. */
+    setRegistroDeTurnos(registro: RegistroDeTurnos): void {
+        this.registroDeTurnos = registro;
+    }
+
+    /**
+     * Responde na conversa da mensagem. Com o contexto vivo do canal (o `ctx` do Telegram, o requestId do painel), pelo
+     * `send` de sempre. Sem ele — o pedido retomado depois de um reinício (ADR-050) não tem mais o `ctx`, que morreu com
+     * o processo —, pela conversa (`sendToChat`), o mesmo caminho do agendador. Antes, o TelegramAdapter.send recebia
+     * `undefined` e saía calado (`if (!ctx) return`).
+     */
+    private async responder(adapter: ChannelAdapter, msg: NormalizedMessage, response: NormalizedResponse): Promise<NormalizedResponse | void> {
+        if (msg.rawContext !== undefined && msg.rawContext !== null) return adapter.send(response, msg.rawContext);
+        if (adapter.sendToChat) return adapter.sendToChat(msg.chatId || msg.userId, response);
+        log.warn('resposta_sem_destino', `o canal ${msg.channel} não tem contexto vivo nem sendToChat; resposta não entregue`, { channel: msg.channel, userId: msg.userId });
+    }
+
     /** Contexto do cofre (S460). Falha ao ler o histórico não impede a proteção — só a deixa sem esse contexto. */
     private ultimaFalaDoAssistente(msg: NormalizedMessage): string | null {
         try { return this.sessionManager.ultimaFalaDoAssistente({ channel: msg.channel, userId: msg.userId }); } catch { return null; }
@@ -395,7 +423,7 @@ export class MessageBus {
         }
         if ((guardados.length > 0 || falhaNoCofre) && adapter) {
             const aviso = falhaNoCofre ? avisoDeFalhaNoCofre(falhaNoCofre) : avisoDeSegredoGuardado(guardados);
-            await adapter.send({ text: aviso, format: 'plain' }, msg.rawContext).catch(() => {});
+            await this.responder(adapter, msg, { text: aviso, format: 'plain' }).catch(() => {});
             log.info('segredo_guardado', `nomes=${guardados.join(',') || '(falha)'}`, { channel: msg.channel, userId: msg.userId });
         }
 
@@ -419,7 +447,7 @@ export class MessageBus {
                 this.textosEmEspera.delete(queueId); // o que esperava a vez foi descartado junto
                 const response = await priorityHandler(msg).catch(() => null);
                 if (response && adapter) {
-                    await adapter.send({ text: response, format: 'plain' }, msg.rawContext).catch(() => {});
+                    await this.responder(adapter, msg, { text: response, format: 'plain' }).catch(() => {});
                 }
                 log.info('priority_command_executed', `cmd=${commandName} clearedPending=${cleared}`, { queueId, correlationId });
                 markDone(); // comando prioritário concluído — reentrega deve ser tratada como duplicata
@@ -449,10 +477,7 @@ export class MessageBus {
                 void this.gravarMensagemDoUsuario(msg).catch(err =>
                     log.warn('complemento_nao_gravado', `${errorMessage(err)}`, { queueId, correlationId }));
                 if (adapter) {
-                    await adapter.send(
-                        { text: '📎 Anotado — vou considerar isso no que já está em andamento.', format: 'plain' },
-                        msg.rawContext
-                    ).catch(() => {});
+                    await this.responder(adapter, msg, { text: '📎 Anotado — vou considerar isso no que já está em andamento.', format: 'plain' }).catch(() => {});
                 }
                 if (capturedGoal) log.info('message_supplemented_active_goal', `goal=${capturedGoal.id}`, { queueId, correlationId });
                 else log.info('message_supplemented_turn_before_goal', 'goal ainda não criado', { queueId, correlationId });
@@ -475,10 +500,7 @@ export class MessageBus {
             emEspera.textos.push(msg.text);
             if (pedidoFalado(msg.metadata)) emEspera.fala = true;
             if (adapter) {
-                await adapter.send(
-                    { text: '📎 Anotado — vai junto com a mensagem anterior, que ainda está na fila.', format: 'plain' },
-                    msg.rawContext
-                ).catch(() => {});
+                await this.responder(adapter, msg, { text: '📎 Anotado — vai junto com a mensagem anterior, que ainda está na fila.', format: 'plain' }).catch(() => {});
             }
             log.info('message_collected', `juntas=${emEspera.textos.length + 1}`, { queueId, correlationId });
             markDone();
@@ -519,27 +541,21 @@ export class MessageBus {
             markFailed(); // não foi processada — permite reprocessar quando houver capacidade
             log.warn('queue_backpressure', `Rejected message for ${queueId}`, { queueId });
             if (adapter) {
-                await adapter.send(
-                    {
+                await this.responder(adapter, msg, {
                         text: '⚠️ Muitas mensagens pendentes nesta conversa.\nAguarde a conclusão das tarefas atuais antes de enviar mais.',
                         format: 'plain'
-                    },
-                    msg.rawContext
-                ).catch(() => {});
+                    }).catch(() => {});
             }
             return;
         }
 
         // Envia ACK apenas no primeiro enqueue extra de cada burst
         if (result.sendAck && adapter) {
-            await adapter.send(
-                {
+            await this.responder(adapter, msg, {
                     text: '🧠 Estou concluindo a tarefa anterior.\nSua mensagem já foi adicionada à sequência de processamento. Por favor, aguarde um momento.',
                     format: 'plain',
                     provisoria: true,
-                },
-                msg.rawContext
-            ).catch(() => {});
+                }).catch(() => {});
         }
 
         // Esperando a vez: as próximas mensagens de texto desta conversa se juntam a esta.
@@ -608,6 +624,7 @@ export class MessageBus {
         const sessionKey: SessionKey = { channel: msg.channel, userId: msg.userId };
         const typingKey = composeSessionKey(sessionKey);
         const adapter = this.adapters.get(msg.channel);
+        let turnoRegistrado = false;
 
         // Typing indicator só começa quando a tarefa realmente inicia (não durante espera na fila).
         // Sempre "digitando…" — o indicador diz o que o assistente está fazendo (trabalhando na resposta), não o tipo da
@@ -626,7 +643,7 @@ export class MessageBus {
                     const result = await handler(msg);
                     if (result !== null) {
                         if (adapter) {
-                            await adapter.send({ text: result, format: 'markdown' }, msg.rawContext);
+                            await this.responder(adapter, msg, { text: result, format: 'markdown' });
                         }
                         return;
                     }
@@ -650,6 +667,16 @@ export class MessageBus {
             await this.gravarMensagemDoUsuario(msg);
             const startTime = Date.now();
             log.info('processing_start', `User: ${msg.text.slice(0, 80)}`, { channel: msg.channel, userId: msg.userId, correlationId });
+            // ADR-050: o turno fica registrado até terminar (finally abaixo). Falha ao registrar não derruba o turno.
+            try {
+                this.registroDeTurnos?.abrir({
+                    correlationId, canal: msg.channel, usuario: msg.userId, conversa: msg.chatId || msg.userId,
+                    texto: msg.text, metadata: semCliente(msg.metadata),
+                });
+                turnoRegistrado = !!this.registroDeTurnos;
+            } catch (err) {
+                log.warn('turno_nao_registrado', errorMessage(err), { correlationId });
+            }
 
             // Snapshot das últimas mensagens REAIS da sessão (role user/assistant — nunca
             // tool_call/tool_result/checkpoint, ver SessionManager.buildContext), excluindo a
@@ -693,7 +720,7 @@ export class MessageBus {
             // Dashboard web é interface do operador (onboarding já concluído via canal principal) — nunca redireciona.
             if (msg.channel !== 'web' && this.onboardingService?.isOnboardingRequired()) {
                 const ob = await this.onboardingService.processMessage(msg.userId, msg.text);
-                if (adapter) await adapter.send({ text: ob.reply, format: 'markdown' }, msg.rawContext);
+                if (adapter) await this.responder(adapter, msg, { text: ob.reply, format: 'markdown' });
                 await this.sessionManager.recordAssistantMessage(sessionKey, ob.reply);
                 if (!ob.completed) return;
                 // completed → cai no agentLoop para a primeira resposta real
@@ -731,7 +758,7 @@ export class MessageBus {
                     options: responseOptions,
                     ...(responseResultado ? { resultado: responseResultado } : {}),
                 };
-                const delivered = await adapter.send(normalizedResponse, msg.rawContext);
+                const delivered = await this.responder(adapter, msg, normalizedResponse);
                 deliveredAttachments = delivered?.attachments;
             }
 
@@ -758,10 +785,7 @@ export class MessageBus {
             });
 
             if (adapter) {
-                await adapter.send(
-                    { text: userMessage, format: 'plain' },
-                    msg.rawContext
-                ).catch(() => {});
+                await this.responder(adapter, msg, { text: userMessage, format: 'plain' }).catch(() => {});
             }
 
             // MICROAUDITORIA (continuidade conversacional, 2026-07-08): o caminho de sucesso
@@ -775,6 +799,10 @@ export class MessageBus {
             await this.sessionManager.recordAssistantMessage(sessionKey, userMessage, { model: 'newclaw', status: 'error' }).catch(() => {});
         } finally {
             this.stopTypingIndicator(typingKey);
+            if (turnoRegistrado) {
+                try { this.registroDeTurnos?.fechar(correlationId); }
+                catch (err) { log.warn('turno_nao_fechado', errorMessage(err), { correlationId }); }
+            }
         }
     }
 

@@ -234,7 +234,10 @@ console.log('\n=== S71-10 [invariante] — role=assistant na transcript só exis
             const windowStart = Math.max(0, found - 1200);
             const window = src.slice(windowStart, found);
             assert(
-                /adapter\.send\(/.test(window) || /\.send\(\s*\{/.test(window) || /await this\.messageBus\.sendToChat\(/.test(window),
+                // `this.responder(` (ADR-050, 10/12/2026): a entrega do MessageBus na conversa da mensagem — `send` com o
+                // contexto vivo, `sendToChat` sem ele. Ponto único de entrega, aguardado antes de gravar.
+                /adapter\.send\(/.test(window) || /\.send\(\s*\{/.test(window) || /await this\.messageBus\.sendToChat\(/.test(window)
+                    || /await this\.responder\(/.test(window),
                 `recordAssistantMessage em offset ${found} é precedido por uma chamada de entrega (adapter.send) na janela de 1200 chars anterior`,
             );
             idx = found + 1;

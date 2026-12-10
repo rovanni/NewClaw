@@ -57,6 +57,8 @@ export interface DependenciasDosAvisos {
     usuariosPermitidos(canal: string): string[];
     /** OWNER_USER_ID, vazio quando não configurado. */
     donoConfigurado(): string;
+    /** ADR-050: última atividade gravada de uma conversa (ms), undefined quando não medida. */
+    ultimaAtividade?(canal: string, conversa: string): number | undefined;
 }
 
 /** O mínimo de uma tarefa que o disparo precisa. */
@@ -142,6 +144,32 @@ export class AvisosDoDono {
         if (alvo.canal === PAINEL || alvo.canal === 'web') return { canal: PAINEL, conversa: '' };
         if (!comPush.has(alvo.canal)) return { canal: PAINEL, conversa: '', motivo: `o canal "${alvo.canal}" não consegue avisar sozinho nesta instalação agora` };
         return alvo;
+    }
+
+    /**
+     * ADR-050: para onde vão os avisos do próprio NewClaw (desligou, voltou). A escolha do dono, quando existe (a mesma dos
+     * avisos agendados). Sem escolha, a conversa do dono que teve a atividade mais recente num canal que avisa sozinho —
+     * "o canal em que ele conversa comigo". Sem conversa do dono medida, ou com empate que a medição não desfaz, o painel:
+     * o aviso fica gravado e nunca se perde, e nenhuma conversa é escolhida por palpite.
+     */
+    destinoDoAvisoDoSistema(): DestinoDoDisparo {
+        const pref = this.preferencia();
+        if (pref) return this.destinoDoDisparo({ channel: pref.canal, chat_id: pref.conversa, segue_aviso_do_dono: 1 });
+        const candidatas = this.deps.canaisComPush().flatMap(({ canal }) =>
+            this.deps.conversasDoCanal(canal)
+                .filter(conversa => this.ehDoDono({ canal, conversa, usuario: conversa }))
+                .map(conversa => ({ canal, conversa, quando: this.deps.ultimaAtividade?.(canal, conversa) })));
+        if (candidatas.length === 1) return { canal: candidatas[0].canal, conversa: candidatas[0].conversa };
+        const medidas = candidatas.filter(c => c.quando !== undefined).sort((a, b) => b.quando! - a.quando!);
+        if (medidas.length > 0 && (medidas.length === 1 || medidas[0].quando! > medidas[1].quando!) && medidas.length === candidatas.length) {
+            return { canal: medidas[0].canal, conversa: medidas[0].conversa };
+        }
+        return {
+            canal: PAINEL, conversa: '',
+            motivo: candidatas.length === 0
+                ? 'o dono ainda não escolheu o canal dos avisos e não há conversa dele num canal que avisa sozinho'
+                : `o dono ainda não escolheu o canal dos avisos e há ${candidatas.length} conversas dele sem uma mais recente medida`,
+        };
     }
 
     /** "Telegram (conversa 123)" ou "Painel/desktop", para recibos e para o painel. */
