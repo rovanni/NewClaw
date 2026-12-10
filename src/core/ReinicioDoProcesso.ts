@@ -1,0 +1,234 @@
+/**
+ * ReinicioDoProcesso — o NewClaw avisa quando desliga e quando volta, e retoma o pedido que o reinício cortou (ADR-050).
+ *
+ * Incidente (VPS, 10/12/2026 09:02): a atualização automática do sistema (`apt-get upgrade` + needrestart) reiniciou o PM2
+ * no meio de um pedido por voz no Telegram. A mensagem ficou gravada na conversa, sem resposta, e ninguém avisou: a pessoa
+ * só soube quando perguntou "Cadê a resposta?", 26 minutos depois. O mesmo reinício já tinha acontecido em 12/11, 13/11 e
+ * 09/12/2026.
+ *
+ * Dois registros, os dois fatos gravados no SQLite (nada é deduzido da conversa):
+ *  - `turnos_em_andamento`: o turno entra quando começa (MessageBus, `processing_start`) e sai quando termina, com
+ *    resposta ou com erro. O que sobra no boot é exatamente o que o processo anterior não terminou.
+ *  - `ciclos_do_processo`: cada boot abre um ciclo; o desligamento normal (SIGINT/SIGTERM) grava hora e sinal. Ciclo sem
+ *    desligamento gravado = o processo parou sem passar pelo desligamento normal (queda, SIGKILL, energia).
+ *
+ * Cada pedido é retomado uma vez só (`retomadas`): se o processo cair de novo no meio da retomada, a pessoa é avisada e
+ * nada se repete sozinho, para um pedido que derruba o processo não virar um laço.
+ */
+import type Database from 'better-sqlite3';
+import { createLogger } from '../shared/AppLogger';
+import { horaLocalComFuso } from '../shared/horaLocal';
+
+const log = createLogger('ReinicioDoProcesso');
+
+/** Um turno que estava em andamento: o bastante para avisar a conversa e reenviar o pedido. */
+export interface TurnoEmAndamento {
+    correlationId: string;
+    canal: string;
+    usuario: string;
+    conversa: string;
+    texto: string;
+    /** `metadata` da mensagem (ex.: modalidade fala, ADR-048), em JSON. */
+    metadata: Record<string, unknown> | undefined;
+    iniciadoEm: Date;
+    /** Quantas vezes este pedido já foi retomado depois de um reinício. */
+    retomadas: number;
+}
+
+/** O ciclo anterior do processo, como ficou gravado. */
+export interface CicloAnterior {
+    iniciadoEm: Date;
+    /** Ausente: o processo parou sem passar pelo desligamento normal. */
+    desligadoEm?: Date;
+    motivo?: string;
+}
+
+/** Uma conversa (ou o painel, `canal: 'painel'`). */
+export interface Destino { canal: string; conversa: string }
+
+export interface Aviso { destino: Destino; texto: string }
+
+/** O pedido cortado, pronto para voltar à fila da mesma conversa. */
+export interface PedidoRetomado {
+    correlationIdOriginal: string;
+    canal: string;
+    usuario: string;
+    conversa: string;
+    texto: string;
+    metadata: Record<string, unknown>;
+}
+
+/** Campo do `metadata` com o número de retomadas do pedido. */
+export const RETOMADAS = 'retomadasAposReinicio';
+
+/** Limite do trecho do pedido citado nos avisos (só para a pessoa reconhecer qual era; o agente recebe o texto inteiro). */
+const TRECHO = 120;
+
+function trecho(texto: string): string {
+    const t = texto.replace(/\s+/g, ' ').trim();
+    return t.length > TRECHO ? `${t.slice(0, TRECHO)}…` : t;
+}
+
+/** "o sinal SIGINT (pedido para desligar)" — o fato observado, sem supor quem mandou. */
+export function descreverMotivo(motivo: string | undefined): string {
+    if (motivo === 'SIGINT' || motivo === 'SIGTERM') return `o sinal ${motivo} (pedido para desligar)`;
+    return motivo ? `"${motivo}"` : 'motivo não registrado';
+}
+
+export class ReinicioDoProcesso {
+    private cicloAtual: number | null = null;
+    /** Depois do aviso de desligamento, os turnos citados nele ficam no registro: o aviso prometeu retomá-los. */
+    private desligando = false;
+
+    constructor(private readonly db: Database.Database) {
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS turnos_em_andamento (
+                correlation_id TEXT PRIMARY KEY,
+                canal TEXT NOT NULL,
+                usuario TEXT NOT NULL,
+                conversa TEXT NOT NULL,
+                texto TEXT NOT NULL,
+                metadata TEXT,
+                iniciado_em TEXT NOT NULL,
+                retomadas INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS ciclos_do_processo (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                iniciado_em TEXT NOT NULL,
+                desligado_em TEXT,
+                motivo TEXT
+            );
+        `);
+    }
+
+    // ── Turnos em andamento ─────────────────────────────────────────────────────────────────────────────────────────
+
+    abrir(t: Omit<TurnoEmAndamento, 'iniciadoEm' | 'retomadas'> & { iniciadoEm?: Date }): void {
+        const retomadas = typeof t.metadata?.[RETOMADAS] === 'number' ? (t.metadata[RETOMADAS] as number) : 0;
+        let metadata: string | null = null;
+        try { metadata = t.metadata ? JSON.stringify(t.metadata) : null; } catch { metadata = null; }
+        this.db.prepare(`INSERT OR REPLACE INTO turnos_em_andamento
+            (correlation_id, canal, usuario, conversa, texto, metadata, iniciado_em, retomadas) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+            .run(t.correlationId, t.canal, t.usuario, t.conversa, t.texto, metadata, (t.iniciadoEm ?? new Date()).toISOString(), retomadas);
+    }
+
+    fechar(correlationId: string): void {
+        // Um turno que termina enquanto os serviços param (a resposta chega e a entrega falha com os canais já parados)
+        // não sai do registro: o aviso de desligamento disse "retomo quando voltar". Efeito repetido é o risco aceito.
+        if (this.desligando) return;
+        this.db.prepare('DELETE FROM turnos_em_andamento WHERE correlation_id = ?').run(correlationId);
+    }
+
+    emAndamento(): TurnoEmAndamento[] {
+        const linhas = this.db.prepare('SELECT * FROM turnos_em_andamento ORDER BY iniciado_em').all() as Array<{
+            correlation_id: string; canal: string; usuario: string; conversa: string; texto: string;
+            metadata: string | null; iniciado_em: string; retomadas: number;
+        }>;
+        return linhas.map(l => {
+            let metadata: Record<string, unknown> | undefined;
+            try { metadata = l.metadata ? JSON.parse(l.metadata) : undefined; } catch { metadata = undefined; }
+            return {
+                correlationId: l.correlation_id, canal: l.canal, usuario: l.usuario, conversa: l.conversa, texto: l.texto,
+                metadata, iniciadoEm: new Date(l.iniciado_em), retomadas: l.retomadas,
+            };
+        });
+    }
+
+    /** No boot: os turnos que o processo anterior não terminou. Saem do registro já aqui — cada um é tratado uma vez. */
+    consumirInterrompidos(): TurnoEmAndamento[] {
+        const turnos = this.emAndamento();
+        this.db.prepare('DELETE FROM turnos_em_andamento').run();
+        return turnos;
+    }
+
+    // ── Ciclos do processo ──────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Abre o ciclo deste boot e devolve o anterior (undefined na primeira vez que esta instalação liga). */
+    registrarInicio(agora: Date = new Date()): CicloAnterior | undefined {
+        const anterior = this.db.prepare('SELECT * FROM ciclos_do_processo ORDER BY id DESC LIMIT 1').get() as
+            { iniciado_em: string; desligado_em: string | null; motivo: string | null } | undefined;
+        this.cicloAtual = Number(this.db.prepare('INSERT INTO ciclos_do_processo (iniciado_em) VALUES (?)').run(agora.toISOString()).lastInsertRowid);
+        if (!anterior) return undefined;
+        return {
+            iniciadoEm: new Date(anterior.iniciado_em),
+            ...(anterior.desligado_em ? { desligadoEm: new Date(anterior.desligado_em) } : {}),
+            ...(anterior.motivo ? { motivo: anterior.motivo } : {}),
+        };
+    }
+
+    registrarDesligamento(motivo: string, agora: Date = new Date()): void {
+        this.desligando = true;
+        if (this.cicloAtual === null) return;
+        this.db.prepare('UPDATE ciclos_do_processo SET desligado_em = ?, motivo = ? WHERE id = ?').run(agora.toISOString(), motivo, this.cicloAtual);
+        log.info(`ciclo_encerrado id=${this.cicloAtual} motivo=${motivo}`);
+    }
+
+    // ── Textos dos avisos (fixos em pt-BR: no desligamento não há turno de modelo para verbalizar; gap conhecido) ───
+
+    static avisoDeDesligamento(motivo: string, agora: Date, turnosDaConversa: TurnoEmAndamento[]): string {
+        const partes = [`⏸️ Vou desligar agora (${horaLocalComFuso(agora)}): recebi ${descreverMotivo(motivo)}.`];
+        for (const t of turnosDaConversa) partes.push(`Ficou no meio o seu pedido «${trecho(t.texto)}». Retomo quando voltar.`);
+        return partes.join('\n');
+    }
+
+    static avisoDeVolta(agora: Date, anterior: CicloAnterior): string {
+        const desligou = anterior.desligadoEm
+            ? `Desliguei em ${horaLocalComFuso(anterior.desligadoEm)}, por ${descreverMotivo(anterior.motivo)}.`
+            : `O desligamento anterior não ficou registrado: o processo parou sem passar pelo desligamento normal (estava no ar desde ${horaLocalComFuso(anterior.iniciadoEm)}).`;
+        return `▶️ Voltei (${horaLocalComFuso(agora)}). ${desligou}`;
+    }
+
+    static avisoDeRetomada(t: TurnoEmAndamento, vaiRetomar: boolean): string {
+        return vaiRetomar
+            ? `↩️ Fui reiniciado no meio do seu pedido de ${horaLocalComFuso(t.iniciadoEm)}: «${trecho(t.texto)}». Já estou continuando.`
+            : `⚠️ Fui reiniciado de novo no meio do mesmo pedido («${trecho(t.texto)}»). Não vou repetir sozinho: mande de novo se ainda precisar.`;
+    }
+
+    // ── Planos (funções puras: quem recebe o quê; quem entrega é o AgentController) ────────────────────────────────
+
+    /** Junta, por conversa, o que cada uma precisa ouvir: o dono recebe o aviso geral; quem tinha pedido, o dele. */
+    static porConversa(dono: Destino, turnos: TurnoEmAndamento[]): Array<{ destino: Destino; dono: boolean; turnos: TurnoEmAndamento[] }> {
+        const mapa = new Map<string, { destino: Destino; dono: boolean; turnos: TurnoEmAndamento[] }>();
+        const chave = (d: Destino) => `${d.canal}:${d.conversa}`;
+        mapa.set(chave(dono), { destino: dono, dono: true, turnos: [] });
+        for (const t of turnos) {
+            // O canal web não avisa sozinho (ADR-049): o aviso de um pedido feito no painel vai para os avisos do painel.
+            const d = t.canal === 'web' ? { canal: 'painel', conversa: '' } : { canal: t.canal, conversa: t.conversa };
+            if (!mapa.has(chave(d))) mapa.set(chave(d), { destino: d, dono: false, turnos: [] });
+            mapa.get(chave(d))!.turnos.push(t);
+        }
+        return [...mapa.values()];
+    }
+
+    static planoDoDesligamento(motivo: string, agora: Date, dono: Destino, turnos: TurnoEmAndamento[]): Aviso[] {
+        return ReinicioDoProcesso.porConversa(dono, turnos)
+            .map(({ destino, turnos: daConversa }) => ({ destino, texto: ReinicioDoProcesso.avisoDeDesligamento(motivo, agora, daConversa) }));
+    }
+
+    /** Os avisos da volta e os pedidos a reenviar. Pedido que já era uma retomada é só avisado (proteção contra laço). */
+    static planoDaVolta(agora: Date, dono: Destino, anterior: CicloAnterior | undefined, interrompidos: TurnoEmAndamento[]): { avisos: Aviso[]; retomadas: PedidoRetomado[] } {
+        if (!anterior && interrompidos.length === 0) return { avisos: [], retomadas: [] };
+        const avisos: Aviso[] = [];
+        for (const { destino, dono: ehDono, turnos } of ReinicioDoProcesso.porConversa(dono, interrompidos)) {
+            const linhas: string[] = [];
+            if (anterior && ehDono) linhas.push(ReinicioDoProcesso.avisoDeVolta(agora, anterior));
+            for (const t of turnos) linhas.push(ReinicioDoProcesso.avisoDeRetomada(t, t.retomadas < 1));
+            if (linhas.length > 0) avisos.push({ destino, texto: linhas.join('\n') });
+        }
+        const motivo = anterior?.desligadoEm ? descreverMotivo(anterior.motivo) : 'parada sem o desligamento normal';
+        const retomadas = interrompidos.filter(t => t.retomadas < 1).map(t => ({
+            correlationIdOriginal: t.correlationId,
+            canal: t.canal, usuario: t.usuario, conversa: t.conversa,
+            texto: ReinicioDoProcesso.fatoDaRetomada(t, motivo, agora),
+            metadata: { ...(t.metadata ?? {}), [RETOMADAS]: t.retomadas + 1 },
+        }));
+        return { avisos, retomadas };
+    }
+
+    /** Fato para o agente no pedido retomado (mesmo formato do [DISPARO ATRASADO] do agendador). */
+    static fatoDaRetomada(t: TurnoEmAndamento, motivo: string, agora: Date): string {
+        return `[RETOMADA APÓS REINÍCIO: este pedido chegou em ${horaLocalComFuso(t.iniciadoEm)} e o NewClaw foi reiniciado ` +
+            `(${motivo}) antes de responder; agora é ${horaLocalComFuso(agora)}. O usuário já foi avisado de que você está continuando. ` +
+            `Arquivos, envios e outras ações deste pedido podem já ter acontecido antes do reinício: confira o que existe antes de repetir.] ${t.texto}`;
+    }
+}
