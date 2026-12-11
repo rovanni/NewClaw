@@ -44,6 +44,14 @@ export interface ObservacaoDeChamada {
      * prompt_eval_duration/eval_duration — só total_duration (medido em 16/10/2026).
      */
     tempos?: 'servidor' | 'cliente';
+    /** ADR-052: quem atendeu (o nome do provedor configurado: `ollama`, `openai`, um personalizado…). Ausente = não informado. */
+    provedor?: string;
+    /**
+     * ADR-052 (só observação): o prompt inteiro que o PROVEDOR diz ter recebido e quanto dele veio do cache. Ausentes = o
+     * provedor não informou; nunca estimados (a `entradaTokens` acima pode ser estimada — estes não).
+     */
+    entradaEnviada?: number;
+    entradaEmCache?: number;
 }
 
 interface Velocidade { geracao: number[]; leitura: number[] }
@@ -155,6 +163,7 @@ export class MedidorDeTrabalho {
             `orcamento_tokens=${orc ? orc.tokens : 'sem_historico'}`, `amostras_orc=${orc?.amostras ?? 0}`,
             `teria_cortado_por_tokens=${teriaCortado}`, `relogio_cortou=${o.desfecho === 'cortada_pelo_relogio' ? 'sim' : 'nao'}`,
             `tempo_que_o_orcamento_daria_s=${r(tempoDoOrcamento)}`,
+            ...camposDoCache(o),
         ].join(' ');
     }
 
@@ -172,6 +181,7 @@ export class MedidorDeTrabalho {
 
 /** O que a observação precisa de uma tentativa (subconjunto de AttemptTelemetry, para o módulo ficar sem dependências). */
 export interface TentativaObservada {
+    provider?: string;
     model?: string;
     status?: string;
     durationMs?: number;
@@ -184,6 +194,30 @@ export interface TentativaObservada {
     evalTokens?: number;
     promptEvalMs?: number;
     evalMs?: number;
+    entradaEnviadaTokens?: number;
+    entradaEmCacheTokens?: number;
+}
+
+/**
+ * ADR-052 — os campos do cache de prefixo na linha `[TOKENS-SOMBRA]`, separados:
+ * - `entrada_enviada`: o prompt inteiro, como o provedor contou (com o que veio do cache);
+ * - `entrada_em_cache`: quanto dele o provedor diz ter lido do cache;
+ * - `entrada_sem_cache`: a diferença — o que o servidor processou de novo;
+ * - `cobrado`: nunca vem por chamada. Cache lido não é desconto garantido: o preço depende do provedor e do plano, e a
+ *   cobrança de verdade só aparece no uso da conta (no Ollama Cloud, a API de uso: `cached_input_tokens`, `usage_usd`).
+ * `?` = o provedor não informou. `cache_informado=sim` só quando vieram os dois números (enviado e em cache). Cache maior
+ * que o enviado é inconsistência do provedor: registrada, sem conta.
+ */
+function camposDoCache(o: ObservacaoDeChamada): string[] {
+    const enviada = o.entradaEnviada, emCache = o.entradaEmCache;
+    const inconsistente = enviada !== undefined && emCache !== undefined && emCache > enviada;
+    const semCache = enviada !== undefined && emCache !== undefined && !inconsistente ? enviada - emCache : undefined;
+    // `sim` só com os dois números: sem o prompt inteiro, o que veio do cache não dá taxa nenhuma.
+    const informado = emCache === undefined || enviada === undefined ? 'nao' : inconsistente ? 'inconsistente' : 'sim';
+    return [
+        `provedor=${o.provedor ?? '?'}`, `entrada_enviada=${enviada ?? '?'}`, `entrada_em_cache=${emCache ?? '?'}`,
+        `entrada_sem_cache=${semCache ?? '?'}`, `cache_informado=${informado}`, 'cobrado=nao_informado_por_chamada',
+    ];
 }
 
 /** Tempos de leitura e geração: os do servidor quando ele informa; senão, os do relógio do cliente (declarados como tal). */
@@ -225,6 +259,7 @@ export function observacaoDaChamada(e: {
         ...temposDaChamada(t, e.msTotal),
         msTotal: e.msTotal, msAtePrimeiroToken: t.firstChunkMs,
         desfecho, fonte: doServidor ? 'servidor' : 'estimado',
+        provedor: t.provider, entradaEnviada: t.entradaEnviadaTokens, entradaEmCache: t.entradaEmCacheTokens,
     };
 }
 

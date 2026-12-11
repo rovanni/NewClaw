@@ -44,7 +44,12 @@ export interface OpenAIChatResponse {
         delta?: { content?: string | null; tool_calls?: RawToolCall[]; [key: string]: unknown };
         finish_reason?: string; [key: string]: unknown;
     }>;
-    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+    usage?: {
+        prompt_tokens?: number; completion_tokens?: number; total_tokens?: number;
+        /** ADR-052: tokens do prompt lidos do cache — contrato OpenAI (`prompt_tokens_details.cached_tokens`) e DeepSeek. */
+        prompt_tokens_details?: { cached_tokens?: number };
+        prompt_cache_hit_tokens?: number;
+    };
     message?: { content?: string | null; tool_calls?: RawToolCall[]; [key: string]: unknown };
     [key: string]: unknown;
 }
@@ -60,6 +65,8 @@ export interface RawApiChunk {
     delta?: { type?: string; text?: string; thinking?: string; [key: string]: unknown };
     candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: string; [key: string]: unknown }> }; [key: string]: unknown }>;
     prompt_eval_count?: number; eval_count?: number;
+    /** ADR-052: Ollama nativo — tokens do prompt lidos do cache (docs.ollama.com/api/chat). */
+    prompt_eval_cached_count?: number;
     [key: string]: unknown;
 }
 
@@ -67,7 +74,7 @@ export type StreamChunk =
     | { type: 'content'; value: string }
     | { type: 'thinking'; value: string }
     | { type: 'tool_call'; value: RawToolCall }
-    | { type: 'done'; value: { prompt_tokens: number; completion_tokens: number; done_reason?: string; prompt_ms?: number; eval_ms?: number } };
+    | { type: 'done'; value: { prompt_tokens: number; completion_tokens: number; done_reason?: string; prompt_ms?: number; eval_ms?: number; cached_prompt_tokens?: number; entrada_enviada?: number } };
 
 export interface LLMMessage {
     role: 'user' | 'assistant' | 'system' | 'tool';
@@ -291,6 +298,13 @@ export interface AttemptTelemetry {
     doneReason?: string;
     promptTokens?: number;
     evalTokens?: number;
+    /**
+     * ADR-052 (só observação): tokens do prompt que o provedor diz ter recebido (o prompt INTEIRO, com o que veio do cache) e
+     * os que ele diz ter lido do cache. Ausentes = o provedor não informou — nunca estimados. `promptTokens` continua sendo o
+     * que a velocidade de leitura usa (no llama-server, só os lidos agora).
+     */
+    entradaEnviadaTokens?: number;
+    entradaEmCacheTokens?: number;
     /**
      * AO VIVO (atualizados a cada pedaço do streaming): quantos pedaços chegaram até agora e quando chegou o último (epoch ms).
      * Quem chama usa para saber se o modelo AINDA ESTÁ GERANDO no instante do prazo (ADR-024: não cortar quem trabalha).

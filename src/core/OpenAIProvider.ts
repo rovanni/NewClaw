@@ -409,6 +409,17 @@ export class OpenAIProvider implements ILLMProvider {
         if (typeof timings?.prompt_n === 'number' && typeof timings?.prompt_ms === 'number') tele.promptTokens = timings.prompt_n;
         else if (typeof usage?.prompt_tokens === 'number') tele.promptTokens = usage.prompt_tokens;
         if (typeof usage?.completion_tokens === 'number') tele.evalTokens = usage.completion_tokens;
+        // ADR-052 (só observação): o prompt INTEIRO e o que veio do cache, como o servidor informou. llama-server: `prompt_n`
+        // (lidos agora) + `cache_n` (do cache). Contrato OpenAI: `prompt_tokens` é o inteiro e `prompt_tokens_details.cached_tokens`
+        // o do cache; DeepSeek: `prompt_cache_hit_tokens`. Campo ausente fica ausente — nunca 0 no lugar de "não informado".
+        if (typeof timings?.prompt_n === 'number' && typeof timings?.cache_n === 'number') {
+            tele.entradaEnviadaTokens = timings.prompt_n + timings.cache_n;
+            tele.entradaEmCacheTokens = timings.cache_n;
+        } else {
+            if (typeof usage?.prompt_tokens === 'number') tele.entradaEnviadaTokens = usage.prompt_tokens;
+            const emCache = usage?.prompt_tokens_details?.cached_tokens ?? usage?.prompt_cache_hit_tokens;
+            if (typeof emCache === 'number') tele.entradaEmCacheTokens = emCache;
+        }
         if (typeof timings?.prompt_ms === 'number') tele.promptEvalMs = timings.prompt_ms;
         if (typeof timings?.predicted_ms === 'number') tele.evalMs = timings.predicted_ms;
         tele.chunks = pedacos;
@@ -444,7 +455,7 @@ export class OpenAIProvider implements ILLMProvider {
 }
 
 /** `timings` do llama-server (llama.cpp): tempos que o servidor mediu. */
-interface Timings { prompt_n?: number; prompt_ms?: number; predicted_ms?: number }
+interface Timings { prompt_n?: number; prompt_ms?: number; predicted_ms?: number; /** ADR-052: tokens do prompt lidos do cache. */ cache_n?: number }
 
 /** Um pedaço do streaming OpenAI-compatível (`chat.completion.chunk`). */
 interface OpenAIStreamChunk {
