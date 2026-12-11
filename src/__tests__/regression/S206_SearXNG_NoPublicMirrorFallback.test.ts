@@ -146,8 +146,13 @@ async function main(): Promise<void> {
             const testemunha = await subirEspiao(); // faria as vezes de "outra instância qualquer"
             try {
                 process.env.SEARXNG_URL = urlMorta;
-                const r = await buscarViaSearxng(tool, 'consulta privada do usuário');
-                assert(Array.isArray(r) && r.length === 0, 'falha da instância declarada devolve vazio', r);
+                // Desde 11/12/2026 (S516) a falha da fonte é relatada como falha (lança), nunca como
+                // lista vazia — o que este caso protege continua igual: nenhum redirecionamento.
+                const r = await buscarViaSearxng(tool, 'consulta privada do usuário').then(
+                    (v) => ({ lancou: false, v }),
+                    (e: unknown) => ({ lancou: true, v: e instanceof Error ? e.message : String(e) }),
+                );
+                assert(r.lancou, 'falha da instância declarada é relatada como falha, não como lista vazia', r);
                 assert(
                     testemunha.pedidos === 0,
                     'e a consulta NÃO é redirecionada para nenhum outro servidor — era o defeito',
