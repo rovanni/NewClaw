@@ -846,7 +846,7 @@ export class ProviderFactory {
                         ? { provider: 'ollama', model: `${ollamaProvider.getModel()} (sem streaming)`, startedAt: new Date().toISOString() } : undefined;
                     if (teleNaoStreaming) opts!.telemetry!.attempts.push(teleNaoStreaming);
                     const t0NaoStreaming = Date.now();
-                    const result = await ollamaProvider.fallbackNonStreaming(mensagensNaoStreaming, tools, effectiveNonStreamingTimeoutMs, undefined, opts?.raciocinio, opts?.saidaJson, opts?.limiteDeSaidaTokens)
+                    const result = await ollamaProvider.fallbackNonStreaming(mensagensNaoStreaming, tools, effectiveNonStreamingTimeoutMs, undefined, opts?.raciocinio, opts?.saidaJson, opts?.limiteDeSaidaTokens, teleNaoStreaming)
                         .catch((e) => { if (teleNaoStreaming) Object.assign(teleNaoStreaming, { status: 'error', errorMessage: errorMessage(e), durationMs: Date.now() - t0NaoStreaming }); throw e; });
                     if (teleNaoStreaming) Object.assign(teleNaoStreaming, { status: result.content?.trim() ? 'success' : 'empty', durationMs: Date.now() - t0NaoStreaming, contentChars: (result.content || '').length, contentText: result.content || '' });
                     if (result.content && result.content.trim()) {

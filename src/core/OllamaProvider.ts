@@ -13,6 +13,14 @@ function nsParaMs(ns: unknown): number | undefined {
     return typeof ns === 'number' && Number.isFinite(ns) && ns > 0 ? ns / 1e6 : undefined;
 }
 
+/**
+ * ADR-052: uma contagem de tokens como o servidor a informou — `undefined` quando o campo não veio (nunca 0 no lugar de
+ * "não informado": o Ollama pode omitir o campo, e omitido não é o mesmo que zero).
+ */
+function contagem(n: unknown): number | undefined {
+    return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
 // Ollama native returns args as object; OpenAI-compat mode returns JSON string.
 function parseToolArgs(args: unknown): Record<string, unknown> {
     if (!args) return {};
@@ -366,10 +374,10 @@ export class OllamaProvider implements ILLMProvider {
 
                     if (chunk.done) {
                         const doneReason = chunk.done_reason || '(not provided)';
-                        log.info(`[${streamId}] [STREAM] DONE done_reason="${doneReason}" prompt_eval=${chunk.prompt_eval_count || 0} eval=${chunk.eval_count || 0} stats=${JSON.stringify(stats)} elapsed=${Date.now() - startTime}ms`);
+                        log.info(`[${streamId}] [STREAM] DONE done_reason="${doneReason}" prompt_eval=${chunk.prompt_eval_count || 0} prompt_eval_cached=${chunk.prompt_eval_cached_count ?? '?'} eval=${chunk.eval_count || 0} stats=${JSON.stringify(stats)} elapsed=${Date.now() - startTime}ms`);
                         yield {
                             type: 'done',
-                            value: { prompt_tokens: chunk.prompt_eval_count || 0, completion_tokens: chunk.eval_count || 0, done_reason: chunk.done_reason as string | undefined, prompt_ms: nsParaMs(chunk.prompt_eval_duration), eval_ms: nsParaMs(chunk.eval_duration) }
+                            value: { prompt_tokens: chunk.prompt_eval_count || 0, completion_tokens: chunk.eval_count || 0, done_reason: chunk.done_reason as string | undefined, prompt_ms: nsParaMs(chunk.prompt_eval_duration), eval_ms: nsParaMs(chunk.eval_duration), cached_prompt_tokens: contagem(chunk.prompt_eval_cached_count), entrada_enviada: contagem(chunk.prompt_eval_count) }
                         } as StreamChunk;
                         return;
                     }
@@ -389,8 +397,8 @@ export class OllamaProvider implements ILLMProvider {
                     }
                     if (chunk.done) {
                         const doneReason = chunk.done_reason || '(not provided)';
-                        log.info(`[${streamId}] [STREAM] DONE in buffer flush. done_reason="${doneReason}" stats=${JSON.stringify(stats)}`);
-                        yield { type: 'done', value: { prompt_tokens: chunk.prompt_eval_count || 0, completion_tokens: chunk.eval_count || 0, done_reason: chunk.done_reason as string | undefined, prompt_ms: nsParaMs(chunk.prompt_eval_duration), eval_ms: nsParaMs(chunk.eval_duration) } } as StreamChunk;
+                        log.info(`[${streamId}] [STREAM] DONE in buffer flush. done_reason="${doneReason}" prompt_eval=${chunk.prompt_eval_count || 0} prompt_eval_cached=${chunk.prompt_eval_cached_count ?? '?'} eval=${chunk.eval_count || 0} stats=${JSON.stringify(stats)}`);
+                        yield { type: 'done', value: { prompt_tokens: chunk.prompt_eval_count || 0, completion_tokens: chunk.eval_count || 0, done_reason: chunk.done_reason as string | undefined, prompt_ms: nsParaMs(chunk.prompt_eval_duration), eval_ms: nsParaMs(chunk.eval_duration), cached_prompt_tokens: contagem(chunk.prompt_eval_cached_count), entrada_enviada: contagem(chunk.prompt_eval_count) } } as StreamChunk;
                     }
                 } catch {
                     log.warn(`[${streamId}] [STREAM] Failed to parse remaining buffer: ${buffer.trim().slice(0, 80)}...`);
@@ -423,6 +431,8 @@ export class OllamaProvider implements ILLMProvider {
         const toolCalls: RawToolCall[] = [];
         let usage: OpenAIChatResponse['usage'] | undefined = undefined;
         let temposDoServidor: { prompt_ms?: number; eval_ms?: number } = {};
+        // ADR-052: o que o servidor informou do prompt (inteiro e lido do cache); ausente = não informado.
+        let entradaDoServidor: { enviada?: number; emCache?: number } = {};
         // Issue 060: fim normal = chunk 'done' recebido e não cortado por limite de tokens.
         let doneReason: string | undefined;
         let sawDone = false;
@@ -443,6 +453,7 @@ export class OllamaProvider implements ILLMProvider {
             Object.assign(tele, {
                 chunks: chunkCount, thinkingChars: thinking.length, contentChars: content.length, toolCalls: toolCalls.length,
                 doneReason, promptTokens: usage?.prompt_tokens, evalTokens: usage?.completion_tokens, promptEvalMs: temposDoServidor.prompt_ms, evalMs: temposDoServidor.eval_ms,
+                entradaEnviadaTokens: entradaDoServidor.enviada, entradaEmCacheTokens: entradaDoServidor.emCache,
                 thinkingText: thinking, contentText: content,
             });
         };
@@ -455,7 +466,7 @@ export class OllamaProvider implements ILLMProvider {
                     case 'content': content += chunk.value; break;
                     case 'thinking': thinking += chunk.value; break;
                     case 'tool_call': toolCalls.push(chunk.value); break;
-                    case 'done': usage = chunk.value; sawDone = true; doneReason = chunk.value.done_reason; temposDoServidor = { prompt_ms: chunk.value.prompt_ms, eval_ms: chunk.value.eval_ms }; break;
+                    case 'done': usage = chunk.value; sawDone = true; doneReason = chunk.value.done_reason; temposDoServidor = { prompt_ms: chunk.value.prompt_ms, eval_ms: chunk.value.eval_ms }; entradaDoServidor = { enviada: chunk.value.entrada_enviada, emCache: chunk.value.cached_prompt_tokens }; break;
                 }
             }
         } catch (streamErr) {
@@ -527,7 +538,7 @@ export class OllamaProvider implements ILLMProvider {
      * Fallback: non-streaming request when streaming fails.
      * Only safe to call as last resort from chatWithFallback.
      */
-    public async fallbackNonStreaming(messages: LLMMessage[], tools?: ToolDefinition[], customTimeoutMs?: number, externalSignal?: AbortSignal, raciocinio?: 'desligado' | 'livre', saidaJson?: boolean, limiteDeSaida?: number): Promise<LLMResponse> {
+    public async fallbackNonStreaming(messages: LLMMessage[], tools?: ToolDefinition[], customTimeoutMs?: number, externalSignal?: AbortSignal, raciocinio?: 'desligado' | 'livre', saidaJson?: boolean, limiteDeSaida?: number, tele?: AttemptTelemetry): Promise<LLMResponse> {
         if (!this.model) throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
         const numCtx = this.numCtx;
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -566,6 +577,12 @@ export class OllamaProvider implements ILLMProvider {
             // Same fallback as streaming: some models return response in thinking field — only when the generation
             // finished normally (issue 064: thinking cut by the token limit is incomplete reasoning, not an answer).
             const cutByLimit = (data as { done_reason?: string }).done_reason === 'length';
+            // ADR-052 (só observação): a resposta inteira da API nativa traz os mesmos contadores do streaming.
+            if (tele) {
+                const nativa = data as { prompt_eval_count?: unknown; prompt_eval_cached_count?: unknown };
+                tele.entradaEnviadaTokens = contagem(nativa.prompt_eval_count);
+                tele.entradaEmCacheTokens = contagem(nativa.prompt_eval_cached_count);
+            }
             const content = message?.content || (cutByLimit ? '' : (message as unknown as { thinking?: string })?.thinking) || '';
             return {
                 content,
