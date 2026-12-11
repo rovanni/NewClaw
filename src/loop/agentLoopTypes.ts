@@ -216,6 +216,12 @@ export interface ChannelContext {
      * plano produziu o texto avaliado, sem o AgentLoop precisar conhecer a semântica de goals.
      */
     goalTrace?: { goalId: string; stepId: string; stepDescription?: string; planGeneration?: number; userRequest?: string };
+    /**
+     * ADR-050: anota no registro dos turnos em andamento o arquivo que o turno deixou pronto (entrega adiada para o fim do
+     * objetivo) ou já entregou. Se um reinício cortar o turno, a retomada recebe isso como fato e entrega em vez de refazer
+     * (VPS, 10/12/2026 19:18: vídeo pronto perdido). Ausente: turno sem registro (teste, agendador).
+     */
+    registroDoTurno?: { arquivoPronto(caminho: string): void; arquivoEntregue(caminho: string): void };
 }
 
 export interface AgentLoopConfig {

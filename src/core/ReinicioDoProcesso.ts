@@ -14,6 +14,11 @@
  *
  * Cada pedido é retomado uma vez só (`retomadas`): se o processo cair de novo no meio da retomada, a pessoa é avisada e
  * nada se repete sozinho, para um pedido que derruba o processo não virar um laço.
+ *
+ * O que o turno já tinha feito também fica no registro (`fatos`), e vai para o pedido retomado. Achado da 1ª retomada real
+ * (VPS, 10/12/2026 19:18): o pedido de um vídeo foi cortado quando o vídeo já estava pronto, esperando a entrega no fim do
+ * objetivo. A retomada recebeu só o texto do pedido: perdeu o complemento que a pessoa mandou durante o turno
+ * ("Transcrição"), refez a análise e perguntou o que a voz devia falar, em vez de entregar o vídeo.
  */
 import type Database from 'better-sqlite3';
 import { createLogger } from '../shared/AppLogger';
@@ -33,6 +38,29 @@ export interface TurnoEmAndamento {
     iniciadoEm: Date;
     /** Quantas vezes este pedido já foi retomado depois de um reinício. */
     retomadas: number;
+    /** O que o turno já tinha recebido e produzido (ausente: nada anotado). */
+    fatos?: FatosDoTurno;
+}
+
+/** Fatos anotados durante o turno, todos observados por quem os produziu (nada deduzido). */
+export interface FatosDoTurno {
+    /** Textos que a pessoa mandou durante o turno e que entraram nele como complemento (MessageBus). */
+    complementos: string[];
+    /** Arquivos prontos, à espera da entrega no fim do objetivo (GoalExecutionLoop, entrega adiada). */
+    prontos: string[];
+    /** Arquivos já entregues à pessoa durante o turno. */
+    entregues: string[];
+}
+
+function fatosVazios(): FatosDoTurno { return { complementos: [], prontos: [], entregues: [] }; }
+
+function lerFatos(json: string | null): FatosDoTurno | undefined {
+    if (!json) return undefined;
+    try {
+        const f = JSON.parse(json) as Partial<FatosDoTurno>;
+        const lista = (v: unknown) => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+        return { complementos: lista(f.complementos), prontos: lista(f.prontos), entregues: lista(f.entregues) };
+    } catch { return undefined; }
 }
 
 /** O ciclo anterior do processo, como ficou gravado. */
@@ -99,6 +127,8 @@ export class ReinicioDoProcesso {
                 motivo TEXT
             );
         `);
+        // Bancos criados antes dos fatos do turno (ADR-050, revisão de 11/12/2026).
+        try { db.exec('ALTER TABLE turnos_em_andamento ADD COLUMN fatos TEXT'); } catch { /* já existe */ }
     }
 
     // ── Turnos em andamento ─────────────────────────────────────────────────────────────────────────────────────────
@@ -119,17 +149,45 @@ export class ReinicioDoProcesso {
         this.db.prepare('DELETE FROM turnos_em_andamento WHERE correlation_id = ?').run(correlationId);
     }
 
+    /**
+     * Complemento que entrou no turno em andamento desta pessoa neste canal (a fila é serial por conversa: há no máximo um).
+     * Quem chama é o MessageBus, no desvio do complemento; a mensagem do complemento tem outro correlationId.
+     */
+    anotarComplemento(canal: string, usuario: string, texto: string): void {
+        const linhas = this.db.prepare('SELECT correlation_id FROM turnos_em_andamento WHERE canal = ? AND usuario = ?')
+            .all(canal, usuario) as Array<{ correlation_id: string }>;
+        for (const l of linhas) this.anotar(l.correlation_id, f => f.complementos.push(texto));
+    }
+
+    /** Arquivo pronto (entrega adiada para o fim do objetivo) ou já entregue, no turno `correlationId`. */
+    anotarArquivo(correlationId: string, estado: 'pronto' | 'entregue', caminho: string): void {
+        this.anotar(correlationId, f => {
+            const lista = estado === 'pronto' ? f.prontos : f.entregues;
+            if (!lista.includes(caminho)) lista.push(caminho);
+        });
+    }
+
+    private anotar(correlationId: string, mudar: (f: FatosDoTurno) => void): void {
+        const linha = this.db.prepare('SELECT fatos FROM turnos_em_andamento WHERE correlation_id = ?').get(correlationId) as
+            { fatos: string | null } | undefined;
+        if (!linha) return;   // turno já fechado (ou nunca registrado): não há o que anotar
+        const fatos = lerFatos(linha.fatos) ?? fatosVazios();
+        mudar(fatos);
+        this.db.prepare('UPDATE turnos_em_andamento SET fatos = ? WHERE correlation_id = ?').run(JSON.stringify(fatos), correlationId);
+    }
+
     emAndamento(): TurnoEmAndamento[] {
         const linhas = this.db.prepare('SELECT * FROM turnos_em_andamento ORDER BY iniciado_em').all() as Array<{
             correlation_id: string; canal: string; usuario: string; conversa: string; texto: string;
-            metadata: string | null; iniciado_em: string; retomadas: number;
+            metadata: string | null; iniciado_em: string; retomadas: number; fatos: string | null;
         }>;
         return linhas.map(l => {
             let metadata: Record<string, unknown> | undefined;
             try { metadata = l.metadata ? JSON.parse(l.metadata) : undefined; } catch { metadata = undefined; }
+            const fatos = lerFatos(l.fatos);
             return {
                 correlationId: l.correlation_id, canal: l.canal, usuario: l.usuario, conversa: l.conversa, texto: l.texto,
-                metadata, iniciadoEm: new Date(l.iniciado_em), retomadas: l.retomadas,
+                metadata, iniciadoEm: new Date(l.iniciado_em), retomadas: l.retomadas, ...(fatos ? { fatos } : {}),
             };
         });
     }
@@ -227,8 +285,24 @@ export class ReinicioDoProcesso {
 
     /** Fato para o agente no pedido retomado (mesmo formato do [DISPARO ATRASADO] do agendador). */
     static fatoDaRetomada(t: TurnoEmAndamento, motivo: string, agora: Date): string {
-        return `[RETOMADA APÓS REINÍCIO: este pedido chegou em ${horaLocalComFuso(t.iniciadoEm)} e o NewClaw foi reiniciado ` +
+        const base = `[RETOMADA APÓS REINÍCIO: este pedido chegou em ${horaLocalComFuso(t.iniciadoEm)} e o NewClaw foi reiniciado ` +
             `(${motivo}) antes de responder; agora é ${horaLocalComFuso(agora)}. O usuário já foi avisado de que você está continuando. ` +
             `Arquivos, envios e outras ações deste pedido podem já ter acontecido antes do reinício: confira o que existe antes de repetir.] ${t.texto}`;
+        const f = t.fatos;
+        if (!f) return base;
+        const partes = [base];
+        if (f.complementos.length > 0) {
+            partes.push(`[COMPLEMENTOS: durante este pedido, antes do reinício, o usuário mandou também: ${f.complementos.map(c => `«${c}»`).join('; ')}.]`);
+        }
+        // Pronto e depois entregue conta só como entregue.
+        const prontos = f.prontos.filter(p => !f.entregues.includes(p));
+        if (prontos.length > 0) {
+            partes.push(`[JÁ PRODUZIDO, AINDA NÃO ENTREGUE: antes do reinício este pedido deixou pronto, esperando a entrega no fim, ` +
+                `${prontos.join(', ')}. Confira se existe e está completo; se estiver, entregue em vez de refazer.]`);
+        }
+        if (f.entregues.length > 0) {
+            partes.push(`[JÁ ENTREGUE ao usuário antes do reinício: ${f.entregues.join(', ')}. Não entregue de novo.]`);
+        }
+        return partes.join('\n');
     }
 }

@@ -30,6 +30,7 @@ import { protegerEntrada, mascararSegredos, detectarSegredos, avisoDeSegredoGuar
 import { ConversationQueueManager } from '../core/ConversationQueueManager';
 import { DEFAULT_BUDGET, historicoNoOrcamento } from '../loop/ContextBuilder';
 import type { GoalOrchestrator } from '../loop/GoalOrchestrator';
+import type { ChannelContext } from '../loop/agentLoopTypes';
 
 const log = createLogger('MessageBus');
 
@@ -43,6 +44,10 @@ export const MENSAGEM_JA_GRAVADA = 'mensagemJaGravada';
 export interface RegistroDeTurnos {
     abrir(t: { correlationId: string; canal: string; usuario: string; conversa: string; texto: string; metadata: Record<string, unknown> | undefined }): void;
     fechar(correlationId: string): void;
+    /** O complemento que entrou no turno em andamento da pessoa (vai para a retomada, se o turno for cortado). */
+    anotarComplemento?(canal: string, usuario: string, texto: string): void;
+    /** Arquivo pronto (entrega adiada) ou já entregue no turno — chega do GoalExecutionLoop pelo ChannelContext. */
+    anotarArquivo?(correlationId: string, estado: 'pronto' | 'entregue', caminho: string): void;
 }
 
 /**
@@ -356,6 +361,15 @@ export class MessageBus {
         this.registroDeTurnos = registro;
     }
 
+    /** ADR-050: anota no registro os arquivos do turno `correlationId`. Falha ao anotar nunca derruba o turno. */
+    private anotadorDoTurno(correlationId: string): NonNullable<ChannelContext['registroDoTurno']> {
+        const anotar = (estado: 'pronto' | 'entregue', caminho: string) => {
+            try { this.registroDeTurnos?.anotarArquivo?.(correlationId, estado, caminho); }
+            catch (err) { log.warn('arquivo_nao_anotado', `${estado} ${caminho}: ${errorMessage(err)}`, { correlationId }); }
+        };
+        return { arquivoPronto: c => anotar('pronto', c), arquivoEntregue: c => anotar('entregue', c) };
+    }
+
     /**
      * Responde na conversa da mensagem. Com o contexto vivo do canal (o `ctx` do Telegram, o requestId do painel), pelo
      * `send` de sempre. Sem ele — o pedido retomado depois de um reinício (ADR-050) não tem mais o `ctx`, que morreu com
@@ -470,6 +484,9 @@ export class MessageBus {
             const guardadoNoTurno = !capturedGoal
                 && this.goalOrchestrator.guardarComplementoDoTurnoEmAndamento(msg.channel, msg.userId, msg.text);
             if (capturedGoal || guardadoNoTurno) {
+                // ADR-050: se um reinício cortar o turno, a retomada recebe também este complemento (VPS, 10/12/2026 19:18).
+                try { this.registroDeTurnos?.anotarComplemento?.(msg.channel, msg.userId, msg.text); }
+                catch (err) { log.warn('complemento_nao_anotado', errorMessage(err), { queueId, correlationId }); }
                 // ADR-045 (achado 2): o complemento é mensagem do usuário como outra qualquer e entra no histórico da
                 // conversa. Antes, só o objetivo daquele momento o via; um link mandado assim sumia para os turnos
                 // seguintes (VPS, 29/11/2026 23:58). Falha ao gravar não derruba o complemento: o objetivo já o tem.
@@ -714,6 +731,8 @@ export class MessageBus {
                 metadata: semCliente(msg.metadata),
                 correlationId,
                 recentMessages: recentSessionMessages,
+                // ADR-050: o que o turno produz e entrega fica no registro, para a retomada não refazer nem repetir.
+                ...(turnoRegistrado ? { registroDoTurno: this.anotadorDoTurno(correlationId) } : {}),
             };
 
             // Onboarding: primeira instalação — banco vazio, pede nome e apelido uma única vez.
