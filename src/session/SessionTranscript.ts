@@ -74,7 +74,7 @@ export interface SessionIndex {
         // Seq da ÚLTIMA mensagem que realmente entrou no resumo (meta.compressed_up_to de
         // quem chamou append). getSinceCheckpoint() precisa reproduzir a partir daqui, não
         // de `seq` acima — a entrada de checkpoint é sempre anexada DEPOIS da janela de
-        // mensagens recentes que devem continuar visíveis (maxContextMessages), então usar
+        // mensagens recentes que devem continuar visíveis (o que fica literal depois do resumo), então usar
         // `seq` como limite descartava essa janela inteira (nem resumida, nem visível).
         compressedUpTo?: number;
     }>;
@@ -421,7 +421,7 @@ export class SessionTranscript {
 
         // compressedUpTo (seq da última mensagem efetivamente resumida) é o limite correto de
         // replay — a própria entrada de checkpoint (lastCheckpoint.seq) é sempre anexada DEPOIS
-        // da janela de mensagens recentes (maxContextMessages) que deve continuar visível aqui.
+        // da janela de mensagens recentes (o que fica literal depois do resumo) que deve continuar visível aqui.
         // Fallback pra lastCheckpoint.seq só para índices antigos gravados antes deste campo
         // existir (compatibilidade retroativa, não path normal).
         let replayFrom = lastCheckpoint.compressedUpTo ?? lastCheckpoint.seq;

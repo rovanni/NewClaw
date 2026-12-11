@@ -2,18 +2,22 @@
  * ContextCompressor — responsável pela sumarização via LLM de mensagens antigas.
  *
  * Separação de responsabilidades intencional:
- * - SessionManager.maybeCompress(): orquestração (checkpoints, quando acionar, fallback)
+ * - SessionManager.compactarParaCaber(): orquestração (quando acionar, o que resumir, checkpoints)
  * - ContextCompressor: sumarização via LLM (o trabalho pesado de compressão)
  *
  * Use via SessionManager, não diretamente no AgentLoop.
+ *
+ * ADR-051: antes, `compress()` tinha um limiar próprio (12.000 caracteres ou 4 mensagens) e guardava as 4 últimas do lote
+ * fora do resumo — mas quem chamava só aproveitava o resumo, então essas 4 sumiam da conversa (nem no resumo, nem no
+ * histórico). Abaixo do limiar, devolvia as mensagens sem resumir e quem chamava caía num resumo de 150 caracteres por
+ * pedido. E cada resumo novo substituía o anterior sem incorporá-lo. Agora quem decide O QUE resumir é o SessionManager;
+ * aqui o resumo incorpora o anterior e TODAS as mensagens recebidas, e uma falha é lançada (quem chama tenta de novo depois,
+ * sem descartar nada).
  */
 
 import { extractText } from './ResponseAdapter';
-import { ProviderFactory, LLMMessage } from '../core/ProviderFactory';
-import { createLogger } from '../shared/AppLogger';
-const log = createLogger('Contextcompressor');
-
-const MAX_CONTEXT_CHARS = 12000; // ~3000 tokens max for context
+import { ProviderFactory } from '../core/ProviderFactory';
+import { mensagemNoLimite } from './ContextBuilder';
 
 export class ContextCompressor {
     private providerFactory: ProviderFactory;
@@ -23,67 +27,41 @@ export class ContextCompressor {
     }
 
     /**
-     * Compress messages if they exceed the context limit.
-     * Keeps system message + last 2 messages intact, summarizes the rest.
+     * O resumo atualizado da conversa: o resumo anterior (se houver) com as `mensagens` incorporadas. Cada mensagem vai pelo
+     * mesmo recorte do histórico (`mensagemNoLimite`, corte declarado). Lança se o LLM falhar ou responder vazio.
      */
-    async compress(messages: LLMMessage[]): Promise<LLMMessage[]> {
-        const totalChars = messages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
-        
-        // No compression needed
-        if (totalChars <= MAX_CONTEXT_CHARS || messages.length <= 4) {
-            return messages;
-        }
-
-        log.info(`Compressing ${messages.length} messages (${Math.round(totalChars / 4)} tokens) → keeping last 4`);
-
-        // Keep system message + last 4 messages
-        const systemMsg = messages.find(m => m.role === 'system');
-        const recentMessages = messages.slice(-4);
-        const oldMessages = messages.filter(m => m.role !== 'system').slice(0, -4);
-
-        if (oldMessages.length === 0) {
-            return messages;
-        }
-
-        // Summarize old messages
-        const summary = await this.summarize(oldMessages);
-
-        const compressed: LLMMessage[] = [];
-        if (systemMsg) compressed.push(systemMsg);
-        
-        compressed.push({
-            role: 'system',
-            content: `[Resumo da conversa anterior]\n${summary}`
-        });
-
-        compressed.push(...recentMessages);
-
-        const newTotal = compressed.reduce((sum, m) => sum + (m.content?.length || 0), 0);
-        log.info(`${totalChars} → ${newTotal} chars (saved ${Math.round((1 - newTotal / totalChars) * 100)}%)`);
-
-        return compressed;
+    /**
+     * A janela medida do modelo que RESUME (o padrão do ProviderFactory, o mesmo de `resumir`) — que pode ser menor que a do
+     * modelo do turno. Quem divide a conversa em partes usa as duas: uma parte do tamanho do orçamento de um modelo de nuvem,
+     * mandada a um modelo local de 8k, teria o começo do prompt (o resumo anterior) truncado pelo Ollama. undefined = não medida.
+     */
+    async janelaDoResumidor(): Promise<{ tokens: number; origem: string } | undefined> {
+        return this.providerFactory.janelaMedida?.().catch(() => undefined);
     }
 
-    private async summarize(messages: LLMMessage[]): Promise<string> {
-        const conversationText = messages
-            .filter(m => m.role !== 'system')
-            .map(m => `${m.role === 'user' ? 'Usuário' : 'Assistente'}: ${m.content?.slice(0, 500)}`)
+    async resumir(
+        resumoAnterior: string | null,
+        mensagens: Array<{ role: 'user' | 'assistant'; content: string }>,
+        maxMessageChars: number,
+    ): Promise<string> {
+        const conversa = mensagens
+            .map(m => `${m.role === 'user' ? 'Usuário' : 'Assistente'}: ${mensagemNoLimite(m.content, maxMessageChars)}`)
             .join('\n');
+        const pedido = resumoAnterior
+            ? `Resumo da conversa até aqui:\n${resumoAnterior}\n\nMensagens seguintes:\n${conversa}`
+            : `Conversa:\n${conversa}`;
 
-        const summaryPrompt: LLMMessage[] = [
-            { role: 'system', content: 'Você é um assistente de resumo. Resuma a conversa em português de forma concisa, mantendo fatos, decisões e informações importantes. Máximo 200 palavras.' },
-            { role: 'user', content: `Resuma esta conversa:\n\n${conversationText}` }
-        ];
-
-        try {
-            const response = await this.providerFactory.getProvider().chat(summaryPrompt);
-            return extractText(response.content || 'Conversa anterior resumida.');
-        } catch {
-            // Fallback: just keep key points from each message
-            return messages
-                .filter(m => m.role === 'user')
-                .map(m => `- ${m.content?.slice(0, 100)}`)
-                .join('\n');
-        }
+        const response = await this.providerFactory.getProvider().chat([
+            {
+                role: 'system',
+                content: 'Você é um assistente de resumo. Escreva o resumo atualizado da conversa em português, de forma concisa: ' +
+                    'incorpore o resumo anterior (quando houver) e as mensagens seguintes, mantendo fatos, decisões, pedidos em aberto ' +
+                    'e informações importantes. Máximo 200 palavras.',
+            },
+            { role: 'user', content: pedido },
+        ]);
+        const texto = extractText(response.content || '').trim();
+        if (!texto) throw new Error('o modelo devolveu um resumo vazio');
+        return texto;
     }
 }

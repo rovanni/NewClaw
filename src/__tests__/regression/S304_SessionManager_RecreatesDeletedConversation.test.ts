@@ -30,7 +30,7 @@ async function main(): Promise<void> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'newclaw-s304-'));
     const db = new Database(':memory:');
     const memoryManager = new MemoryManager(db);
-    const sm = new SessionManager({ transcriptDir: dir, maxUncompressedMessages: 10, maxContextMessages: 5, maxUncompressedTokens: 10000, maxMessageChars: 1500 }, memoryManager);
+    const sm = new SessionManager({ transcriptDir: dir, maxMessageChars: 1500 }, memoryManager);
     const key = { channel: 'web', userId: 'conv_s304' };
     const convId = 'web:conv_s304';
     const rows = () => (db.prepare('SELECT COUNT(*) AS n FROM conversations WHERE id = ?').get(convId) as { n: number }).n;

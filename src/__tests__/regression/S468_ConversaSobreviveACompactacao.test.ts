@@ -72,7 +72,7 @@ console.log('\n=== S468-2 — compactSession() preserva a numeração e grava um
     const db = new (Database as any)(':memory:');
     const memoryManager = new MemoryManager(db);
     const sm = new SessionManager(
-        { transcriptDir: dir, maxUncompressedMessages: 6, maxContextMessages: 4, maxUncompressedTokens: 1_000_000, maxMessageChars: 1500 },
+        { transcriptDir: dir, maxMessageChars: 1500 },
         memoryManager,
     );
     const key = { channel: 'telegram', userId: 's468-compacta' };
@@ -87,6 +87,9 @@ console.log('\n=== S468-2 — compactSession() preserva a numeração e grava um
         await gravar('assistant', `a${i}`);
     }
     await gravar('user', 'Gera em PowerPoint editável');
+    // Um resumo antes da compactação do arquivo (ADR-051: quem resume é compactarParaCaber, com o orçamento do modelo do turno).
+    await sm.compactarParaCaber(key, { tokens: 20, aposCompactar: 10, origem: 'teste S468' });
+    await transcript.flush();
 
     const antes = (await sm.buildContext(key, '')).messages.filter(m => m.role === 'user' || m.role === 'assistant');
     const seqDaUltima = antes[antes.length - 1]?.seq;

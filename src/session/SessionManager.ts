@@ -3,7 +3,7 @@
  * 
  * Production-grade session management with:
  * - Mutex per session (prevents concurrent JSONL corruption)
- * - Hybrid compression (message count OR token estimate)
+ * - Compression by the measured context window of the turn's model (ADR-051, compactarParaCaber)
  * - Checkpoint as structured system role (not loose text)
  * - /clear creates new session instead of destroying history
  * - Observability logging
@@ -15,6 +15,8 @@ import type { MemoryFacade } from '../memory/MemoryFacade';
 import { SessionTranscript, TranscriptEntry, TranscriptMeta } from './SessionTranscript';
 import { composeSessionKey } from './SessionKeyFactory';
 import { ContextCompressor } from '../loop/ContextCompressor';
+import { DEFAULT_BUDGET, tokensNoHistorico } from '../loop/ContextBuilder';
+import { orcamentoDoHistorico, type OrcamentoDoHistorico } from './orcamentoDoHistorico';
 import { ProviderFactory } from '../core/ProviderFactory';
 import type { CMIEngine } from '../memory/conversational/CMIEngine';
 import fs from 'fs';
@@ -43,15 +45,28 @@ export interface SessionKey {
     userId: string;
 }
 
+/**
+ * ADR-051: saíram `maxUncompressedMessages` (10), `maxContextMessages` (6) e `maxUncompressedTokens` (2.500) — números fixos,
+ * iguais para qualquer modelo, que não batiam com o que o histórico mostrava. Quando compactar e quanto guardar vêm agora do
+ * orçamento do histórico do modelo do turno (`orcamentoDoHistorico`), passado a `compactarParaCaber`.
+ */
 export interface SessionConfig {
     transcriptDir: string;
-    maxUncompressedMessages: number;
-    maxContextMessages: number;
     compressionModel?: string;
-    /** Token estimate threshold for compression (char count / 4) */
-    maxUncompressedTokens: number;
-    /** Max chars per message in LLM context (longer messages are truncated) */
+    /** Recorte de cada mensagem no histórico — o mesmo do ContextBudget (DEFAULT_BUDGET.maxMessageChars). */
     maxMessageChars: number;
+}
+
+/** O que `compactarParaCaber` fez — vai para o log [HISTORICO] do SessionContext. */
+export interface RelatorioDaCompactacao {
+    /** Tokens da conversa literal antes de compactar. */
+    tokensAntes: number;
+    /** Tokens da conversa literal que ficaram. */
+    tokensDepois: number;
+    /** Mensagens absorvidas pelo resumo agora (0 = não compactou). */
+    resumidas: number;
+    /** O resumo falhou: nada foi descartado, a próxima mensagem tenta de novo. */
+    falhou?: string;
 }
 
 export interface CompressionCheckpoint {
@@ -65,10 +80,7 @@ export interface CompressionCheckpoint {
 
 const DEFAULT_CONFIG: SessionConfig = {
     transcriptDir: './data/sessions',
-    maxUncompressedMessages: 10, // reduced from 20 to prevent context overflow
-    maxContextMessages: 6,
-    maxUncompressedTokens: 2500, // ~2500 tokens ≈ ~10000 chars (reduced from 3000)
-    maxMessageChars: 1500, // truncate individual messages longer than this
+    maxMessageChars: DEFAULT_BUDGET.maxMessageChars,
 };
 
 export class SessionManager {
@@ -221,13 +233,10 @@ export class SessionManager {
 
         async recordUserMessage(key: SessionKey, content: string, meta?: TranscriptMeta): Promise<number> {
         const sid = this.sessionKey(key);
-        const checkpointData = await this.prepareCompression(key);
-
+        // ADR-051: a compactação saiu daqui. Aqui o modelo do turno ainda não é conhecido (o roteador vem depois); ela roda em
+        // SessionContext.buildLLMMessages, com o orçamento da janela medida desse modelo.
         return this.withMutex(sid, async () => {
             const transcript = await this.getOrCreateSession(key);
-            if (checkpointData) {
-                await this.applyCheckpoint(sid, transcript, checkpointData);
-            }
             const seq = await transcript.appendAsync('user', content, meta);
             this.ensureConversation(key);
             this.memory.addMessage(this.conversationId(key), 'user', content);
@@ -453,84 +462,110 @@ export class SessionManager {
      */
     async buildContext(key: SessionKey, systemPrompt: string): Promise<{ messages: TranscriptEntry[]; contextString: string }> {
         const transcript = await this.getOrCreateSession(key);
-        const sid = this.sessionKey(key);
-        const checkpoint = this.compressionCheckpoints.get(sid);
-
-        let contextString = systemPrompt;
-        let messages: TranscriptEntry[];
-
-        if (checkpoint) {
-            const { entries } = await transcript.getSinceCheckpoint();
-            messages = entries;
-            // Checkpoint as STRUCTURED system role — not loose text
-            contextString = systemPrompt;
-            // Checkpoint summary will be injected as a system message in SessionContext
-        } else {
-            const stats = transcript.getStats();
-            messages = await transcript.replayMessages(
-                Math.max(1, stats.totalEntries - this.config.maxUncompressedMessages)
-            );
-        }
-
-        return { messages, contextString };
+        // Tudo depois do último resumo (sem resumo: a conversa inteira); o resumo entra como mensagem de sistema no
+        // SessionContext. Antes, sem checkpoint, só as últimas 10 ENTRADAS — com chamadas e resultados de ferramenta no meio,
+        // poucas mensagens de conversa, e as anteriores nem resumidas nem visíveis. Quanto disso vai ao modelo é do orçamento
+        // do histórico; o que não cabe vai para o resumo (compactarParaCaber, ADR-051).
+        const { entries: messages } = await transcript.getSinceCheckpoint();
+        return { messages, contextString: systemPrompt };
     }
 
     /**
-     * Preparação da compressão de contexto — Executado fora do lock do mutex
-     * para evitar que chamadas de LLM bloqueiem a sessão por longos períodos.
+     * ADR-051 — mantém a conversa literal desde o último resumo dentro do orçamento do histórico do modelo do turno. Quando
+     * passa de `orcamento.tokens`, as mensagens mais antigas vão para o resumo e fica literal o que cabe em
+     * `orcamento.aposCompactar` (a mais recente sempre fica). A conta é a mesma do histórico que o agente recebe
+     * (`tokensNoHistorico`), então nada fica entre os dois: o que não está no histórico está no resumo.
+     *
+     * O resumo incorpora o resumo anterior (antes, cada resumo novo apagava o anterior). A chamada de LLM roda FORA do mutex
+     * da sessão (S100); só a gravação do checkpoint entra nele. Se o resumo falhar, nada é descartado: as mensagens continuam
+     * literais (o histórico declara o que não coube) e a próxima mensagem tenta de novo.
      */
-    private async prepareCompression(key: SessionKey): Promise<CompressionCheckpoint | null> {
+    async compactarParaCaber(key: SessionKey, orcamento: OrcamentoDoHistorico): Promise<RelatorioDaCompactacao> {
         const transcript = await this.getOrCreateSession(key);
         const sid = this.sessionKey(key);
 
         const { entries } = await transcript.getSinceCheckpoint();
-        const userAssistantMessages = entries.filter(e => e.role === 'user' || e.role === 'assistant');
+        const conversa = entries.filter(e => e.role === 'user' || e.role === 'assistant');
+        const tokens = conversa.map(e => tokensNoHistorico(e.content, this.config.maxMessageChars));
+        const tokensAntes = tokens.reduce((a, b) => a + b, 0);
+        if (tokensAntes <= orcamento.tokens) return { tokensAntes, tokensDepois: tokensAntes, resumidas: 0 };
 
-        const messageThreshold = userAssistantMessages.length >= this.config.maxUncompressedMessages;
-        const tokenEstimate = userAssistantMessages.reduce((sum, e) => sum + estimateTokens(e.content), 0);
-        const tokenThreshold = tokenEstimate >= this.config.maxUncompressedTokens;
-
-        if (!messageThreshold && !tokenThreshold) return null;
-
-        const compressCount = userAssistantMessages.length - this.config.maxContextMessages;
-        if (compressCount <= 0) return null;
+        // Das mais novas para trás, o que cabe em aposCompactar; a mais recente sempre fica.
+        let mantidas = 0;
+        let tokensDepois = 0;
+        for (let i = conversa.length - 1; i >= 0; i--) {
+            if (mantidas > 0 && tokensDepois + tokens[i] > orcamento.aposCompactar) break;
+            tokensDepois += tokens[i];
+            mantidas++;
+        }
+        const aResumir = conversa.slice(0, conversa.length - mantidas);
+        if (aResumir.length === 0) return { tokensAntes, tokensDepois: tokensAntes, resumidas: 0 };
 
         const activeGoalId = this.activeGoals.get(sid);
         if (activeGoalId) {
-            log.warn(`[SESSION] compressDuringGoal=true sid=${sid} goalId=${activeGoalId} msgs=${userAssistantMessages.length} tokens≈${tokenEstimate}`);
+            log.warn(`[SESSION] compressDuringGoal=true sid=${sid} goalId=${activeGoalId} msgs=${conversa.length} tokens≈${tokensAntes}`);
         }
-
-        log.info(`[COMPRESSION-START] sid=${sid} msgs=${userAssistantMessages.length} tokens≈${tokenEstimate} (LLM running outside lock)`);
-
-        const messagesToCompress = userAssistantMessages.slice(0, compressCount);
+        log.info(`[COMPRESSION-START] sid=${sid} msgs=${conversa.length} tokens≈${tokensAntes} orcamento=${orcamento.tokens} ` +
+            `resumir=${aResumir.length} manter=${mantidas} (LLM running outside lock)`);
 
         let summary: string;
-        if (this.contextCompressor) {
-            try {
-                const llmMessages = messagesToCompress
-                    .filter(e => e.role === 'user' || e.role === 'assistant')
-                    .map(e => ({ role: e.role as 'user' | 'assistant', content: e.content }));
-                const compressed = await this.contextCompressor.compress(llmMessages);
-                const summaryMsg = compressed.find(m => m.role === 'system');
-                summary = summaryMsg?.content || this.fallbackSummary(messagesToCompress, sid);
-            } catch (err) {
-                log.warn('compression_failed', 'Compression failed, using fallback', { error: String(err) });
-                summary = this.fallbackSummary(messagesToCompress, sid);
-            }
-        } else {
-            summary = this.fallbackSummary(messagesToCompress, sid);
+        try {
+            summary = await this.resumirEmPartes(sid, aResumir, orcamento.tokens);
+        } catch (err) {
+            const motivo = (err as Error)?.message || String(err);
+            log.warn(`[COMPRESSION-FAILED] sid=${sid} motivo="${motivo}" — nada descartado; tenta de novo na próxima mensagem`);
+            return { tokensAntes, tokensDepois: tokensAntes, resumidas: 0, falhou: motivo };
         }
 
-        const lastCompressedSeq = messagesToCompress[messagesToCompress.length - 1]?.seq ?? transcript.getSeq();
-        
-        return {
-            seq: lastCompressedSeq,
+        const checkpoint: CompressionCheckpoint = {
+            seq: aResumir[aResumir.length - 1].seq,
             summary,
-            originalCount: messagesToCompress.length,
+            originalCount: aResumir.length,
             compressedAt: new Date().toISOString(),
             model: this.config.compressionModel,
-            tokenEstimate
+            tokenEstimate: tokensAntes,
         };
+        await this.withMutex(sid, async () => {
+            await this.applyCheckpoint(sid, await this.getOrCreateSession(key), checkpoint);
+        });
+        return { tokensAntes, tokensDepois, resumidas: aResumir.length };
+    }
+
+    /**
+     * O resumo anterior com `mensagens` incorporadas, em partes de até `porParte` tokens (uma conversa longa sem resumo — por
+     * exemplo, de antes desta mudança — não vai inteira numa chamada só). Sem LLM configurado: o resumo determinístico.
+     */
+    private async resumirEmPartes(sid: string, mensagens: TranscriptEntry[], orcamentoDoTurno: number): Promise<string> {
+        // A parte também tem de caber no modelo que RESUME (o padrão), pela mesma regra do histórico aplicada à janela dele.
+        const janelaDoResumidor = await this.contextCompressor?.janelaDoResumidor?.();
+        const porParte = this.contextCompressor
+            ? Math.min(orcamentoDoTurno, orcamentoDoHistorico(janelaDoResumidor).tokens)
+            : orcamentoDoTurno;
+        let resumo = this.compressionCheckpoints.get(sid)?.summary ?? null;
+        let i = 0;
+        let partes = 0;
+        while (i < mensagens.length) {
+            partes++;
+            const parte: TranscriptEntry[] = [];
+            let soma = 0;
+            while (i < mensagens.length) {
+                const t = tokensNoHistorico(mensagens[i].content, this.config.maxMessageChars);
+                if (parte.length > 0 && soma + t > porParte) break;
+                parte.push(mensagens[i]);
+                soma += t;
+                i++;
+            }
+            resumo = this.contextCompressor
+                ? await this.contextCompressor.resumir(
+                    resumo,
+                    parte.map(e => ({ role: e.role as 'user' | 'assistant', content: e.content })),
+                    this.config.maxMessageChars,
+                )
+                : this.fallbackSummary(resumo, parte, sid);
+        }
+        log.info(`[COMPRESSION-PARTES] sid=${sid} msgs=${mensagens.length} partes=${partes} por_parte=${porParte} ` +
+            `janela_do_resumidor=${janelaDoResumidor?.tokens ?? 'nao_medida'}`);
+        return resumo ?? '';
     }
 
     /**
@@ -557,8 +592,9 @@ export class SessionManager {
         log.info(`[COMPRESSION-APPLIED] sid=${sid} seq=${checkpoint.seq} compressed=${checkpoint.originalCount}`);
     }
 
-    private fallbackSummary(messages: TranscriptEntry[], sid: string): string {
-        const userMsgs = messages.filter(m => m.role === 'user').slice(-8)
+    /** Resumo determinístico (sem LLM configurado): o anterior mais os pedidos da parte nova, cada um recortado. */
+    private fallbackSummary(anterior: string | null, messages: TranscriptEntry[], sid: string): string {
+        const userMsgs = messages.filter(m => m.role === 'user')
             .map(m => `- ${m.content.slice(0, 150)}`).join('\n');
         const assistantCount = messages.filter(m => m.role === 'assistant').length;
 
@@ -567,7 +603,14 @@ export class SessionManager {
             ? `\nARTEFATOS ENVIADOS NESTA SESSÃO:\n${artifacts.map(a => `- ${a.name} (${a.deliveredAt})`).join('\n')}`
             : '';
 
-        return `Conversa anterior (${messages.length} msgs, ${assistantCount} respostas):\n${userMsgs}${artifactBlock}`;
+        const atual = `Conversa anterior (${messages.length} msgs, ${assistantCount} respostas):\n${userMsgs}${artifactBlock}`;
+        // Encadeado, cresceria a cada compactação; o bloco do resumo (truncateToTokens) corta o FIM, que é o mais novo. Aqui
+        // o teto corta o COMEÇO (o mais antigo), declarando o corte.
+        const junto = anterior ? `${anterior}\n${atual}` : atual;
+        const teto = DEFAULT_BUDGET.resumoMaxTokens * 3;
+        if (junto.length <= teto) return junto;
+        const aviso = `[corte do sistema: ${junto.length - teto} caracteres mais antigos do resumo omitidos]\n`;
+        return aviso + junto.slice(-(teto - aviso.length));
     }
 
     private ensureCheckpointSchema(): void {

@@ -29,9 +29,6 @@ async function main() {
     const sessionManager = new SessionManager(
         {
             transcriptDir: dir,
-            maxUncompressedMessages: 10,
-            maxContextMessages: 5,
-            maxUncompressedTokens: 10000,
             maxMessageChars: 1500,
         },
         memoryManager

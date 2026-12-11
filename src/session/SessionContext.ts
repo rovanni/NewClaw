@@ -22,6 +22,7 @@ import { LLMMessage } from '../core/ProviderFactory';
 import { createLogger } from '../shared/AppLogger';
 import { pedidoFalado } from '../channels/ChannelAdapter';
 import { REGRA_DA_RESPOSTA_FALADA } from '../loop/agentPrompts';
+import { orcamentoDoHistorico, type JanelaMedida } from './orcamentoDoHistorico';
 const log = createLogger('SessionContext');
 
 export interface SessionContextResult {
@@ -41,12 +42,12 @@ export interface SessionContextResult {
 export class SessionContext {
     private sessionManager: SessionManager;
     private contextBuilder: ContextBuilder;
-    private budget: ContextBudget;
+    private budgetConfig?: Partial<typeof DEFAULT_BUDGET>;
 
     constructor(sessionManager: SessionManager, memory: MemoryManager, budgetConfig?: Partial<typeof DEFAULT_BUDGET>) {
         this.sessionManager = sessionManager;
         this.contextBuilder = new ContextBuilder(memory);
-        this.budget = new ContextBudget(budgetConfig);
+        this.budgetConfig = budgetConfig;
     }
 
     /** Expose the SessionManager so callers (e.g. AgentLoop) can record tool calls to the transcript. */
@@ -67,8 +68,23 @@ export class SessionContext {
         currentMessage: string,
         skillsBlock?: string,
         contextTier?: import('../loop/ContextBuilder').ContextTier,
-        channelMetadata?: Record<string, unknown>
+        channelMetadata?: Record<string, unknown>,
+        /** ADR-051: a janela MEDIDA do modelo deste turno (ProviderFactory.janelaMedida); ausente = não medida. */
+        janelaDoModelo?: JanelaMedida,
     ): Promise<SessionContextResult> {
+        // ADR-051 — o histórico literal do turno: 25% da janela medida (teto e piso no .env). O que passa disso vai para o
+        // resumo ANTES de montar o contexto, com a mesma conta do histórico, então nada fica entre os dois.
+        const orcamento = orcamentoDoHistorico(janelaDoModelo);
+        const compactacao = await this.sessionManager.compactarParaCaber(key, orcamento);
+        // Só o histórico muda; o teto total do ContextBudget fica o de sempre (num_ctx). Com `maxCtx` = janela medida e a
+        // reserva fixa de 4.000 da resposta, uma janela de 8.192 deixava 4.192 de entrada e o ajuste por prioridade cortava
+        // justamente o histórico que a compactação acabou de garantir. A janela real é guardada no AgentLoop
+        // (capacidadeDeContexto), que já a mede.
+        const budget = new ContextBudget({
+            ...this.budgetConfig,
+            historyMaxTokens: orcamento.tokens,
+            maxHistoryMessages: undefined,
+        });
         const stats = {
             fromCheckpoint: false,
             checkpointSeq: undefined as number | undefined,
@@ -77,7 +93,7 @@ export class SessionContext {
             semanticContextUsed: false,
             tokenEstimate: 0,
             budgetUsed: 0,
-            budgetMax: this.budget.maxInputTokens
+            budgetMax: budget.maxInputTokens
         };
 
         // 1. Get session transcript
@@ -143,7 +159,7 @@ export class SessionContext {
         }
 
         // 5. Build context using ContextBudget (modular, budgeted)
-        const blocks: ContextBlock[] = this.budget.buildMessages({
+        const blocks: ContextBlock[] = budget.buildMessages({
             systemPrompt,
             stateBlock,
             memoryBlock: memoryContext
@@ -169,6 +185,18 @@ export class SessionContext {
         stats.budgetUsed = stats.tokenEstimate;
 
         log.info(`SessionContext: ${stats.tokenEstimate} tokens / ${stats.budgetMax} max, ${stats.recentMessages} recent msgs, memory=${stats.semanticContextUsed}, checkpoint=${stats.fromCheckpoint}`);
+
+        // [HISTORICO] — as métricas do histórico (ADR-051): janela, orçamento, o que foi enviado, resumo e compactações.
+        // Só as mensagens da conversa: o aviso de corte (role system, mesma prioridade) não é histórico.
+        const tokensDoHistorico = blocks.filter(b => b.priority === 3 && b.role !== 'system').reduce((n, b) => n + estimateTokens(b.content), 0);
+        const tokensDoResumo = checkpointSummary ? estimateTokens(checkpointSummary) : 0;
+        log.info(
+            `[HISTORICO] janela=${orcamento.janela ?? 'nao_medida'} orcamento=${orcamento.tokens} apos_compactar=${orcamento.aposCompactar} ` +
+            `enviado=${tokensDoHistorico} ocupacao=${Math.round((tokensDoHistorico / orcamento.tokens) * 100)}% ` +
+            `msgs=${stats.recentMessages} resumo=${tokensDoResumo} compactou=${compactacao.resumidas} ` +
+            `compactacoes_na_sessao=${transcriptStats.checkpointCount ?? 0}` +
+            (compactacao.falhou ? ` falha_do_resumo="${compactacao.falhou}"` : '') + ` origem="${orcamento.origem}"`
+        );
 
         // [FINAL-CONTEXT] — auditoria do contexto final enviado ao LLM
         const memBlock = blocks.find(b => b.content.includes('[MEMÓRIA'));
