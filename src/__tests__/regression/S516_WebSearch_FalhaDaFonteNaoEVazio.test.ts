@@ -73,11 +73,22 @@ function instalarFetch(rotear: Roteador): () => void {
     return () => { (global as any).fetch = original; };
 }
 
+/** Compara o host da URL, não um trecho do texto: `includes('bing.com')` aceitaria `bing.com.exemplo.test`. */
+function ehDoDominio(url: string, dominio: string): boolean {
+    const host = new URL(url).hostname;
+    return host === dominio || host.endsWith(`.${dominio}`);
+}
+
+/** URLs presentes no texto, para conferir um resultado por igualdade e não por trecho. */
+function urlsNoTexto(texto: string): string[] {
+    return (texto.match(/https?:\/\/[^\s<>"'()\]]+/g) ?? []).map((u) => u.replace(/[.,;:]+$/, ''));
+}
+
 function porFonte(bing: Resposta, ddg: Resposta, wiki: Resposta): Roteador {
     return (url) => {
-        if (url.includes('bing.com')) return bing;
-        if (url.includes('duckduckgo.com')) return ddg;
-        if (url.includes('wikipedia.org')) return wiki;
+        if (ehDoDominio(url, 'bing.com')) return bing;
+        if (ehDoDominio(url, 'duckduckgo.com')) return ddg;
+        if (ehDoDominio(url, 'wikipedia.org')) return wiki;
         return { erro: new Error(`URL inesperada no teste: ${url}`) };
     };
 }
@@ -153,7 +164,7 @@ async function main(): Promise<void> {
             try {
                 const r = await tool.execute({ query: 'notícia', read_pages: false });
                 assert(r.success === true, 'há resultado → success=true', r);
-                assert(r.output.includes('https://exemplo.test/noticia'), 'o resultado do Bing é entregue', r.output);
+                assert(urlsNoTexto(r.output).some((u) => u === 'https://exemplo.test/noticia'), 'o resultado do Bing é entregue', r.output);
                 assert(r.output.includes('Fonte falhou: DuckDuckGo: HTTP 202'), 'a falha do DuckDuckGo aparece nas observações técnicas', r.output);
             } finally { restaurar(); }
         }
@@ -163,18 +174,18 @@ async function main(): Promise<void> {
             let chamadasDdg = 0;
             const ddgComResultado = `<!DOCTYPE html><html><body><table><tr><td><a rel="nofollow" href="https://exemplo.test/ddg" class='result-link'>Resultado do DDG</a></td></tr></table></body></html>`;
             const restaurar = instalarFetch((url) => {
-                if (url.includes('duckduckgo.com')) {
+                if (ehDoDominio(url, 'duckduckgo.com')) {
                     chamadasDdg++;
                     return chamadasDdg === 1 ? { status: 202, body: DDG_DESAFIO } : { status: 200, body: ddgComResultado };
                 }
-                if (url.includes('bing.com')) return { status: 200, body: RSS_VAZIO };
+                if (ehDoDominio(url, 'bing.com')) return { status: 200, body: RSS_VAZIO };
                 return { status: 200, body: WIKI_VAZIO };
             });
             try {
                 // "a" e "de" (≤ 2 letras) saem na 2ª rodada → consulta diferente → segunda rodada acontece.
                 const r = await tool.execute({ query: 'a notícia de hoje', read_pages: false });
                 assert(chamadasDdg === 2, 'houve duas rodadas no DuckDuckGo', chamadasDdg);
-                assert(r.success === true && r.output.includes('https://exemplo.test/ddg'), 'o resultado da 2ª rodada é entregue', r);
+                assert(r.success === true && urlsNoTexto(r.output).some((u) => u === 'https://exemplo.test/ddg'), 'o resultado da 2ª rodada é entregue', r);
                 assert(!r.output.includes('Fonte falhou: DuckDuckGo'), 'a falha da 1ª rodada não é relatada: a fonte respondeu depois', r.output);
             } finally { restaurar(); }
         }
