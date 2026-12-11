@@ -21,15 +21,19 @@
  *          configuradas (Google, SearXNG) não aparecem como "responderam";
  *  S516-4  uma fonte falha e outra traz resultados → sucesso, com a falha nas observações técnicas;
  *  S516-5  provedor isolado: 202 rejeita; 200 vazio devolve [];
- *  S516-6  fonte que falha numa rodada e responde na seguinte não fica relatada como falha.
+ *  S516-6  fonte que falha numa rodada e responde na seguinte não fica relatada como falha;
+ *  S516-7  `web_navigate` action=search: a mesma regra (shared/fonteDeBusca.ts) — 202 do DuckDuckGo e
+ *          falha de rede saem como falha com o fato, não como "Resultados encontrados: 0".
  *
- * REGRESSÃO SE: algum provedor voltar a engolir erro/status ≠ 200 como lista vazia, ou a mensagem sem
- * resultado voltar a dizer "nenhum resultado" sem separar quem falhou de quem respondeu.
+ * REGRESSÃO SE: algum provedor (web_search ou a busca do web_navigate) voltar a engolir erro/status
+ * ≠ 200 como lista vazia, ou a mensagem sem resultado voltar a dizer "nenhum resultado" sem separar
+ * quem falhou de quem respondeu.
  *
  * Execução: npx ts-node src/__tests__/regression/S516_WebSearch_FalhaDaFonteNaoEVazio.test.ts
  */
 
 import { WebSearchTool } from '../../tools/web_search';
+import { WebNavigateTool } from '../../tools/web_navigate';
 
 let passed = 0;
 let failed = 0;
@@ -61,6 +65,7 @@ function instalarFetch(rotear: Roteador): () => void {
         return {
             ok: r.status >= 200 && r.status < 300,
             status: r.status,
+            headers: { get: (nome: string) => (nome.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null) },
             text: async () => r.body,
             json: async () => JSON.parse(r.body),
         };
@@ -187,6 +192,31 @@ async function main(): Promise<void> {
             try {
                 const r = await ddg(tool);
                 assert(Array.isArray(r) && r.length === 0, 'HTTP 200 sem links devolve lista vazia', r);
+            } finally { restaurar(); }
+        }
+
+        console.log('\n=== S516-7 — web_navigate action=search: falha do DuckDuckGo é falha, não "0 resultados" ===');
+        {
+            const nav = new WebNavigateTool();
+            let restaurar = instalarFetch(porFonte(
+                { erro: new Error('Bing não é consultado pelo web_navigate') },
+                { status: 202, body: DDG_DESAFIO },
+                { erro: new Error('Wikipedia não é consultada pelo web_navigate') },
+            ));
+            try {
+                const r = await nav.execute({ action: 'search', query: 'Google compra Harness' });
+                const erro = r.error || '';
+                assert(r.success === false, 'HTTP 202 → success=false', r);
+                assert(erro.includes('DuckDuckGo Lite falhou (HTTP 202)'), 'o erro nomeia a fonte e o status observado', erro);
+                assert(!/Resultados encontrados/.test(`${r.output}${erro}`), 'não relata a busca como "Resultados encontrados: 0"', r);
+            } finally { restaurar(); }
+
+            restaurar = instalarFetch(() => ({ erro: erroDeRede('ENOTFOUND') }));
+            try {
+                const r = await nav.execute({ action: 'search', query: 'qualquer coisa' });
+                const erro = r.error || '';
+                assert(r.success === false && erro.includes('Busca indisponivel') && erro.includes('fetch failed (ENOTFOUND)'),
+                    'falha de rede sai como busca indisponível, com o código da causa', erro);
             } finally { restaurar(); }
         }
     } finally {

@@ -12,6 +12,7 @@ import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { errorMessage } from '../shared/errors';
 import { decodeHtmlEntities } from '../shared/htmlEntities';
 import { DDG_RESULT_LINK_CLASS } from '../shared/duckduckgoLite';
+import { descreverFalha, exigirHttp200 } from '../shared/fonteDeBusca';
 import { extractStaticContent, extractTitle as extractPageTitle, fetchViaJina as fetchPageViaJina } from '../shared/pageContentReader';
 
 const execFileAsync = promisify(execFile);
@@ -85,7 +86,17 @@ export class WebNavigateTool implements ToolExecutor {
 
     private async search(query: string, maxChars: number): Promise<string> {
         const searchUrl = `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`;
-        const html = await this.fetchHtml(searchUrl);
+        // Mesma regra do web_search (S516, incidente de 11/12/2026): só HTTP 200 é lista de
+        // resultados. O 202 do desafio anti-robô do DuckDuckGo passava em `resp.ok` e saía como
+        // "Resultados encontrados: 0" — falha da fonte relatada como busca sem resultado.
+        let html: string;
+        try {
+            html = await this.fetchHtml(searchUrl, exigirHttp200);
+        } catch (error) {
+            // Sem a query no texto: os padrões de retentativa do ProactiveRecovery (/timeout/, /429/,
+            // /network/) leem esta mensagem, e uma palavra da busca não pode parecer erro transitório.
+            throw new Error(`Busca indisponivel: DuckDuckGo Lite falhou (${descreverFalha(error)}); nenhuma lista de resultados foi obtida.`);
+        }
         const results = this.extractSearchResults(html).slice(0, 6);
         const browserDump = await this.getTextView(searchUrl, html, Math.floor(maxChars * 0.45));
 
@@ -219,14 +230,17 @@ export class WebNavigateTool implements ToolExecutor {
         return null;
     }
 
-    private async fetchHtml(url: string): Promise<string> {
+    /** `validarStatus`: por padrão aceita qualquer 2xx (abrir página); a busca exige 200 (fonteDeBusca). */
+    private async fetchHtml(url: string, validarStatus?: (resp: Response) => void): Promise<string> {
         const resp = await fetch(url, {
             headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
             redirect: 'follow',
             signal: AbortSignal.timeout(15000)
         });
 
-        if (!resp.ok) {
+        if (validarStatus) {
+            validarStatus(resp);
+        } else if (!resp.ok) {
             throw new Error(`falha ao abrir URL (${resp.status})`);
         }
 

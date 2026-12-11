@@ -6,6 +6,7 @@
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { decodeHtmlEntities } from '../shared/htmlEntities';
 import { DDG_RESULT_LINK_CLASS, DDG_RESULT_SNIPPET_CLASS } from '../shared/duckduckgoLite';
+import { descreverFalha, exigirHttp200 } from '../shared/fonteDeBusca';
 import { readPageContent } from '../shared/pageContentReader';
 
 
@@ -167,27 +168,11 @@ export class WebSearchTool implements ToolExecutor {
                 candidates.push(...result.value);
                 desfechos.push({ fonte, respondeu: true, resultados: result.value.length });
             } else {
-                desfechos.push({ fonte, respondeu: false, resultados: 0, falha: this.descreverFalha(result.reason) });
+                desfechos.push({ fonte, respondeu: false, resultados: 0, falha: descreverFalha(result.reason) });
             }
         });
 
         return { candidates, desfechos };
-    }
-
-    /** Fato observado da falha: a mensagem do erro e, quando o Node a expõe, o código da causa (ex.: ENOTFOUND). */
-    private descreverFalha(reason: unknown): string {
-        if (!(reason instanceof Error)) return String(reason);
-        const causa = (reason as Error & { cause?: { code?: unknown } }).cause;
-        const codigo = causa && typeof causa === 'object' && causa.code ? String(causa.code) : '';
-        return codigo && !reason.message.includes(codigo) ? `${reason.message} (${codigo})` : reason.message;
-    }
-
-    /**
-     * Uma fonte só "entregou uma lista" com HTTP 200. Qualquer outro status — inclusive 2xx como o
-     * 202 do desafio anti-robô do DuckDuckGo — é falha da fonte, não lista vazia.
-     */
-    private exigirHttp200(resp: Response): void {
-        if (resp.status !== 200) throw new Error(`HTTP ${resp.status}`);
     }
 
     /**
@@ -227,7 +212,7 @@ export class WebSearchTool implements ToolExecutor {
     private async bingNewsRss(query: string, maxResults: number): Promise<SearchCandidate[]> {
         const searchUrl = "https://www.bing.com/news/search?q=" + encodeURIComponent(query) + "&format=rss";
         const resp = await fetch(searchUrl, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
-        this.exigirHttp200(resp);
+        exigirHttp200(resp);
         const xml = await resp.text();
         const results: SearchCandidate[] = [];
         const items = xml.split('<item>');
@@ -291,7 +276,7 @@ export class WebSearchTool implements ToolExecutor {
             body: `q=${encodeURIComponent(query)}`,
             signal: AbortSignal.timeout(10000)
         });
-        this.exigirHttp200(resp);
+        exigirHttp200(resp);
 
         const html = await resp.text();
         // Casa cada tag <a ...>texto</a> e inspeciona os atributos capturados
@@ -343,7 +328,7 @@ export class WebSearchTool implements ToolExecutor {
     private async wikipediaSearch(query: string, maxResults: number): Promise<SearchCandidate[]> {
         const url = `https://pt.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&utf8=&format=json`;
         const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
-        this.exigirHttp200(resp);
+        exigirHttp200(resp);
 
         const data = await resp.json() as { query?: { search?: Array<{ title?: string; snippet?: string; [key: string]: unknown }> } };
         const items = Array.isArray(data?.query?.search) ? data.query.search : [];
@@ -370,7 +355,7 @@ export class WebSearchTool implements ToolExecutor {
 
         const url = `https://www.googleapis.com/customsearch/v1?key=${apiKey}&cx=${cx}&q=${encodeURIComponent(query)}&num=${maxResults}`;
         const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
-        this.exigirHttp200(resp);
+        exigirHttp200(resp);
 
         const data = await resp.json() as { items?: Array<{ title?: string; link?: string; snippet?: string; [key: string]: unknown }> };
         const items = Array.isArray(data?.items) ? data.items : [];
@@ -430,7 +415,7 @@ export class WebSearchTool implements ToolExecutor {
             headers: { 'User-Agent': 'Mozilla/5.0' },
             signal: AbortSignal.timeout(8000)
         });
-        this.exigirHttp200(resp);
+        exigirHttp200(resp);
 
         const data = await resp.json() as { results?: Array<{ title?: string; url?: string; content?: string; [key: string]: unknown }> };
         const results = Array.isArray(data?.results) ? data.results : [];
