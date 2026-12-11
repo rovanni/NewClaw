@@ -62,7 +62,15 @@ interface Dados {
     saidas: Record<string, number[]>;
     /** chave modelo|modo|tipo → contadores de desfecho. */
     desfechos: Record<string, Partial<Record<DesfechoDaChamada, number>>>;
+    /**
+     * Versão da regra das amostras de LEITURA. 2 (11/12/2026): só leituras a frio (sem cache). As amostras de antes
+     * misturavam leituras com e sem cache (infladas no Ollama local) e não há como separá-las: são descartadas uma vez.
+     */
+    versaoDaLeitura?: number;
 }
+
+/** Versão atual da regra da leitura (ver `Dados.versaoDaLeitura`). */
+const VERSAO_DA_LEITURA = 2;
 
 const MAX_AMOSTRAS = 200;
 /** Amostra mínima de chamadas concluídas para haver orçamento-sombra (abaixo disso: "sem histórico", declarado). */
@@ -105,17 +113,29 @@ const percentil = (v: number[], p: number): number | undefined => {
 const empurrar = (v: number[], x: number) => { v.push(x); if (v.length > MAX_AMOSTRAS) v.splice(0, v.length - MAX_AMOSTRAS); };
 
 export class MedidorDeTrabalho {
-    private dados: Dados = { velocidades: {}, saidas: {}, desfechos: {} };
+    private dados: Dados = { velocidades: {}, saidas: {}, desfechos: {}, versaoDaLeitura: VERSAO_DA_LEITURA };
     private arquivo?: string;
 
-    persistirEm(arquivo: string): void {
+    /**
+     * Carrega o que foi medido antes. Devolve quantas amostras de leitura da regra antiga foram descartadas (0 = nenhuma), para
+     * quem chama registrar no log: a geração e os orçamentos ficam; só a leitura recomeça. Até ser medida de novo, o prazo do
+     * primeiro pedaço usa a base pelo tamanho do prompt — a mesma de um modelo sem medição.
+     */
+    persistirEm(arquivo: string): { leituraDescartada: number } {
         this.arquivo = arquivo;
+        let leituraDescartada = 0;
         try {
             if (fs.existsSync(arquivo)) {
                 const lido = JSON.parse(fs.readFileSync(arquivo, 'utf8')) as Partial<Dados>;
-                this.dados = { velocidades: lido.velocidades ?? {}, saidas: lido.saidas ?? {}, desfechos: lido.desfechos ?? {} };
+                this.dados = { velocidades: lido.velocidades ?? {}, saidas: lido.saidas ?? {}, desfechos: lido.desfechos ?? {}, versaoDaLeitura: lido.versaoDaLeitura };
             }
         } catch { /* ilegível: recomeça — medição é conveniência, não requisito */ }
+        if (this.dados.versaoDaLeitura !== VERSAO_DA_LEITURA) {
+            for (const v of Object.values(this.dados.velocidades)) { if (!v) continue; leituraDescartada += Array.isArray(v.leitura) ? v.leitura.length : 0; v.leitura = []; }
+            this.dados.versaoDaLeitura = VERSAO_DA_LEITURA;
+            if (leituraDescartada > 0) this.salvar();
+        }
+        return { leituraDescartada };
     }
 
     /** Velocidade típica MEDIDA (mediana) de um modelo num modo; `undefined` sem medição. */
@@ -143,7 +163,8 @@ export class MedidorDeTrabalho {
         if (o.fonte === 'servidor') {
             const v = (this.dados.velocidades[chaveV] ??= { geracao: [], leitura: [] });
             if (o.msGeracao && o.msGeracao > 0 && o.saidaTokens > 0) empurrar(v.geracao, o.saidaTokens / (o.msGeracao / 1000));
-            if (o.msLeitura && o.msLeitura > 0 && o.entradaTokens > 0) empurrar(v.leitura, o.entradaTokens / (o.msLeitura / 1000));
+            const lidos = tokensDaLeituraAFrio(o);
+            if (o.msLeitura && o.msLeitura > 0 && lidos > 0) empurrar(v.leitura, lidos / (o.msLeitura / 1000));
         }
         if (o.desfecho === 'concluiu') empurrar((this.dados.saidas[chaveT] ??= []), o.saidaTokens);
         const d = (this.dados.desfechos[chaveT] ??= {});
@@ -218,6 +239,22 @@ function camposDoCache(o: ObservacaoDeChamada): string[] {
         `provedor=${o.provedor ?? '?'}`, `entrada_enviada=${enviada ?? '?'}`, `entrada_em_cache=${emCache ?? '?'}`,
         `entrada_sem_cache=${semCache ?? '?'}`, `cache_informado=${informado}`, 'cobrado=nao_informado_por_chamada',
     ];
+}
+
+/**
+ * Os tokens de uma leitura A FRIO — a base da velocidade de leitura, que alimenta o prazo do primeiro pedaço (o pior caso: o
+ * prompt inteiro lido do zero). Decisões da operadora (11/12/2026):
+ * - Com tempos do servidor e o cache informado, só a chamada lida do zero (cache 0) dá amostra. Com cache, o tempo do servidor
+ *   cobre só a parte não cacheada (Ollama: `prompt_eval_duration`; llama-server: `prompt_ms` sobre `prompt_n`): dividir o prompt
+ *   inteiro por ele inflava a leitura (2.719 tokens em 148 ms ≈ 18 mil tok/s, com 2.711 do cache), e dividir só a parte lida
+ *   a subestimava (8 tokens em 148 ms ≈ 54 tok/s: o tempo fixo de preparação domina), alongando sem teto o prazo de prompts
+ *   grandes e atrasando a detecção de travamento.
+ * - Sem a informação do cache, ou com tempos do cliente (a nuvem: relógio até o 1º token, com rede e fila): como antes.
+ * 0 = a chamada não dá amostra de leitura.
+ */
+function tokensDaLeituraAFrio(o: ObservacaoDeChamada): number {
+    if (o.tempos !== 'servidor' || o.entradaEmCache === undefined) return o.entradaTokens;
+    return o.entradaEmCache === 0 ? (o.entradaEnviada ?? o.entradaTokens) : 0;
 }
 
 /** Tempos de leitura e geração: os do servidor quando ele informa; senão, os do relógio do cliente (declarados como tal). */

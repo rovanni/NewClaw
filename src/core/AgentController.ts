@@ -234,7 +234,8 @@ export class AgentController {
         // pelo uso como o modelo se comporta como juiz; o aprendizado fica em disco, entre reinícios.
         perfilDoJuizDoProcesso.persistirEm(path.join(process.cwd(), 'data', 'validation-judge-profile.json'));
         // ADR-024 (etapa 1, sombra): velocidades por modelo e tokens por tipo de chamada, medidos pelo uso, entre reinícios.
-        medidorDoProcesso.persistirEm(path.join(process.cwd(), 'data', 'medicao-de-tokens.json'));
+        const { leituraDescartada } = medidorDoProcesso.persistirEm(path.join(process.cwd(), 'data', 'medicao-de-tokens.json'));
+        if (leituraDescartada > 0) log.info(`[TOKENS-SOMBRA] ${leituraDescartada} amostras de velocidade de LEITURA da regra antiga descartadas (misturavam leituras com e sem cache); a geração e os orçamentos ficam`);
         perfilDoJuizDoProcesso.definirResolvedorDeCapacidades(async (modelo) => {
             const catalogo = await this.modelRegistryService.getCatalog();
             const info = catalogo.find(m => m.id === modelo);

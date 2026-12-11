@@ -110,7 +110,7 @@ ao modelo:
 6. **Chamada cortada:** o servidor não informa nada; `entrada` segue estimada pelos caracteres e os campos novos ficam `?`.
 7. **Anthropic e Gemini:** os campos de cache deles (`cache_read_input_tokens`; `cachedContentTokenCount`) não são lidos
    nesta etapa. Nesses provedores, `cache_informado=nao` quer dizer "não lido", não "sem cache".
-8. **Velocidade de leitura com cache (achado, não corrigido aqui):** no Ollama local, `prompt_eval_duration` cobre só os tokens
+8. **Velocidade de leitura com cache (achado; corrigido em PR separado, ver a correção de 11/12/2026 na ADR-024):** no Ollama local, `prompt_eval_duration` cobre só os tokens
    não cacheados, mas a velocidade de leitura (ADR-024) divide o prompt **inteiro** por ela — com cache, a leitura medida sai
    inflada (na 2ª chamada acima: 2.719 / 0,148 s ≈ 18 mil tok/s). O llama-server já é tratado (`prompt_n`). Corrigir muda o
    prazo calculado pela ADR-024 — decisão própria, fora desta etapa observacional. No Ollama Cloud os tempos são do cliente

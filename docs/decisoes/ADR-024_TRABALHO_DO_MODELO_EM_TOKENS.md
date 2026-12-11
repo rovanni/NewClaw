@@ -137,3 +137,41 @@ caberia no orçamento por tokens:
 
 O RiskAnalyzer com o glm-5.3 tem 22 cortes para 3 conclusões, o que é histórico insuficiente para orçamento: o prazo é
 curto demais para esse modelo.
+
+## Correção (11/12/2026) — a velocidade de leitura vem só de leituras a frio
+
+**Achado** (medição da ADR-052, Ollama 0.40.21). No Ollama local, `prompt_eval_duration` cobre só a parte do prompt que não
+veio do cache de prefixo. A velocidade de leitura dividia o prompt **inteiro** por esse tempo: 2.719 tokens em 148 ms ≈ 18 mil
+tok/s, com 2.711 do cache (o real: 8 tokens lidos). Numa instância de teste, as amostras do mesmo modelo iam de 59 a 34 mil tok/s.
+
+**Efeito.** A leitura entra no prazo do primeiro pedaço (`prazoDoPrimeiroPedaco`: o maior entre a base de 150–300 s e
+`tokens ÷ leitura × folga`) e no prazo de provedor sem streaming (`orcamentoPeloTrabalho`). Leitura inflada faz valer a base:
+um modelo lento (~21 tok/s) lendo 10 mil tokens do zero (~476 s) seria cortado aos 300 s estando saudável. O llama-server já
+estava certo (`prompt_n`).
+
+**Correção** (`medidorDeTrabalho.tokensDaLeituraAFrio`). Com tempos do servidor e o cache informado (ADR-052), só a chamada
+lida do zero (cache 0) dá amostra de leitura; chamada com qualquer parte no cache não dá. Sem a informação do cache, a conta
+de antes. O prazo do primeiro pedaço é para o pior caso — o prompt inteiro lido do zero —, e é essa a velocidade medida.
+
+**Decisões da operadora (11/12/2026).**
+- As amostras de leitura gravadas antes (`data/medicao-de-tokens.json`) misturam leituras com e sem cache e não há como
+  separá-las: são descartadas **uma vez**, no boot (`versaoDaLeitura: 2`, registrado no log). A geração e os orçamentos
+  ficam. Até medir de novo, o prazo do primeiro pedaço usa a base — a mesma de um modelo sem medição.
+- Com tempos do cliente (a nuvem: relógio até o 1º token, com rede e fila), a regra segue como antes. A medição da ADR-052
+  mostra depois se vale mudar.
+
+- Só leitura a frio, também no llama-server. Contar só a parte lida agora erra para o outro lado: poucos tokens com o tempo
+  fixo de preparação dão leitura *subestimada* (8 tokens em 148 ms ≈ 54 tok/s), e o prazo medido não tem teto — num prompt
+  grande, a detecção de travamento atrasaria. O llama-server contava essas leituras parciais (`prompt_n`) e deixa de contar.
+
+**Limitação.** Um modelo cujas chamadas quase sempre acertam o cache junta amostras de leitura devagar; sem amostra, vale a
+base de 150–300 s. Um servidor que usa cache mas não o informa (versão do Ollama sem `prompt_eval_cached_count`; o 0.40.21
+informa) segue com a conta antiga e pode inflar a leitura.
+
+**Validação real** (11/12/2026, instância isolada, Ollama isolado na porta 11500, modelo local; o Ollama de produção não foi
+tocado). No boot, com o arquivo de medição da validação da ADR-052: 27 amostras de leitura descartadas, as 27 de geração
+mantidas, `versaoDaLeitura: 2` gravada. Em 3 turnos, as 12 chamadas lidas do zero deram as 12 amostras novas (1.326 a 7.309
+tok/s); as 10 com parte no cache não deram nenhuma (e uma sem os números do servidor também não). Antes, o mesmo modelo tinha amostras de 59 a 34.409 tok/s.
+
+Cobertura: S516 (reprova o código anterior). Reverter: reverter o commit (as amostras descartadas não voltam; recomeçam a ser
+medidas).
