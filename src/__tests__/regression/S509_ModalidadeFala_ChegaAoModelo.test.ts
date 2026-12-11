@@ -33,7 +33,6 @@ const { createChatRouter } = require('../../dashboard/routes/chat') as typeof im
 const { MessageBus } = require('../../channels/MessageBus') as typeof import('../../channels/MessageBus');
 const { appendTranscription } = require('../../core/agentMediaHandlers') as typeof import('../../core/agentMediaHandlers');
 const { SessionContext } = require('../../session/SessionContext') as typeof import('../../session/SessionContext');
-const { ContextBudget } = require('../../loop/ContextBudget') as typeof import('../../loop/ContextBudget');
 const { REGRA_DA_RESPOSTA_FALADA } = require('../../loop/agentPrompts') as typeof import('../../loop/agentPrompts');
 const { GoalStore } = require('../../loop/GoalStore') as typeof import('../../loop/GoalStore');
 const { GoalOrchestrator } = require('../../loop/GoalOrchestrator') as typeof import('../../loop/GoalOrchestrator');
@@ -185,13 +184,14 @@ async function main(): Promise<void> {
     {
         const sm = {
             buildContext: async () => ({ messages: [] }),
-            getOrCreateSession: async () => ({ getStats: () => ({ totalEntries: 0 }) }),
+            compactarParaCaber: async () => ({ tokensAntes: 0, tokensDepois: 0, resumidas: 0 }),
+            getOrCreateSession: async () => ({ getStats: () => ({ totalEntries: 0, checkpointCount: 0 }) }),
             getCheckpointSummary: () => undefined,
             getActiveFilesBlock: () => '',
             getDeliveredArtifactsBlock: () => '',
         };
         const sc = Object.create(SessionContext.prototype) as InstanceType<typeof SessionContext>;
-        Object.assign(sc as any, { sessionManager: sm, contextBuilder: { buildContext: async () => '' }, budget: new ContextBudget() });
+        Object.assign(sc as any, { sessionManager: sm, contextBuilder: { buildContext: async () => '' } });
         const chave = { channel: 'web', userId: 'voz-1' } as any;
         const comFala = await sc.buildLLMMessages(chave, 'PROMPT', 'vai chover amanhã?', undefined, undefined, { modalidade: 'fala' });
         const semFala = await sc.buildLLMMessages(chave, 'PROMPT', 'vai chover amanhã?', undefined, undefined, undefined);
@@ -209,7 +209,7 @@ async function main(): Promise<void> {
     console.log('\n=== S509-6 — AgentLoop entrega o metadata do turno ao SessionContext ===');
     {
         const agentLoop = lerSrc('loop/AgentLoop.ts');
-        assert(/buildLLMMessages\([^;]{0,300}channelContext\?\.metadata\s*\)/.test(agentLoop),
+        assert(/buildLLMMessages\([^;]{0,300}channelContext\?\.metadata\s*[,)]/.test(agentLoop),
             'AgentLoop.run passa channelContext?.metadata a buildLLMMessages (por onde a regra entra na conversa)');
         const loop = lerSrc('loop/GoalExecutionLoop.ts');
         assert(/goalChannelContext[^\n]*=\s*\{\s*\.\.\.channelContext/.test(loop),

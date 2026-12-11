@@ -43,6 +43,7 @@ import Database from 'better-sqlite3';
 import { SessionTranscript } from '../../session/SessionTranscript';
 import { SessionManager } from '../../session/SessionManager';
 import { MemoryManager } from '../../memory/MemoryManager';
+import { tokensNoHistorico } from '../../loop/ContextBuilder';
 
 let passed = 0;
 let failed = 0;
@@ -117,9 +118,6 @@ console.log('\n=== S92-3 — SessionManager.maybeCompress(): janela recente sobr
     const sessionManager = new SessionManager(
         {
             transcriptDir: dir,
-            maxUncompressedMessages: 6, // dispara compressão com 6 msgs user/assistant
-            maxContextMessages: 4,      // mantém as 4 mais recentes sem compressão
-            maxUncompressedTokens: 1_000_000, // alto o suficiente pra só o gatilho de contagem importar
             maxMessageChars: 1500,
         },
         memoryManager,
@@ -147,9 +145,19 @@ console.log('\n=== S92-3 — SessionManager.maybeCompress(): janela recente sobr
     await recordUser('u3: outro assunto qualquer');
     await recordAssistant('a3: resposta sobre outro assunto');
 
-    // 4ª pergunta do usuário — dispara maybeCompress() ANTES de ser anexada (mesma ordem real,
-    // ver comentário em recordUserMessage). Equivalente a "Conseguiu fazer isso?" no incidente.
+    // 4ª pergunta do usuário. Equivalente a "Conseguiu fazer isso?" no incidente.
     await recordUser('u4: Conseguiu fazer isso?');
+
+    // ADR-051: a compactação roda ao montar o contexto do turno, com o orçamento do histórico. Aqui o orçamento é escolhido
+    // para a conversa passar dele e, depois de resumir, ficarem as 5 mais recentes (u2,a2,u3,a3,u4) — a mesma janela do
+    // incidente. A conta é a do próprio histórico (tokensNoHistorico).
+    const textos = ['u1: pergunta sobre NVIDIA', 'a1: resposta genérica sem dados recentes', 'u2: pergunta se a resposta é recente',
+        'a2: Vou buscar informações atualizadas agora.', 'u3: outro assunto qualquer', 'a3: resposta sobre outro assunto', 'u4: Conseguiu fazer isso?'];
+    const t = textos.map(x => tokensNoHistorico(x));
+    const soma = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+    const rel = await sessionManager.compactarParaCaber(key, { tokens: soma(t) - 1, aposCompactar: soma(t.slice(2)), origem: 'teste S92' });
+    await rawTranscript.flush();
+    assert(rel.resumidas === 2, `resumiu só u1/a1 (${rel.resumidas})`, rel);
 
     const { messages } = await sessionManager.buildContext(key, 'system prompt');
     const contents = messages.filter(m => m.role === 'user' || m.role === 'assistant').map(m => m.content);

@@ -41,8 +41,11 @@ export interface ContextBudgetConfig {
     stateMaxTokens: number;
     memoryMaxTokens: number;
     historyMaxTokens: number;
+    /** Teto do bloco do resumo da conversa (checkpoint). Antes era o mesmo `historyMaxTokens`. */
+    resumoMaxTokens: number;
     skillsMaxTokens: number;
-    maxHistoryMessages: number;
+    /** Até quantas mensagens; ausente = sem limite por contagem, só `historyMaxTokens` (ADR-051: o histórico do agente). */
+    maxHistoryMessages?: number;
     maxMessageChars: number;
 }
 
@@ -53,6 +56,7 @@ export const DEFAULT_BUDGET: ContextBudgetConfig = {
     stateMaxTokens: 500,
     memoryMaxTokens: 1000,
     historyMaxTokens: 2000,
+    resumoMaxTokens: 2000,
     skillsMaxTokens: 500,
     maxHistoryMessages: 6,
     maxMessageChars: 1500,
@@ -144,6 +148,15 @@ export function blocoDeSkillsNoLimite(text: string, maxTokens: number): string {
 }
 
 /**
+ * Quantos tokens uma mensagem ocupa no histórico: medida no MESMO recorte que vai ao modelo (`mensagemNoLimite`). Fonte única
+ * da conta do histórico (`historicoNoOrcamento`) e da compactação (`SessionManager.compactarParaCaber`, ADR-051): se as duas
+ * contassem diferente, a compactação deixaria passar mensagens que o histórico não mostra.
+ */
+export function tokensNoHistorico(content: string, maxMessageChars: number = DEFAULT_BUDGET.maxMessageChars): number {
+    return estimateTokens(mensagemNoLimite(content, maxMessageChars));
+}
+
+/**
  * As mensagens recentes da conversa que cabem no orçamento, das MAIS NOVAS para trás, devolvidas em ordem cronológica.
  * Antes o laço ia da mais antiga para a mais nova e parava quando o orçamento acabava — quem ficava de fora eram as
  * mensagens mais recentes, justamente as que dão sentido a "isso", "gera em PowerPoint", "e me envia" (S468).
@@ -154,7 +167,8 @@ export function historicoNoOrcamento(
 ): Array<{ role: string; content: string }> {
     const escolhidas: Array<{ role: string; content: string }> = [];
     let restante = config.historyMaxTokens;
-    for (const m of mensagens.slice(-config.maxHistoryMessages).reverse()) {
+    const consideradas = config.maxHistoryMessages === undefined ? mensagens : mensagens.slice(-config.maxHistoryMessages);
+    for (const m of [...consideradas].reverse()) {
         if (restante <= 0) break;
         let content = mensagemNoLimite(m.content, config.maxMessageChars);
         let tokens = estimateTokens(content);
@@ -220,12 +234,22 @@ export class ContextBudget {
         }
 
         if (params.checkpointBlock) {
-            const checkpoint = truncateToTokens(params.checkpointBlock, this.config.historyMaxTokens);
+            const checkpoint = truncateToTokens(params.checkpointBlock, this.config.resumoMaxTokens);
             blocks.push({ role: 'system', content: `[RESUMO DA CONVERSA]\n${checkpoint}\n[Use este resumo como contexto.]`, priority: 7 });
             totalTokens += estimateTokens(checkpoint);
         }
 
-        for (const msg of historicoNoOrcamento(params.recentMessages, this.config)) {
+        const historico = historicoNoOrcamento(params.recentMessages, this.config);
+        // O que ficou de fora do histórico é DECLARADO (Informação Completa para Decidir, proibição 2). Com a compactação pela
+        // janela medida (ADR-051) isso só acontece quando o resumo falhou e as mensagens esperam a próxima tentativa.
+        const omitidas = params.recentMessages.length - historico.length;
+        if (omitidas > 0) {
+            const aviso = `[corte do sistema: ${omitidas} mensagem(ns) mais antiga(s) desta conversa não couberam no histórico ` +
+                `(${this.config.historyMaxTokens} tokens) e não estão no resumo — o corte é do sistema, não da conversa]`;
+            blocks.push({ role: 'system', content: aviso, priority: 3 });
+            totalTokens += estimateTokens(aviso);
+        }
+        for (const msg of historico) {
             blocks.push({ role: msg.role as ContextBlock['role'], content: msg.content, priority: 3 });
             totalTokens += estimateTokens(msg.content);
         }

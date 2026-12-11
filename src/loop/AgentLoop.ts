@@ -4127,22 +4127,24 @@ export class AgentLoop {
         // quando não há ChannelContext (ex.: AgentController.ts scheduler, que já não propaga
         // contexto hoje).
         const sessionKey: SessionKey = { channel: channelContext?.channel ?? 'telegram', userId: conversationId };
+        // A janela do modelo DESTE turno, medida (OllamaProvider.janelaEfetiva). Antes: sempre o num_ctx de 32.768 tokens
+        // (~73,7 mil chars), também para modelos de nuvem com 1 milhão de tokens — o Ollama Cloud ignora o num_ctx (medido em
+        // 15/10/2026: 108.294 tokens processados com num_ctx=32768). Sem medição: o num_ctx, como sempre. Medida ANTES do
+        // contexto: o orçamento do histórico vem dela (ADR-051).
+        const janela = await this.providerFactory.janelaMedida?.(chatProfile.model, chatProfile.provider).catch(() => undefined);
         const { messages: sessionMessages } = await this.sessionContext.buildLLMMessages(
             sessionKey,
             buildMasterPrompt(chatProfile.category),
             userText,
             skillContext,
             contextTier,
-            channelContext?.metadata
+            channelContext?.metadata,
+            janela,
         );
         const loopMessages = sessionMessages;
         // Context growth guard helpers — defined here so loopMessages is in scope.
         const getContextChars = () => loopMessages.reduce((s, m) => s + (m.content?.length ?? 0), 0);
         const initialContextChars = getContextChars();
-        // A janela do modelo DESTE turno, medida (OllamaProvider.janelaEfetiva). Antes: sempre o num_ctx de 32.768 tokens
-        // (~73,7 mil chars), também para modelos de nuvem com 1 milhão de tokens — o Ollama Cloud ignora o num_ctx (medido em
-        // 15/10/2026: 108.294 tokens processados com num_ctx=32768). Sem medição: o num_ctx, como sempre.
-        const janela = await this.providerFactory.janelaMedida?.(chatProfile.model, chatProfile.provider).catch(() => undefined);
         const capacidadeDeContexto = janela ? caracteresQueCabem(janela.tokens) : AgentLoop.contextCapacityChars();
         log.info(`[${this.ts()}] [CONTEXT-CAPACITY] model=${chatProfile.model || '(padrão)'} capacidade=${capacidadeDeContexto} chars origem=${janela?.origem ?? 'padrão (num_ctx)'}`);
         // ADR-021, critério da árvore (Fase 4, item 5), MEDIDO a cada turno: ela compensa quando o catálogo plano (mandado em toda

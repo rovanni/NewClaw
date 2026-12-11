@@ -183,13 +183,16 @@ export interface ModelInfo {
     unavailableReason?: string;
 }
 
+/** A parte da janela que fica para a ENTRADA: 25% reservados para a saída do modelo. Fonte única (guarda de contexto e histórico). */
+export const PARTE_DE_ENTRADA_DA_JANELA = 0.75;
+
 /**
  * Quantos caracteres de ENTRADA cabem numa janela de `tokens`, com folga para a resposta. Mesma conversão do guarda de contexto do
  * agente (AgentLoop.contextCapacityChars): 3 caracteres por token (medido em pt-BR: 3,55 — 3 é a margem segura) e 25% da janela
  * reservados para a saída.
  */
 export function caracteresQueCabem(tokens: number): number {
-    return Math.floor(tokens * 3 * 0.75);
+    return Math.floor(tokens * 3 * PARTE_DE_ENTRADA_DA_JANELA);
 }
 
 /** Endpoint OpenAI-Compatible configurado pelo usuário (LM Studio, vLLM, OpenAI oficial, custom,

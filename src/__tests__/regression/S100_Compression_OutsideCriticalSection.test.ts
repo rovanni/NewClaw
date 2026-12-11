@@ -38,9 +38,6 @@ async function main() {
     const sessionManager = new SessionManager(
         {
             transcriptDir: dir,
-            maxUncompressedMessages: 2, // atinge o limite com 2 mensagens
-            maxContextMessages: 1,
-            maxUncompressedTokens: 10000,
         },
         memoryManager,
         undefined
@@ -48,14 +45,14 @@ async function main() {
 
     // Sobrescreve o contextCompressor mockado
     (sessionManager as any).contextCompressor = {
-        compress: async (_messages: any[]) => {
+        resumir: async (_anterior: string | null, _messages: any[]) => {
             compressCalled = true;
             compressActive = true;
             // Delay simulando chamada de LLM
             await new Promise(r => setTimeout(r, 200));
             compressActive = false;
             compressFinished = true;
-            return [{ role: 'system', content: 'Resumo mockado' }];
+            return 'Resumo mockado';
         }
     };
 
@@ -73,8 +70,11 @@ async function main() {
     await sessionManager.recordUserMessage(key, 'Mensagem 2');
     await transcript.flush();
 
-    // Mensagem 3 (irá disparar compressão)
-    const recordPromise = sessionManager.recordUserMessage(key, 'Mensagem 3');
+    await sessionManager.recordUserMessage(key, 'Mensagem 3');
+    await transcript.flush();
+
+    // ADR-051: a compactação roda ao montar o contexto do turno (compactarParaCaber). Orçamento de 1 token: passa e resume.
+    const recordPromise = sessionManager.compactarParaCaber(key, { tokens: 1, aposCompactar: 1, origem: 'teste S100' });
 
     // Espera um pouco para a compressão iniciar
     await new Promise(r => setTimeout(r, 50));
