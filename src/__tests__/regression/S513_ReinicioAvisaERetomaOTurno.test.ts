@@ -15,6 +15,9 @@
  *  S513-5  planos: o dono recebe "voltei", a conversa do pedido recebe "continuando", o agente recebe o fato do reinício,
  *          e um pedido que já era retomada não se repete (proteção contra laço);
  *  S513-6  para onde vai o aviso: a escolha do dono (ADR-049); sem escolha, a conversa dele mais recente; sem medida, o painel.
+ *  S513-7  a retomada recebe o que o turno já tinha: o complemento mandado no meio, o arquivo pronto e não entregue, o que
+ *          já foi entregue (1ª retomada real, VPS, 10/12/2026 19:18: vídeo pronto perdido, pergunta no lugar da entrega);
+ *  S513-8  banco criado antes da revisão ganha a coluna dos fatos sem perder o turno.
  *
  * Execução: npx ts-node src/__tests__/regression/S513_ReinicioAvisaERetomaOTurno.test.ts
  */
@@ -269,6 +272,94 @@ async function main() {
         medida = { telegram: 100, signal: undefined };
         d = doisCanais.destinoDoAvisoDoSistema();
         assert(d.canal === PAINEL && /sem uma mais recente medida/.test(d.motivo ?? ''), 'dono em dois canais sem medida de um deles: painel, sem palpite', d);
+        db.close();
+    }
+
+    // Achado da 1ª retomada real (VPS, 10/12/2026 19:18): o vídeo pedido às 18:58 estava pronto, esperando a entrega no fim
+    // do objetivo, quando o reinício cortou o turno. A retomada recebeu só o texto do pedido: perdeu o complemento
+    // "Transcrição", refez a análise e perguntou o que a voz devia falar, em vez de entregar o vídeo.
+    console.log('\n=== S513-7 — a retomada recebe o que o turno já tinha recebido e produzido ===');
+    {
+        const db = new Database(':memory:');
+        const reinicio = new ReinicioDoProcesso(db as never);
+        let liberar: (() => void) | null = null;
+        let emTurno = false;
+        let ctxDoTurno: import('../../loop/agentLoopTypes').ChannelContext | undefined;
+        const orq = {
+            process: async (_u: string, _texto: string, _uid: string, ctx: import('../../loop/agentLoopTypes').ChannelContext) => {
+                emTurno = true;
+                ctxDoTurno = ctx;
+                await new Promise<void>((r) => { liberar = r; });
+                emTurno = false;
+                return 'pronto';
+            },
+            trySupplementActiveGoal: () => (emTurno ? { id: 'g-video' } : null),
+            guardarComplementoDoTurnoEmAndamento: () => false,
+            consumirComplementosSemGoal: () => [],
+            getGoalStore: () => ({ getRecentBySession: () => [], hasSupplements: () => false, consumeSupplements: () => [] }),
+        } as unknown as import('../../loop/GoalOrchestrator').GoalOrchestrator;
+        const { adapter } = adaptadorTelegramFalso();
+        const bus = new MessageBus({} as never, sessaoFalsa);
+        bus.registerAdapter(adapter);
+        bus.setGoalOrchestrator(orq);
+        bus.setRegistroDeTurnos(reinicio);
+        const ctx = { reply: async () => {} };
+
+        await bus.processMessage({ messageId: 'v1', channel: 'telegram', userId: 'u7', chatId: 'u7', type: 'text', text: 'faz a transição do vídeo com voz de fundo', rawContext: ctx });
+        await waitFor(() => liberar !== null);
+        await bus.processMessage({ messageId: 'v2', channel: 'telegram', userId: 'u7', chatId: 'u7', type: 'text', text: 'Transcrição', rawContext: ctx });
+        await sleep(50);
+        assert(typeof ctxDoTurno?.registroDoTurno?.arquivoPronto === 'function', 'o turno registrado recebe o anotador no ChannelContext', ctxDoTurno);
+        ctxDoTurno?.registroDoTurno?.arquivoPronto('video_voz.mp4');
+        ctxDoTurno?.registroDoTurno?.arquivoPronto('video_voz.mp4');          // repetido: conta uma vez
+        ctxDoTurno?.registroDoTurno?.arquivoPronto('capa.png');
+        ctxDoTurno?.registroDoTurno?.arquivoEntregue('capa.png');
+        ctxDoTurno?.registroDoTurno?.arquivoEntregue('legenda.srt');
+        reinicio.anotarComplemento('telegram', 'outra-pessoa', 'não é deste turno');
+
+        const [cortado] = reinicio.emAndamento();
+        assert(JSON.stringify(cortado?.fatos) === JSON.stringify({ complementos: ['Transcrição'], prontos: ['video_voz.mp4', 'capa.png'], entregues: ['capa.png', 'legenda.srt'] }),
+            'o registro guarda o complemento desta conversa e os arquivos prontos e entregues, sem repetição', cortado?.fatos);
+
+        const anterior = { iniciadoEm: new Date('2026-12-10T21:00:00Z'), desligadoEm: new Date('2026-12-10T22:18:07Z'), motivo: 'SIGINT' };
+        const { retomadas } = ReinicioDoProcesso.planoDaVolta(new Date('2026-12-10T22:18:21Z'), { canal: 'telegram', conversa: 'u7' }, anterior, [cortado]);
+        const texto = retomadas[0]?.texto ?? '';
+        assert(/\[COMPLEMENTOS: .*«Transcrição»/.test(texto), 'a retomada recebe o complemento mandado durante o turno', texto);
+        assert(/\[JÁ PRODUZIDO, AINDA NÃO ENTREGUE: .*video_voz\.mp4\..*entregue em vez de refazer/.test(texto) && !/NÃO ENTREGUE:[^\]]*capa\.png/.test(texto),
+            'a retomada sabe do vídeo pronto e não entregue (o que foi entregue depois de pronto não conta como pendente)', texto);
+        assert(/\[JÁ ENTREGUE ao usuário antes do reinício: capa\.png, legenda\.srt\. Não entregue de novo\.\]/.test(texto),
+            'a retomada sabe o que já foi entregue, para não repetir', texto);
+        assert(/^\[RETOMADA APÓS REINÍCIO: .*\] faz a transição do vídeo com voz de fundo$/m.test(texto), 'o pedido original continua inteiro na retomada', texto);
+
+        liberar!();
+        await waitFor(() => reinicio.emAndamento().length === 0);
+        reinicio.anotarArquivo(cortado.correlationId, 'pronto', 'depois.mp4');
+        assert(reinicio.emAndamento().length === 0, 'turno terminado: anotar depois não recria o registro');
+
+        const semFatos = ReinicioDoProcesso.fatoDaRetomada({ ...cortado, fatos: undefined }, 'x', new Date());
+        assert(!/COMPLEMENTOS|JÁ PRODUZIDO|JÁ ENTREGUE/.test(semFatos), 'turno sem nada anotado: a retomada fica como antes', semFatos);
+
+        // O GoalExecutionLoop é quem sabe que o arquivo ficou pronto (entrega adiada) ou foi entregue: confere a ligação.
+        const fonte = require('fs').readFileSync(path.join(__dirname, '../../loop/GoalExecutionLoop.ts'), 'utf8') as string;
+        const adiada = fonte.slice(fonte.indexOf('deferSendDocument: (args)'), fonte.indexOf('isDeferredArtifact: (filePath'));
+        assert(/registroDoTurno\?\.arquivoPronto\(fp\)/.test(adiada), 'GoalExecutionLoop: a entrega adiada anota o arquivo pronto');
+        const entrega = fonte.slice(fonte.indexOf('const trackArtifact = (fp: string) =>'), fonte.indexOf('const AUDIO_DELIVERED_KEY'));
+        assert(/registroDoTurno\?\.arquivoEntregue\(fp\)/.test(entrega), 'GoalExecutionLoop: a entrega registrada anota o arquivo entregue');
+        db.close();
+    }
+
+    // Banco criado antes desta revisão: a coluna `fatos` entra sem perder o turno que já estava lá.
+    console.log('\n=== S513-8 — banco antigo ganha a coluna dos fatos ===');
+    {
+        const db = new Database(':memory:');
+        db.exec(`CREATE TABLE turnos_em_andamento (correlation_id TEXT PRIMARY KEY, canal TEXT NOT NULL, usuario TEXT NOT NULL,
+            conversa TEXT NOT NULL, texto TEXT NOT NULL, metadata TEXT, iniciado_em TEXT NOT NULL, retomadas INTEGER NOT NULL DEFAULT 0)`);
+        db.prepare(`INSERT INTO turnos_em_andamento (correlation_id, canal, usuario, conversa, texto, iniciado_em) VALUES ('velho', 'telegram', 'u', 'u', 'pedido', ?)`)
+            .run(new Date().toISOString());
+        const r = new ReinicioDoProcesso(db as never);
+        r.anotarArquivo('velho', 'pronto', 'a.mp4');
+        const [t] = r.emAndamento();
+        assert(t?.texto === 'pedido' && t?.fatos?.prontos[0] === 'a.mp4', 'turno do banco antigo segue lá e recebe anotação', t);
         db.close();
     }
 

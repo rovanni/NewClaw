@@ -72,7 +72,8 @@ Hermes: não encontrei fonte que confirme aviso de reinício no canal. A decisã
 ## Riscos e limites conhecidos
 
 - **Efeito repetido.** Se algo já tinha saído antes da queda (um áudio, um arquivo), pode sair de novo. O agente recebe o
-  fato e a instrução de conferir. É o mesmo limite que o OpenClaw declara. A operadora aceitou o risco em D1.
+  fato e a instrução de conferir. É o mesmo limite que o OpenClaw declara. A operadora aceitou o risco em D1. Desde a
+  revisão de 11/12/2026, os arquivos entregues e prontos pelo objetivo vão como fato para a retomada (ver abaixo).
 - **Mensagens na fila** que ainda não tinham começado quando o processo caiu (só em memória, na
   `ConversationQueueManager`) não entram no registro e se perdem. O caso medido foi o turno em andamento.
 - **Texto fixo em pt-BR.** No desligamento não há turno de modelo para verbalizar no idioma configurado. É o gap
@@ -114,3 +115,79 @@ Pedido pelo painel, processo encerrado à força (`taskkill /F`) no meio do turn
 - **Não verificado no Windows:** o desligamento normal (SIGINT/SIGTERM). Fora de um console, o Windows não entrega esses
   sinais a um processo Node. A verificação fica para a primeira publicação na VPS: o próprio `newclaw update restart`
   manda SIGINT, e o Telegram da dona deve receber "Vou desligar agora" e "Voltei".
+
+## Publicação e primeira retomada real (10/12/2026)
+
+- PR #90 publicado nas 2 produções. Na VPS, o `newclaw update restart` mandou SIGINT. Os dois avisos saíram pelo Telegram,
+  com `falhas=0`.
+- No Windows, o reinício pelo PM2 não grava o desligamento: o log diz `sem desligamento registrado`. Lá sai só o
+  "Voltei", e o aviso de "vou desligar" não sai.
+- **Primeira retomada real (VPS, 19:18).** A publicação do PR #89 reiniciou o processo no meio de um pedido de vídeo com
+  voz de fundo, que rodava desde 18:58.
+  - Os avisos saíram (`turnos_no_meio=1`, `retomados=1`, `falhas=0`).
+  - O vídeo já estava pronto (`[DELIVERY-REGISTRY] status=deferred_registered`), esperando a entrega no fim do objetivo.
+  - A retomada recebeu só o texto do pedido. Faltaram duas coisas:
+    - o complemento que a pessoa mandou 7 s depois do pedido ("Transcrição"), que tinha entrado no turno;
+    - o vídeo pronto.
+  - O juiz de suficiência perguntou o que a voz devia falar, e o vídeo pronto nunca foi entregue.
+
+## Revisão (11/12/2026): a retomada recebe o que o turno já fez
+
+**Pergunta:** o que o turno cortado já tinha recebido e produzido?
+
+**Quem responde:** cada componente anota o que ele mesmo observou, no registro do turno (`turnos_em_andamento.fatos`, em
+JSON). O registro some junto com o turno quando o turno termina.
+
+- **Complemento:** `MessageBus`, no desvio do complemento (`trySupplementActiveGoal` e
+  `guardarComplementoDoTurnoEmAndamento`). Anota por canal e pessoa, porque a fila é serial por conversa.
+- **Arquivo pronto:** `GoalExecutionLoop.deferSendDocument`, a entrega adiada.
+- **Arquivo entregue:** `GoalExecutionLoop.trackArtifact`, o mesmo ponto que grava `sentArtifacts` no objetivo. A chave
+  sentinela do áudio (`__send_audio_delivered__`) fica de fora, porque não é arquivo.
+- **Ligação:** o `MessageBus` põe no `ChannelContext` um anotador do turno (`registroDoTurno`) só quando o turno está
+  registrado. Falha ao anotar só gera aviso no log e não derruba o turno.
+
+**Quem decide:** o agente, na retomada. Recebe os fatos, sem nenhuma entrega automática:
+
+- `[COMPLEMENTOS: …]`;
+- `[JÁ PRODUZIDO, AINDA NÃO ENTREGUE: …]`, pedindo para conferir se o arquivo existe e está completo antes de entregar;
+- `[JÁ ENTREGUE …]`.
+
+Um arquivo que ficou pronto e depois foi entregue conta só como entregue.
+
+**Por que não o objetivo (`GoalStore`):**
+
+- O objetivo cortado é abandonado no boot.
+- Os complementos e a entrega adiada vivem só na memória do processo. O que o objetivo grava no SQLite é só o que já foi
+  entregue (`sentArtifacts`).
+- Ler o objetivo exigiria juntar turno e objetivo pela sessão e pela hora, e o turno sem objetivo ficaria de fora.
+
+A cópia dos entregues no registro do turno é de outro consumidor (a retomada) e some com o turno.
+
+**Limites:**
+
+- Um arquivo mandado direto pelo AgentLoop sem objetivo (sem entrega adiada) não é anotado.
+- O texto da retomada cita o caminho como o turno o registrou (relativo ao workspace, em geral).
+- "Pronto" quer dizer registrado para a entrega adiada, não aprovado. Se a validação depois reprovar o arquivo e o
+  objetivo for refazê-lo, o registro continua dizendo "pronto". Por isso o fato pede para conferir se o arquivo existe e
+  está completo antes de entregar.
+
+**Testes:**
+
+- S513-7 e S513-8 (42 verificações no total).
+- Cada uma destas mutações reprova o teste:
+  - o `MessageBus` sem anotar o complemento;
+  - o `MessageBus` sem o anotador no `ChannelContext`;
+  - o `GoalExecutionLoop` sem anotar o arquivo pronto;
+  - a retomada sem tirar dos prontos o que já foi entregue;
+  - o registro anotando o mesmo arquivo duas vezes.
+
+**Teste real (instância isolada, Qwen4 local, 11/12/2026):**
+
+- Pedido pelo painel: "Crie um arquivo chamado poema_retomada.txt … e me envie o arquivo". Quinze segundos depois, o
+  complemento "Use rimas.", que foi guardado antes de o objetivo existir.
+- O processo foi encerrado à força logo depois de `deferred_registered`. O registro tinha
+  `{"complementos":["Use rimas."],"prontos":["poema_retomada.txt"],"entregues":[]}`.
+- A retomada recebeu os dois fatos. O agente listou o workspace, leu o arquivo (já com rimas, gravado antes da queda),
+  não o reescreveu (a hora do arquivo ficou a de antes da queda) e o entregou: `DELIVERY-REGISTRY status=delivered`.
+  Respondeu "o arquivo já estava criado no workspace e completo, então não foi necessário recriá-lo".
+- O registro de turnos ficou vazio.

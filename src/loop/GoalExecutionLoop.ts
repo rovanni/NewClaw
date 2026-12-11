@@ -2249,6 +2249,9 @@ export class GoalExecutionLoop {
             if (fp && !sentArtifacts.has(fp)) {
                 sentArtifacts.add(fp);
                 this.goalStore.update(currentGoal.id, { sentArtifacts: [...sentArtifacts] });
+                // ADR-050: entregue; a retomada depois de um reinício não entrega de novo. A chave sentinela do áudio
+                // (AUDIO_DELIVERED_KEY, "__...__") não é arquivo e não vai para o registro.
+                if (!fp.startsWith('__')) channelContext.registroDoTurno?.arquivoEntregue(fp);
             }
         };
         // send_audio não tem file_path estável (cada chamada gera um mp3/ogg temporário com
@@ -2940,6 +2943,8 @@ export class GoalExecutionLoop {
                     deferredSendArgsMap.set(key, args);
                     deferredSendArgs.push(args);
                     log.info(`[DELIVERY-REGISTRY] artifact="${fp}" status=deferred_registered`);
+                    // ADR-050: pronto e esperando a entrega; se um reinício cortar o turno, a retomada sabe que existe.
+                    if (fp) channelContext.registroDoTurno?.arquivoPronto(fp);
                 },
                 isDeferredArtifact: (filePath: string) => {
                     return deferredSendArgsMap.has(filePath);
