@@ -12,7 +12,7 @@ import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { errorMessage } from '../shared/errors';
 import { decodeHtmlEntities } from '../shared/htmlEntities';
 import { DDG_RESULT_LINK_CLASS } from '../shared/duckduckgoLite';
-import { descreverFalha, exigirHttp200 } from '../shared/fonteDeBusca';
+import { descreverFalha, exigirHttp200, registrarDesfechoDaFonte } from '../shared/fonteDeBusca';
 import { extractStaticContent, extractTitle as extractPageTitle, fetchViaJina as fetchPageViaJina } from '../shared/pageContentReader';
 
 const execFileAsync = promisify(execFile);
@@ -90,14 +90,18 @@ export class WebNavigateTool implements ToolExecutor {
         // resultados. O 202 do desafio anti-robô do DuckDuckGo passava em `resp.ok` e saía como
         // "Resultados encontrados: 0" — falha da fonte relatada como busca sem resultado.
         let html: string;
+        const inicio = Date.now();
         try {
             html = await this.fetchHtml(searchUrl, exigirHttp200);
         } catch (error) {
+            registrarDesfechoDaFonte({ ferramenta: 'web_navigate', fonte: 'DuckDuckGo', respondeu: false, resultados: 0, falha: descreverFalha(error), ms: Date.now() - inicio });
             // Sem a query no texto: os padrões de retentativa do ProactiveRecovery (/timeout/, /429/,
             // /network/) leem esta mensagem, e uma palavra da busca não pode parecer erro transitório.
             throw new Error(`Busca indisponivel: DuckDuckGo Lite falhou (${descreverFalha(error)}); nenhuma lista de resultados foi obtida.`);
         }
-        const results = this.extractSearchResults(html).slice(0, 6);
+        const encontrados = this.extractSearchResults(html);
+        registrarDesfechoDaFonte({ ferramenta: 'web_navigate', fonte: 'DuckDuckGo', respondeu: true, resultados: encontrados.length, ms: Date.now() - inicio });
+        const results = encontrados.slice(0, 6);
         const browserDump = await this.getTextView(searchUrl, html, Math.floor(maxChars * 0.45));
 
         const lines: string[] = [];
