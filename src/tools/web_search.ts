@@ -6,7 +6,7 @@
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { decodeHtmlEntities } from '../shared/htmlEntities';
 import { DDG_RESULT_LINK_CLASS, DDG_RESULT_SNIPPET_CLASS } from '../shared/duckduckgoLite';
-import { descreverFalha, exigirHttp200 } from '../shared/fonteDeBusca';
+import { descreverFalha, exigirHttp200, registrarDesfechoDaFonte } from '../shared/fonteDeBusca';
 import { readPageContent } from '../shared/pageContentReader';
 
 
@@ -158,18 +158,23 @@ export class WebSearchTool implements ToolExecutor {
             fontes.push({ fonte: 'SearXNG', buscar: () => this.searXNG(query, maxResults) });
         }
 
-        const settled = await Promise.allSettled(fontes.map(f => f.buscar()));
+        // Duração de cada fonte medida por ela mesma (as fontes correm em paralelo).
+        const duracoes: number[] = fontes.map(() => 0);
+        const settled = await Promise.allSettled(fontes.map(async (f, i) => {
+            const inicio = Date.now();
+            try { return await f.buscar(); } finally { duracoes[i] = Date.now() - inicio; }
+        }));
 
         const candidates: SearchCandidate[] = [];
         const desfechos: DesfechoDaFonte[] = [];
         settled.forEach((result, i) => {
             const fonte = fontes[i].fonte;
-            if (result.status === 'fulfilled') {
-                candidates.push(...result.value);
-                desfechos.push({ fonte, respondeu: true, resultados: result.value.length });
-            } else {
-                desfechos.push({ fonte, respondeu: false, resultados: 0, falha: descreverFalha(result.reason) });
-            }
+            const desfecho: DesfechoDaFonte = result.status === 'fulfilled'
+                ? { fonte, respondeu: true, resultados: result.value.length }
+                : { fonte, respondeu: false, resultados: 0, falha: descreverFalha(result.reason) };
+            if (result.status === 'fulfilled') candidates.push(...result.value);
+            desfechos.push(desfecho);
+            registrarDesfechoDaFonte({ ferramenta: 'web_search', ...desfecho, ms: duracoes[i] });
         });
 
         return { candidates, desfechos };

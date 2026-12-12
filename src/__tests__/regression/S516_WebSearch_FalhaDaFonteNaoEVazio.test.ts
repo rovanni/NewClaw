@@ -23,7 +23,9 @@
  *  S516-5  provedor isolado: 202 rejeita; 200 vazio devolve [];
  *  S516-6  fonte que falha numa rodada e responde na seguinte não fica relatada como falha;
  *  S516-7  `web_navigate` action=search: a mesma regra (shared/fonteDeBusca.ts) — 202 do DuckDuckGo e
- *          falha de rede saem como falha com o fato, não como "Resultados encontrados: 0".
+ *          falha de rede saem como falha com o fato, não como "Resultados encontrados: 0";
+ *  S516-8  log: uma linha `[WEB_SEARCH]` por fonte consultada, também quando a busca TEM resultado
+ *          (caso que sumia do log: a linha `[TOOL]` corta a resposta em 200 caracteres), sem a consulta.
  *
  * REGRESSÃO SE: algum provedor (web_search ou a busca do web_navigate) voltar a engolir erro/status
  * ≠ 200 como lista vazia, ou a mensagem sem resultado voltar a dizer "nenhum resultado" sem separar
@@ -82,6 +84,18 @@ function ehDoDominio(url: string, dominio: string): boolean {
 /** URLs presentes no texto, para conferir um resultado por igualdade e não por trecho. */
 function urlsNoTexto(texto: string): string[] {
     return (texto.match(/https?:\/\/[^\s<>"'()\]]+/g) ?? []).map((u) => u.replace(/[.,;:]+$/, ''));
+}
+
+/** Captura o que o AppLogger escreve (stdout/console) enquanto `fn` roda. */
+async function capturarLog(fn: () => Promise<unknown>): Promise<string[]> {
+    const linhas: string[] = [];
+    const originais = { log: console.log, info: console.info, warn: console.warn, out: process.stdout.write.bind(process.stdout) };
+    const capturar = (...a: unknown[]) => { linhas.push(a.map(String).join(' ')); };
+    console.log = console.info = console.warn = capturar;
+    (process.stdout as any).write = (chunk: unknown) => { linhas.push(String(chunk)); return true; };
+    try { await fn(); }
+    finally { console.log = originais.log; console.info = originais.info; console.warn = originais.warn; (process.stdout as any).write = originais.out; }
+    return linhas.join('\n').split('\n').filter(l => l.includes('[WEB_SEARCH]'));
 }
 
 function porFonte(bing: Resposta, ddg: Resposta, wiki: Resposta): Roteador {
@@ -229,6 +243,34 @@ async function main(): Promise<void> {
                 assert(r.success === false && erro.includes('Busca indisponivel') && erro.includes('fetch failed (ENOTFOUND)'),
                     'falha de rede sai como busca indisponível, com o código da causa', erro);
             } finally { restaurar(); }
+        }
+
+        console.log('\n=== S516-8 — log: uma linha [WEB_SEARCH] por fonte, também quando há resultado ===');
+        {
+            const restaurar = instalarFetch(porFonte(
+                { status: 200, body: RSS_COM_ITEM },
+                { status: 202, body: DDG_DESAFIO },
+                { status: 200, body: WIKI_VAZIO },
+            ));
+            let r: { success: boolean } = { success: false };
+            let linhas: string[] = [];
+            try {
+                linhas = await capturarLog(async () => { r = await tool.execute({ query: 'consulta-secreta-xyz', read_pages: false }); });
+            } finally { restaurar(); }
+            assert(r.success === true, 'a busca teve resultado (caso que sumia do log)', r);
+            const ddg = linhas.filter(l => l.includes('ferramenta=web_search fonte=DuckDuckGo '));
+            assert(ddg.length === 1 && /respondeu=nao resultados=0 falha="HTTP 202" ms=\d+/.test(ddg[0]),
+                'DuckDuckGo: respondeu=nao, falha="HTTP 202" e a duração', linhas);
+            assert(linhas.some(l => /ferramenta=web_search fonte=Bing_News respondeu=sim resultados=1 ms=\d+/.test(l)), 'Bing News: respondeu=sim resultados=1', linhas);
+            assert(linhas.some(l => /ferramenta=web_search fonte=Wikipedia respondeu=sim resultados=0 ms=\d+/.test(l)), 'Wikipedia: respondeu=sim resultados=0', linhas);
+            assert(linhas.every(l => !l.includes('consulta-secreta-xyz')), 'a consulta não vai para a linha da fonte', linhas);
+
+            const restaurarNav = instalarFetch(porFonte({ erro: new Error('n/a') }, { status: 202, body: DDG_DESAFIO }, { erro: new Error('n/a') }));
+            try {
+                linhas = await capturarLog(() => new WebNavigateTool().execute({ action: 'search', query: 'qualquer' }));
+            } finally { restaurarNav(); }
+            assert(linhas.length === 1 && /ferramenta=web_navigate fonte=DuckDuckGo respondeu=nao resultados=0 falha="HTTP 202" ms=\d+/.test(linhas[0]),
+                'web_navigate: a mesma linha, com ferramenta=web_navigate', linhas);
         }
     } finally {
         for (const [k, v] of Object.entries(envOriginal)) {
