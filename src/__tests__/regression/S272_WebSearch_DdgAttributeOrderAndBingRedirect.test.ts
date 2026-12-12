@@ -39,6 +39,10 @@
  *   resultado real (`<a class='result-link'>` seguinte) ou fim do documento — nunca um número
  *   chutado maior no lugar do antigo, que teria o mesmo problema para snippets ainda mais longos.
  *
+ * 12/12/2026: o web_search.ts deixou de consultar o DuckDuckGo direto (HTTP 202 em todas as rodadas
+ * medidas na VPS). S272-1 e S272-1b, que testavam o parser do web_search, saíram com o código; o
+ * parser que sobra é o do web_navigate.ts (S272-2), e o S272-3 passou a cobrar a ausência no web_search.
+ *
  * Este teste usa HTML REAL capturado do DuckDuckGo Lite (não um HTML sintético "fácil de casar")
  * para não repetir o erro que permitiu o bug original: um teste sintético que já assume a forma
  * que o parser espera não pega uma regressão de ordem/aspas.
@@ -93,41 +97,6 @@ const DDG_LITE_HTML_REAL = `
 </table></form></body></html>
 `;
 
-// Mesma estrutura, mas com um snippet LONGO no primeiro resultado — texto real observado do
-// DuckDuckGo (~350 chars) cujo `</td>` de fechamento cai além dos 600 chars que a janela antiga
-// (fixa) usava, e um segundo resultado logo em seguida, para provar que o limite estrutural novo
-// (até o próximo `<a class='result-link'>`) nem trunca o snippet longo nem vaza para o snippet do
-// resultado seguinte.
-const LONG_SNIPPET_TEXT = 'DeepSeek Harness (dsh) is DeepSeek\'s open-source agent harness, released as a v0.1 developer preview. It runs as a coding agent with a browser-based Web UI and a headless mode, and it is model-agnostic, so users are not locked into any single vendor\'s models for their agentic workflows. The architecture follows a micro-kernel design where models, tools, sessions, sandboxes, storage, loops, scheduling, and the UI are all independent, swappable plugins — everything is a plugin, nothing is hardwired into the core runtime itself.';
-const DDG_LITE_HTML_LONG_SNIPPET = `
-<html><body><form><table>
-<tr>
-    <td valign="top">1.&nbsp;</td>
-    <td>
-        <a rel="nofollow" href="https://deepseekharness.io/" class='result-link'>DeepSeek Harness</a>
-    </td>
-</tr>
-<tr>
-    <td>&nbsp;&nbsp;&nbsp;</td>
-    <td class='result-snippet'>
-        <b>${LONG_SNIPPET_TEXT}</b>
-    </td>
-</tr>
-<tr>
-    <td valign="top">2.&nbsp;</td>
-    <td>
-        <a rel="nofollow" href="https://github.com/deepseek-ai/deepseek-harness" class='result-link'>GitHub - deepseek-ai/deepseek-harness</a>
-    </td>
-</tr>
-<tr>
-    <td>&nbsp;&nbsp;&nbsp;</td>
-    <td class='result-snippet'>
-        Segundo resultado — não deve aparecer no snippet do primeiro.
-    </td>
-</tr>
-</table></form></body></html>
-`;
-
 // Mock mínimo de fetch — devolve o HTML real capturado, sem tocar a rede no teste de regressão.
 function mockFetchOnce(responseBody: string, ok = true) {
     const original = global.fetch;
@@ -141,42 +110,6 @@ function mockFetchOnce(responseBody: string, ok = true) {
 
 async function main(): Promise<void> {
 
-console.log('\n=== S272-1 — WebSearchTool.duckDuckGo() extrai resultados de HTML real (href antes de class, aspas simples) ===');
-{
-    const restore = mockFetchOnce(DDG_LITE_HTML_REAL);
-    try {
-        const tool = new (WebSearchTool as any)();
-        const results = await tool.duckDuckGo('kubernetes', 5);
-        assert(results.length === 2, `extrai os 2 resultados do HTML real (recebeu ${results.length})`, results);
-        assert(results[0]?.url === 'https://kubernetes.io/', 'URL do primeiro resultado correta', results[0]);
-        assert(results[0]?.title === 'Kubernetes', 'título do primeiro resultado correto', results[0]);
-        assert(results[0]?.snippet.includes('open source system'), 'snippet do primeiro resultado foi associado corretamente', results[0]);
-        assert(results[1]?.url === 'https://kubernetes.io/docs/home/', 'URL do segundo resultado correta', results[1]);
-    } finally {
-        restore();
-    }
-}
-
-console.log('\n=== S272-1b — snippet longo (>600 chars até o fechamento) não fica vazio, e não vaza para o próximo resultado ===');
-{
-    const restore = mockFetchOnce(DDG_LITE_HTML_LONG_SNIPPET);
-    try {
-        const tool = new (WebSearchTool as any)();
-        const results = await tool.duckDuckGo('deepseek harness', 5);
-        assert(results.length === 2, `extrai os 2 resultados (recebeu ${results.length})`, results);
-        assert(
-            results[0]?.snippet.length > 0,
-            `snippet do primeiro resultado NÃO fica vazio mesmo sendo longo (${results[0]?.snippet.length ?? 0} chars) — a janela fixa antiga de 600 chars cortaria antes do fechamento`,
-            results[0],
-        );
-        assert(results[0]?.snippet.includes('micro-kernel design'), 'snippet do primeiro resultado veio completo, incluindo o trecho final', results[0]);
-        assert(!results[0]?.snippet.includes('Segundo resultado'), 'snippet do primeiro resultado NÃO vazou o texto do segundo resultado', results[0]);
-        assert(results[1]?.snippet.includes('Segundo resultado'), 'snippet do segundo resultado foi associado a ELE, não perdido', results[1]);
-    } finally {
-        restore();
-    }
-}
-
 console.log('\n=== S272-2 — WebNavigateTool (extractSearchResults, método privado) extrai do mesmo HTML real ===');
 {
     const tool = new (WebNavigateTool as any)();
@@ -186,11 +119,13 @@ console.log('\n=== S272-2 — WebNavigateTool (extractSearchResults, método pri
     assert(results[0]?.text === 'Kubernetes', 'texto do primeiro link correto', results[0]);
 }
 
-console.log('\n=== S272-3 — Single Authoritative Knowledge: os dois consumidores importam a MESMA constante de classe, não duas cópias ===');
+console.log('\n=== S272-3 — Single Authoritative Knowledge: o consumidor do parser importa a constante de shared/, sem cópia ===');
 {
     const webSearchSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'tools', 'web_search.ts'), 'utf-8');
     const webNavigateSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'tools', 'web_navigate.ts'), 'utf-8');
-    assert(/import \{ DDG_RESULT_LINK_CLASS,? ?[^}]*\} from '\.\.\/shared\/duckduckgoLite'/.test(webSearchSrc), 'web_search.ts importa DDG_RESULT_LINK_CLASS de shared/duckduckgoLite');
+    // Desde 12/12/2026 o web_search.ts não consulta mais o DuckDuckGo direto (HTTP 202 em todas as
+    // rodadas medidas na VPS): o único consumidor do parser é o web_navigate.ts.
+    assert(!/duckduckgo/i.test(webSearchSrc.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')), 'web_search.ts não consulta nem importa nada do DuckDuckGo (fora de comentários; URLs em código continuam contando)');
     assert(/import \{ DDG_RESULT_LINK_CLASS \} from '\.\.\/shared\/duckduckgoLite'/.test(webNavigateSrc), 'web_navigate.ts importa DDG_RESULT_LINK_CLASS de shared/duckduckgoLite');
     assert(!/class="result-link"/.test(webSearchSrc), 'web_search.ts não tem mais o literal de aspas duplas fixo (bug original)');
     assert(!/class="result-link"/.test(webNavigateSrc), 'web_navigate.ts não tem mais o literal de aspas duplas fixo (bug original)');

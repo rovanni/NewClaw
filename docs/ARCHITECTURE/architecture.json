@@ -14508,7 +14508,7 @@
    "layer": "Tools",
    "path": "src/tools/web_search.ts",
    "loc": 502,
-   "responsibility": "Implements 'web_search' ToolExecutor: multi-round, multi-provider web search (Bing News RSS, DuckDuckGo Lite, Wikipedia pt-BR API, Google Custom Search when configured, SearXNG local/remote) with candidate dedup/ranking (domain boosts for docs/crypto sources, real-time-query penalty for Wikipedia), optional top-page content reading (direct fetch + readability-style HTML stripping, with Jina AI Reader as a JS-rendering fallback), and a synthesized text report instructing the LLM to cross-reference sources.",
+   "responsibility": "Implements 'web_search' ToolExecutor: multi-round, multi-provider web search (Bing News RSS, Wikipedia pt-BR API, Google Custom Search when configured, SearXNG local/remote) with candidate dedup/ranking (domain boosts for docs/crypto sources, real-time-query penalty for Wikipedia), optional top-page content reading (direct fetch + readability-style HTML stripping, with Jina AI Reader as a JS-rendering fallback), and a synthesized text report instructing the LLM to cross-reference sources.",
    "interfaces_implemented": [
     "ToolExecutor"
    ],
@@ -14538,7 +14538,7 @@
    "risks": [
     "Sends every URL/page-read request to a third-party proxy (r.jina.ai) as a fallback, which means page content (and implicitly search queries/URLs) leaves the local environment even for 'local' searches",
     "HTML extraction (extractReadableContent) is regex-based tag stripping, not a real HTML parser — fragile to malformed/unusual markup and no protection beyond isBoilerplate() keyword filtering against scraped ads/nav content leaking into synthesis",
-    "Relies on several free/scraped endpoints (DuckDuckGo Lite HTML scraping, Bing News RSS, unofficial searx.be) that can break or rate-limit without notice; failures are swallowed into empty arrays with only a generic note"
+    "Relies on several free/scraped endpoints (Bing News RSS, unofficial searx.be) that can break or rate-limit without notice; failures are swallowed into empty arrays with only a generic note"
    ],
    "confidence": "high"
   },

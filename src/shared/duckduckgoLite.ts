@@ -1,6 +1,8 @@
 /**
  * duckduckgoLite — fragmentos de parsing compartilhados por quem faz scraping de
- * `lite.duckduckgo.com/lite/` (web_search.ts e web_navigate.ts).
+ * `lite.duckduckgo.com/lite/`. Hoje só o web_navigate.ts (action=search) o usa: o web_search.ts
+ * deixou de consultar o DuckDuckGo direto em 12/12/2026 (HTTP 202 em todas as rodadas medidas na
+ * VPS; a busca geral passa pelo SearXNG próprio).
  *
  * Achado real (26/08/2026, campanha "Web Search Coverage & Evidence Quality"): o regex de ambos
  * os consumidores buscava `class="result-link"` (aspas duplas), mas o HTML real do DuckDuckGo
