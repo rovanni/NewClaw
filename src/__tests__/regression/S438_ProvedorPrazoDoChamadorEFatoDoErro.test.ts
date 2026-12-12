@@ -72,7 +72,8 @@ async function main(): Promise<void> {
         assert(!/Verifique se o serviço está em execução e acessível/.test(pf), 'sem a orientação fixa "verifique se o serviço está em execução"');
         assert(/Resposta da última tentativa: \$\{mascararSegredos\(/.test(pf), 'a última resposta do provedor entra na mensagem, com segredos mascarados');
         const op = fs.readFileSync(path.join(process.cwd(), 'src', 'core', 'OllamaProvider.ts'), 'utf-8');
-        assert(/throw new Error\(`Ollama API error: \$\{response\.status\}\$\{explicacao \? ` — \$\{explicacao\}` : ''\}`\)/.test(op),
+        // S517 (12/12/2026): o erro passou a sair com `httpStatus` como campo (`throw Object.assign(new Error(…), …)`); a mensagem é a mesma.
+        assert(/new Error\(`Ollama API error: \$\{response\.status\}\$\{explicacao \? ` — \$\{explicacao\}` : ''\}`\)/.test(op),
             'o erro do Ollama mantém o prefixo "Ollama API error: <status>" e acrescenta a explicação do servidor');
     }
 

@@ -311,7 +311,8 @@ export class OllamaProvider implements ILLMProvider {
             let explicacao = '';
             try { explicacao = String(await response.text()).replace(/\s+/g, ' ').trim().slice(0, 200); } catch { /* sem corpo legível */ }
             log.error(`[${streamId}] [STREAM] HTTP ${response.status}${explicacao ? ` — ${explicacao}` : ''}`);
-            throw new Error(`Ollama API error: ${response.status}${explicacao ? ` — ${explicacao}` : ''}`);
+            // O status vai também como campo: quem decide o que fazer com ele (ProviderFactory) lê o número, não o texto.
+            throw Object.assign(new Error(`Ollama API error: ${response.status}${explicacao ? ` — ${explicacao}` : ''}`), { httpStatus: response.status });
         }
 
         const body = response.body;
