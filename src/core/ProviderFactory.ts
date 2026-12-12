@@ -369,7 +369,14 @@ export class ProviderFactory {
                     // sem conteúdo (validação real, 21/10/2026, modelo local) — a velocidade saía, mas de uma amostra pequena.
                     undefined, modelo, { diag: { component: 'MedicaoDeVelocidade', role: 'sonda' }, limiteDeSaidaTokens: 128 });
                 const v = medidorDoProcesso.velocidade(modelo, 'padrao');
-                log.info(`[MEDICAO] modelo=${modelo} sem velocidade medida — sonda ${r.status}; ${v.geracao ? `geração ${v.geracao.toFixed(1)} tok/s${v.leitura ? `, leitura ${v.leitura.toFixed(0)} tok/s` : ''}` : 'o provedor não informou os tempos (segue sem medição)'}`);
+                // A sonda que FALHOU diz o que o provedor respondeu — antes dizia "o provedor não informou os tempos" também
+                // para um 404 (modelo sem os arquivos) ou um `fetch failed` (Ollama ainda subindo), escondendo a causa.
+                const resultado = v.geracao
+                    ? `geração ${v.geracao.toFixed(1)} tok/s${v.leitura ? `, leitura ${v.leitura.toFixed(0)} tok/s` : ''}`
+                    : r.status === 'success'
+                        ? 'o provedor respondeu sem informar os tempos (segue sem medição)'
+                        : `a chamada falhou (segue sem medição): ${mascararSegredos(r.attempts[r.attempts.length - 1]?.errorMessage ?? 'sem mensagem de erro').replace(/\s+/g, ' ').slice(0, 200)}`;
+                log.info(`[MEDICAO] modelo=${modelo} sem velocidade medida — sonda ${r.status}; ${resultado}`);
             } catch (e) {
                 log.warn(`[MEDICAO] modelo=${modelo} — a sonda falhou: ${String(e).slice(0, 160)}`);
             }
@@ -470,6 +477,10 @@ export class ProviderFactory {
         // tentativa, na repetição e na refação sem streaming, ~6 min por pedido. Em sombra por padrão (registra e mede o
         // que a repetição rende); com CORTE_PELO_LIMITE_SEM_REPETIR=1, não repete nem refaz sem streaming.
         let cortePeloLimiteEm: number | undefined;
+        // O servidor respondeu 404 (modelo não encontrado nele) em TODA tentativa por streaming: a refação sem streaming pede o
+        // mesmo modelo ao mesmo servidor e recebe o mesmo 404 (produção Windows, 11/12/2026: modelo com a ficha e sem os
+        // arquivos — `model "…" not found, try pulling it first` nas duas). Não é falha de transporte; não há refação.
+        let respostas404 = 0;
         const naoRepetirCorte = process.env.CORTE_PELO_LIMITE_SEM_REPETIR === '1';
         const sombraDoCorteDeuResposta = (onde: string) => {
             if (cortePeloLimiteEm !== undefined) log.info(`[${requestId}] [CORTE-LIMITE-SOMBRA] ${onde} depois do corte DEU resposta (${Date.now() - cortePeloLimiteEm} ms após o corte) — a regra nova teria perdido esta`);
@@ -771,6 +782,7 @@ export class ProviderFactory {
                     // repete a espera. Produção, 07/10: RiskAnalyzer pediu 60 s e gastou 192 s (2 tentativas por streaming
                     // + refação sem streaming, todas no prazo). Conexão/atividade travada, rede e resposta vazia seguem
                     // retentáveis como antes.
+                    if ((error as { httpStatus?: unknown })?.httpStatus === 404) respostas404++;
                     const prazoDestaTentativa = prazoDaTentativaEsgotado || (error as { deadlineExceeded?: boolean })?.deadlineExceeded === true;
                     if (prazoDestaTentativa) prazoEsgotado = true;
                     const cortadoPeloLimite = (error as { cortadoPeloLimite?: boolean })?.cortadoPeloLimite === true;
@@ -815,7 +827,12 @@ export class ProviderFactory {
         if (semRefacaoPeloCorte) {
             log.info(`[${requestId}] [CORTE-LIMITE] sem refação sem streaming (mesmo modelo, mesmo limite de saída)`);
         }
-        if (!prazoEsgotado && !semRefacaoPeloCorte && podeTentarNaoStreaming && attemptLog.every(a => a.status === 'timeout' || a.status === 'error')) {
+        // Toda tentativa registrada até aqui é por streaming (a refação vem depois): todas precisam ter sido 404.
+        const modeloNaoEncontrado = attemptLog.length > 0 && respostas404 === attemptLog.length;
+        if (modeloNaoEncontrado && podeTentarNaoStreaming) {
+            log.info(`[${requestId}] O servidor respondeu 404 em todas as tentativas — sem refação sem streaming (mesmo modelo, mesmo servidor)`);
+        }
+        if (!prazoEsgotado && !semRefacaoPeloCorte && !modeloNaoEncontrado && podeTentarNaoStreaming && attemptLog.every(a => a.status === 'timeout' || a.status === 'error')) {
             const sharedOllama = this.providers.get('ollama');
             // O fallback sem streaming respeita o MODELO que o chamador pediu, como o streaming já respeita
             // (linha do `getProviderWithModel` acima). Antes ele usava a instância compartilhada, com o modelo
