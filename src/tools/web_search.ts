@@ -6,6 +6,7 @@
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { decodeHtmlEntities } from '../shared/htmlEntities';
 import { DDG_RESULT_LINK_CLASS, DDG_RESULT_SNIPPET_CLASS } from '../shared/duckduckgoLite';
+import { descreverFalha, exigirHttp200 } from '../shared/fonteDeBusca';
 import { readPageContent } from '../shared/pageContentReader';
 
 
@@ -26,7 +27,20 @@ interface SearchOptions {
 
 interface SearchRoundResult {
     candidates: SearchCandidate[];
-    notes: string[];
+    desfechos: DesfechoDaFonte[];
+}
+
+/** O que uma fonte consultada fez numa rodada: respondeu (com N resultados) ou falhou (e por quê). */
+interface DesfechoDaFonte {
+    fonte: string;
+    respondeu: boolean;
+    resultados: number;
+    falha?: string;
+}
+
+interface FonteDeBusca {
+    fonte: string;
+    buscar: () => Promise<SearchCandidate[]>;
 }
 
 interface ReadablePage {
@@ -59,12 +73,12 @@ export class WebSearchTool implements ToolExecutor {
 
         const rounds = this.buildQueryPlan(query, options.navigationRounds);
         const allCandidates: SearchCandidate[] = [];
-        const notes: string[] = [];
+        const desfechos: DesfechoDaFonte[] = [];
 
         for (const roundQuery of rounds) {
             const round = await this.searchRound(roundQuery, options.maxResults);
             allCandidates.push(...round.candidates);
-            notes.push(...round.notes);
+            desfechos.push(...round.desfechos);
 
             const uniqueCount = this.deduplicateCandidates(allCandidates).length;
             if (uniqueCount >= Math.max(options.maxResults, options.maxSources + 1)) break;
@@ -72,17 +86,14 @@ export class WebSearchTool implements ToolExecutor {
 
         const deduped = this.rankCandidates(this.deduplicateCandidates(allCandidates), query).slice(0, Math.max(options.maxResults * 2, options.maxSources + 2));
         if (deduped.length === 0) {
-            return {
-                success: false,
-                output: '',
-                error: `Nenhum resultado encontrado para "${query}". Tente simplificar ou especificar melhor a busca.`
-            };
+            return { success: false, output: '', error: this.descreverBuscaSemResultado(query, desfechos) };
         }
 
         const pages = options.readPages
             ? await this.readTopPages(deduped, options.maxSources)
             : [];
 
+        const notes = [...this.falhasSemResposta(desfechos)].map(([fonte, falha]) => `Fonte falhou: ${fonte}: ${falha}`);
         const output = this.formatOutput(query, deduped.slice(0, options.maxResults), pages, notes);
         return { success: true, output };
     }
@@ -120,59 +131,109 @@ export class WebSearchTool implements ToolExecutor {
         return [...new Set(plan)];
     }
 
+    /**
+     * Consulta, em paralelo, só as fontes que de fato serão consultadas — Google e SearXNG entram
+     * apenas quando configurados. Cada provedor LANÇA quando a fonte não entregou uma lista de
+     * resultados (HTTP diferente de 200, rede, tempo esgotado, corpo ilegível) e devolve `[]` só
+     * quando a fonte respondeu e a lista veio vazia.
+     *
+     * Achado real (VPS, 11/12/2026 08:54): duas buscas seguidas voltaram "Nenhum resultado
+     * encontrado" em menos de 1 s. Medido na mesma hora, da VPS e do Windows: o DuckDuckGo Lite
+     * respondia HTTP 202 com uma página de desafio anti-robô; Bing News e Wikipedia respondiam 200
+     * com zero itens. Todo provedor tinha `catch { return [] }` e `if (!resp.ok) return []` (202
+     * passa em `ok`), então falha e lista vazia eram o mesmo `[]`, o `Promise.allSettled` abaixo
+     * nunca via uma rejeição, e a ferramenta afirmava "nenhum resultado" quando a fonte principal
+     * nem tinha buscado (NUNCA_ADIVINHAR: falha se relata como falha).
+     */
     private async searchRound(query: string, maxResults: number): Promise<SearchRoundResult> {
-        const notes: string[] = [];
-        const providers = await Promise.allSettled([
-            this.bingNewsRss(query, maxResults),
-            this.duckDuckGo(query, maxResults),
-            this.wikipediaSearch(query, maxResults),
-            this.googleSearch(query, maxResults),
-            this.searXNG(query, maxResults)
-        ]);
-
-        const candidates: SearchCandidate[] = [];
-        for (const result of providers) {
-            if (result.status === 'fulfilled') {
-                candidates.push(...result.value);
-            } else {
-                notes.push(`Fonte falhou: ${result.reason instanceof Error ? result.reason.message : 'erro desconhecido'}`);
-            }
+        const fontes: FonteDeBusca[] = [
+            { fonte: 'Bing News', buscar: () => this.bingNewsRss(query, maxResults) },
+            { fonte: 'DuckDuckGo', buscar: () => this.duckDuckGo(query, maxResults) },
+            { fonte: 'Wikipedia', buscar: () => this.wikipediaSearch(query, maxResults) },
+        ];
+        if (this.googleCredentials()) {
+            fontes.push({ fonte: 'Google Custom Search', buscar: () => this.googleSearch(query, maxResults) });
+        }
+        if (this.searxngEndpoint((process.env.SEARXNG_URL || '').trim())) {
+            fontes.push({ fonte: 'SearXNG', buscar: () => this.searXNG(query, maxResults) });
         }
 
-        return { candidates, notes };
+        const settled = await Promise.allSettled(fontes.map(f => f.buscar()));
+
+        const candidates: SearchCandidate[] = [];
+        const desfechos: DesfechoDaFonte[] = [];
+        settled.forEach((result, i) => {
+            const fonte = fontes[i].fonte;
+            if (result.status === 'fulfilled') {
+                candidates.push(...result.value);
+                desfechos.push({ fonte, respondeu: true, resultados: result.value.length });
+            } else {
+                desfechos.push({ fonte, respondeu: false, resultados: 0, falha: descreverFalha(result.reason) });
+            }
+        });
+
+        return { candidates, desfechos };
+    }
+
+    /**
+     * Fontes que falharam em todas as rodadas em que foram consultadas, com a primeira falha
+     * observada. Uma fonte que falhou numa rodada e respondeu em outra não entra: ela respondeu.
+     */
+    private falhasSemResposta(desfechos: DesfechoDaFonte[]): Map<string, string> {
+        const responderam = new Set(desfechos.filter(d => d.respondeu).map(d => d.fonte));
+        const falhas = new Map<string, string>();
+        for (const d of desfechos) {
+            if (!d.respondeu && d.falha && !responderam.has(d.fonte) && !falhas.has(d.fonte)) {
+                falhas.set(d.fonte, d.falha);
+            }
+        }
+        return falhas;
+    }
+
+    /**
+     * Sem resultado nenhum: diz o que cada fonte fez. "Nenhum resultado" só vale para as fontes que
+     * responderam; as que falharam aparecem como falha, com o motivo observado.
+     */
+    private descreverBuscaSemResultado(query: string, desfechos: DesfechoDaFonte[]): string {
+        const responderam = [...new Set(desfechos.filter(d => d.respondeu).map(d => d.fonte))];
+        const falhas = this.falhasSemResposta(desfechos);
+        const listaFalhas = [...falhas].map(([fonte, falha]) => `${fonte}: ${falha}`).join('; ');
+
+        if (responderam.length === 0) {
+            return `Busca na web indisponível para "${query}": nenhuma fonte respondeu. Falhas: ${listaFalhas}.`;
+        }
+        const base = `Nenhum resultado para "${query}" nas fontes que responderam (${responderam.join(', ')}).`;
+        return falhas.size > 0
+            ? `${base} Fontes que falharam (sem lista de resultados): ${listaFalhas}.`
+            : `${base} Tente simplificar ou especificar melhor a busca.`;
     }
 
 
     private async bingNewsRss(query: string, maxResults: number): Promise<SearchCandidate[]> {
-        try {
-            const searchUrl = "https://www.bing.com/news/search?q=" + encodeURIComponent(query) + "&format=rss";
-            const resp = await fetch(searchUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-            if (!resp.ok) return [];
+        const searchUrl = "https://www.bing.com/news/search?q=" + encodeURIComponent(query) + "&format=rss";
+        const resp = await fetch(searchUrl, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
+        exigirHttp200(resp);
+        const xml = await resp.text();
+        const results: SearchCandidate[] = [];
+        const items = xml.split('<item>');
+        
+        for (let i = 1; i < items.length && results.length < maxResults; i++) {
+            const item = items[i];
+            const titleMatch = item.match(/<title>(.*?)<\/title>/i);
+            const linkMatch = item.match(/<link>(.*?)<\/link>/i);
+            const descMatch = item.match(/<description>(.*?)<\/description>/i);
             
-            const xml = await resp.text();
-            const results: SearchCandidate[] = [];
-            const items = xml.split('<item>');
-            
-            for (let i = 1; i < items.length && results.length < maxResults; i++) {
-                const item = items[i];
-                const titleMatch = item.match(/<title>(.*?)<\/title>/i);
-                const linkMatch = item.match(/<link>(.*?)<\/link>/i);
-                const descMatch = item.match(/<description>(.*?)<\/description>/i);
-                
-                if (titleMatch && linkMatch) {
-                    results.push({
-                        title: this.cleanText(titleMatch[1]),
-                        url: this.resolveBingRedirectUrl(linkMatch[1]),
-                        snippet: descMatch ? this.cleanText(descMatch[1]) : '',
-                        source: 'Bing News',
-                        score: 1.0
-                    });
-                }
+            if (titleMatch && linkMatch) {
+                results.push({
+                    title: this.cleanText(titleMatch[1]),
+                    url: this.resolveBingRedirectUrl(linkMatch[1]),
+                    snippet: descMatch ? this.cleanText(descMatch[1]) : '',
+                    source: 'Bing News',
+                    score: 1.0
+                });
             }
-            return results;
-        } catch {
-            return [];
         }
+        return results;
     }
 
     /**
@@ -206,110 +267,105 @@ export class WebSearchTool implements ToolExecutor {
     }
 
     private async duckDuckGo(query: string, maxResults: number): Promise<SearchCandidate[]> {
-        try {
-            const resp = await fetch('https://lite.duckduckgo.com/lite/', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
-                },
-                body: `q=${encodeURIComponent(query)}`,
-                signal: AbortSignal.timeout(10000)
-            });
-            if (!resp.ok) return [];
+        const resp = await fetch('https://lite.duckduckgo.com/lite/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+            },
+            body: `q=${encodeURIComponent(query)}`,
+            signal: AbortSignal.timeout(10000)
+        });
+        exigirHttp200(resp);
 
-            const html = await resp.text();
-            // Casa cada tag <a ...>texto</a> e inspeciona os atributos capturados
-            // independentemente da ORDEM em que aparecem — achado real (26/08/2026): o regex
-            // antigo exigia `class` ANTES de `href` na tag, mas o HTML real do DuckDuckGo Lite
-            // traz `href` primeiro e `class` depois (`<a rel="nofollow" href="..." class='...'>`).
-            // Exigir uma ordem específica de atributos é tão frágil quanto exigir um caractere de
-            // aspas específico — os dois são detalhes de serialização do HTML, não uma garantia
-            // de formato.
-            const resultLinkClassRe = new RegExp(DDG_RESULT_LINK_CLASS);
-            const nextResultLinkRe = new RegExp(`<a\\s+[^>]*${DDG_RESULT_LINK_CLASS}`, 'i');
-            // [\s\S]*?, não .*? — o HTML real do DuckDuckGo Lite quebra linha logo após
-            // `<td class='result-snippet'>`, antes do texto começar; "." não casa `\n` em JS sem
-            // a flag `s`, então o snippet nunca era capturado mesmo depois de corrigir aspas e
-            // ordem dos atributos (achado encontrado ao verificar esta própria correção contra
-            // HTML real, não sintético).
-            const snippetRe = new RegExp(`<td[^>]*${DDG_RESULT_SNIPPET_CLASS}[^>]*>([\\s\\S]*?)<\\/td>`, 'i');
-            const anchorRe = /<a\s+([^>]*)>(.*?)<\/a>/gi;
-            const results: SearchCandidate[] = [];
-            let anchor: RegExpExecArray | null;
+        const html = await resp.text();
+        // Casa cada tag <a ...>texto</a> e inspeciona os atributos capturados
+        // independentemente da ORDEM em que aparecem — achado real (26/08/2026): o regex
+        // antigo exigia `class` ANTES de `href` na tag, mas o HTML real do DuckDuckGo Lite
+        // traz `href` primeiro e `class` depois (`<a rel="nofollow" href="..." class='...'>`).
+        // Exigir uma ordem específica de atributos é tão frágil quanto exigir um caractere de
+        // aspas específico — os dois são detalhes de serialização do HTML, não uma garantia
+        // de formato.
+        const resultLinkClassRe = new RegExp(DDG_RESULT_LINK_CLASS);
+        const nextResultLinkRe = new RegExp(`<a\\s+[^>]*${DDG_RESULT_LINK_CLASS}`, 'i');
+        // [\s\S]*?, não .*? — o HTML real do DuckDuckGo Lite quebra linha logo após
+        // `<td class='result-snippet'>`, antes do texto começar; "." não casa `\n` em JS sem
+        // a flag `s`, então o snippet nunca era capturado mesmo depois de corrigir aspas e
+        // ordem dos atributos (achado encontrado ao verificar esta própria correção contra
+        // HTML real, não sintético).
+        const snippetRe = new RegExp(`<td[^>]*${DDG_RESULT_SNIPPET_CLASS}[^>]*>([\\s\\S]*?)<\\/td>`, 'i');
+        const anchorRe = /<a\s+([^>]*)>(.*?)<\/a>/gi;
+        const results: SearchCandidate[] = [];
+        let anchor: RegExpExecArray | null;
 
-            while ((anchor = anchorRe.exec(html)) !== null && results.length < maxResults) {
-                const attrs = anchor[1];
-                if (!resultLinkClassRe.test(attrs)) continue;
+        while ((anchor = anchorRe.exec(html)) !== null && results.length < maxResults) {
+            const attrs = anchor[1];
+            if (!resultLinkClassRe.test(attrs)) continue;
 
-                const hrefMatch = attrs.match(/href="([^"]+)"/);
-                const url = hrefMatch ? decodeHtmlEntities(hrefMatch[1]).trim() : '';
-                const title = this.cleanText(anchor[2] || '');
-                if (!url || !title) continue;
+            const hrefMatch = attrs.match(/href="([^"]+)"/);
+            const url = hrefMatch ? decodeHtmlEntities(hrefMatch[1]).trim() : '';
+            const title = this.cleanText(anchor[2] || '');
+            if (!url || !title) continue;
 
-                // Limite estrutural, não um número chutado: a janela de busca do snippet vai até
-                // o INÍCIO do próximo resultado real (ou fim do documento) — nunca invade o
-                // snippet de outro resultado, e nunca corta o snippet do resultado atual pela
-                // metade. Achado ao verificar esta correção contra HTML real: uma janela fixa de
-                // 600 chars (herdada do regex original quebrado, nunca validada de verdade) já
-                // cortava snippets legítimos mais longos, silenciosamente devolvendo vazio.
-                const restante = html.slice(anchorRe.lastIndex);
-                const proximoResultado = restante.search(nextResultLinkRe);
-                const windowAfter = proximoResultado >= 0 ? restante.slice(0, proximoResultado) : restante;
-                const snippetMatch = windowAfter.match(snippetRe);
-                const snippet = snippetMatch ? this.cleanText(snippetMatch[1]) : '';
+            // Limite estrutural, não um número chutado: a janela de busca do snippet vai até
+            // o INÍCIO do próximo resultado real (ou fim do documento) — nunca invade o
+            // snippet de outro resultado, e nunca corta o snippet do resultado atual pela
+            // metade. Achado ao verificar esta correção contra HTML real: uma janela fixa de
+            // 600 chars (herdada do regex original quebrado, nunca validada de verdade) já
+            // cortava snippets legítimos mais longos, silenciosamente devolvendo vazio.
+            const restante = html.slice(anchorRe.lastIndex);
+            const proximoResultado = restante.search(nextResultLinkRe);
+            const windowAfter = proximoResultado >= 0 ? restante.slice(0, proximoResultado) : restante;
+            const snippetMatch = windowAfter.match(snippetRe);
+            const snippet = snippetMatch ? this.cleanText(snippetMatch[1]) : '';
 
-                results.push({ title, url, snippet, source: 'DuckDuckGo', score: 1.0 });
-            }
-
-            return results;
-        } catch {
-            return [];
+            results.push({ title, url, snippet, source: 'DuckDuckGo', score: 1.0 });
         }
+
+        return results;
     }
 
     private async wikipediaSearch(query: string, maxResults: number): Promise<SearchCandidate[]> {
-        try {
-            const url = `https://pt.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&utf8=&format=json`;
-            const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
-            if (!resp.ok) return [];
+        const url = `https://pt.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&utf8=&format=json`;
+        const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        exigirHttp200(resp);
 
-            const data = await resp.json() as { query?: { search?: Array<{ title?: string; snippet?: string; [key: string]: unknown }> } };
-            const items = Array.isArray(data?.query?.search) ? data.query.search : [];
-            return items.slice(0, maxResults).map((item) => ({
-                title: this.cleanText(item.title || ''),
-                url: `https://pt.wikipedia.org/wiki/${encodeURIComponent(String(item.title || '').replace(/\s+/g, '_'))}`,
-                snippet: this.cleanText(item.snippet || ''),
-                source: 'Wikipedia',
-                score: 0.9
-            })).filter((item: SearchCandidate) => item.title && item.url);
-        } catch {
-            return [];
-        }
+        const data = await resp.json() as { query?: { search?: Array<{ title?: string; snippet?: string; [key: string]: unknown }> } };
+        const items = Array.isArray(data?.query?.search) ? data.query.search : [];
+        return items.slice(0, maxResults).map((item) => ({
+            title: this.cleanText(item.title || ''),
+            url: `https://pt.wikipedia.org/wiki/${encodeURIComponent(String(item.title || '').replace(/\s+/g, '_'))}`,
+            snippet: this.cleanText(item.snippet || ''),
+            source: 'Wikipedia',
+            score: 0.9
+        })).filter((item: SearchCandidate) => item.title && item.url);
+    }
+
+    /** Credenciais do Google declaradas no ambiente, ou `null` — sem elas a fonte não é consultada. */
+    private googleCredentials(): { apiKey: string; cx: string } | null {
+        const apiKey = process.env.GOOGLE_SEARCH_API_KEY;
+        const cx = process.env.GOOGLE_SEARCH_CX;
+        return apiKey && cx ? { apiKey, cx } : null;
     }
 
     private async googleSearch(query: string, maxResults: number): Promise<SearchCandidate[]> {
-        const apiKey = process.env.GOOGLE_SEARCH_API_KEY;
-        const cx = process.env.GOOGLE_SEARCH_CX;
-        if (!apiKey || !cx) return [];
+        const credenciais = this.googleCredentials();
+        if (!credenciais) return [];
+        const { apiKey, cx } = credenciais;
 
-        try {
-            const url = `https://www.googleapis.com/customsearch/v1?key=${apiKey}&cx=${cx}&q=${encodeURIComponent(query)}&num=${maxResults}`;
-            const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
-            if (!resp.ok) return [];
+        const url = `https://www.googleapis.com/customsearch/v1?key=${apiKey}&cx=${cx}&q=${encodeURIComponent(query)}&num=${maxResults}`;
+        const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        exigirHttp200(resp);
 
-            const data = await resp.json() as { items?: Array<{ title?: string; link?: string; snippet?: string; [key: string]: unknown }> };
-            const items = Array.isArray(data?.items) ? data.items : [];
-            return items.slice(0, maxResults).map((item: { title?: string; link?: string; snippet?: string; [key: string]: unknown }) => ({
-                title: this.cleanText(item.title || ''),
-                url: String(item.link || '').trim(),
-                snippet: this.cleanText(item.snippet || ''),
-                source: 'Google Custom Search',
-                score: 1.1
-            })).filter((item: SearchCandidate) => item.title && item.url);
-        } catch {
-            return [];
-        }
+        const data = await resp.json() as { items?: Array<{ title?: string; link?: string; snippet?: string; [key: string]: unknown }> };
+        const items = Array.isArray(data?.items) ? data.items : [];
+        return items.slice(0, maxResults).map((item: { title?: string; link?: string; snippet?: string; [key: string]: unknown }) => ({
+            title: this.cleanText(item.title || ''),
+            url: String(item.link || '').trim(),
+            snippet: this.cleanText(item.snippet || ''),
+            source: 'Google Custom Search',
+            score: 1.1
+        })).filter((item: SearchCandidate) => item.title && item.url);
     }
 
     /**
@@ -355,25 +411,21 @@ export class WebSearchTool implements ToolExecutor {
         const endpoint = this.searxngEndpoint(configurado);
         if (!endpoint) return [];
 
-        try {
-            const resp = await fetch(`${endpoint}?q=${encodeURIComponent(query)}&format=json`, {
-                headers: { 'User-Agent': 'Mozilla/5.0' },
-                signal: AbortSignal.timeout(8000)
-            });
-            if (!resp.ok) return [];
+        const resp = await fetch(`${endpoint}?q=${encodeURIComponent(query)}&format=json`, {
+            headers: { 'User-Agent': 'Mozilla/5.0' },
+            signal: AbortSignal.timeout(8000)
+        });
+        exigirHttp200(resp);
 
-            const data = await resp.json() as { results?: Array<{ title?: string; url?: string; content?: string; [key: string]: unknown }> };
-            const results = Array.isArray(data?.results) ? data.results : [];
-            return results.slice(0, maxResults).map((item: { title?: string; url?: string; content?: string; [key: string]: unknown }) => ({
-                title: this.cleanText(item.title || ''),
-                url: String(item.url || '').trim(),
-                snippet: this.cleanText(item.content || ''),
-                source: 'SearXNG',
-                score: 1.0
-            })).filter((item: SearchCandidate) => item.title && item.url);
-        } catch {
-            return [];
-        }
+        const data = await resp.json() as { results?: Array<{ title?: string; url?: string; content?: string; [key: string]: unknown }> };
+        const results = Array.isArray(data?.results) ? data.results : [];
+        return results.slice(0, maxResults).map((item: { title?: string; url?: string; content?: string; [key: string]: unknown }) => ({
+            title: this.cleanText(item.title || ''),
+            url: String(item.url || '').trim(),
+            snippet: this.cleanText(item.content || ''),
+            source: 'SearXNG',
+            score: 1.0
+        })).filter((item: SearchCandidate) => item.title && item.url);
     }
 
     private deduplicateCandidates(candidates: SearchCandidate[]): SearchCandidate[] {
