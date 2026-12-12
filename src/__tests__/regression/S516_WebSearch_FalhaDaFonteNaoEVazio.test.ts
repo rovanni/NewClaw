@@ -14,8 +14,12 @@
  * Falha e lista vazia viravam o mesmo `[]`; a ferramenta afirmava "nenhum resultado" quando a fonte
  * principal nem tinha buscado (NUNCA_ADIVINHAR).
  *
- *  S516-1  cenário real: DDG 202 + Bing/Wikipedia vazios → erro nomeia a falha do DDG e limita o
- *          "nenhum resultado" às fontes que responderam;
+ *  12/12/2026: o `web_search` deixou de consultar o DuckDuckGo direto (202 em todas as rodadas medidas
+ *  na VPS; a busca geral passa pelo SearXNG próprio). Os casos do `web_search` abaixo usam o Bing News
+ *  como a fonte que falha — a regra é a mesma para qualquer fonte. O DuckDuckGo segue no `web_navigate`.
+ *
+ *  S516-1  cenário real com outra fonte: Bing 202 + Wikipedia vazia → erro nomeia a falha do Bing e
+ *          limita o "nenhum resultado" às fontes que responderam;
  *  S516-2  todas as fontes falham na rede → "busca indisponível", com o código da causa (ENOTFOUND);
  *  S516-3  todas respondem 200 e vazias → "nenhum resultado" legítimo, sem falha inventada; fontes não
  *          configuradas (Google, SearXNG) não aparecem como "responderam";
@@ -25,7 +29,8 @@
  *  S516-7  `web_navigate` action=search: a mesma regra (shared/fonteDeBusca.ts) — 202 do DuckDuckGo e
  *          falha de rede saem como falha com o fato, não como "Resultados encontrados: 0";
  *  S516-8  log: uma linha `[WEB_SEARCH]` por fonte consultada, também quando a busca TEM resultado
- *          (caso que sumia do log: a linha `[TOOL]` corta a resposta em 200 caracteres), sem a consulta.
+ *          (caso que sumia do log: a linha `[TOOL]` corta a resposta em 200 caracteres), sem a consulta;
+ *  S516-9  o `web_search` não consulta mais o DuckDuckGo direto: nenhuma requisição a duckduckgo.com.
  *
  * REGRESSÃO SE: algum provedor (web_search ou a busca do web_navigate) voltar a engolir erro/status
  * ≠ 200 como lista vazia, ou a mensagem sem resultado voltar a dizer "nenhum resultado" sem separar
@@ -51,9 +56,10 @@ const RSS_VAZIO = '<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><ch
 const RSS_COM_ITEM = '<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel><item><title>Notícia real</title>'
     + '<link>https://exemplo.test/noticia</link><description>trecho da notícia</description></item></channel></rss>';
 const WIKI_VAZIO = JSON.stringify({ batchcomplete: '', query: { searchinfo: { totalhits: 0 }, search: [] } });
+const WIKI_COM_ITEM = JSON.stringify({ batchcomplete: '', query: { search: [{ title: 'Artigo real', snippet: 'trecho do artigo' }] } });
 const DDG_DESAFIO = '<!DOCTYPE html><html><body><p>Unfortunately, bots use DuckDuckGo too.</p>'
     + '<p>Please complete the following challenge to confirm this search was made by a human.</p></body></html>';
-const DDG_SEM_RESULTADOS = '<!DOCTYPE html><html><body><table></table></body></html>';
+const PAGINA_DE_DESAFIO = '<!DOCTYPE html><html><body><p>Please complete the following challenge.</p></body></html>';
 
 function erroDeRede(code: string): Error {
     return Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(`getaddrinfo ${code}`), { code }) });
@@ -98,13 +104,21 @@ async function capturarLog(fn: () => Promise<unknown>): Promise<string[]> {
     return linhas.join('\n').split('\n').filter(l => l.includes('[WEB_SEARCH]'));
 }
 
-function porFonte(bing: Resposta, ddg: Resposta, wiki: Resposta): Roteador {
+/** Fontes do `web_search` (Google e SearXNG desligados no teste). Conta as chamadas ao DuckDuckGo,
+ *  que o `web_search` não consulta mais (S516-9). */
+let chamadasAoDuckDuckGo = 0;
+function porFonte(bing: Resposta, wiki: Resposta): Roteador {
     return (url) => {
         if (ehDoDominio(url, 'bing.com')) return bing;
-        if (ehDoDominio(url, 'duckduckgo.com')) return ddg;
         if (ehDoDominio(url, 'wikipedia.org')) return wiki;
+        if (ehDoDominio(url, 'duckduckgo.com')) { chamadasAoDuckDuckGo++; return { status: 202, body: DDG_DESAFIO }; }
         return { erro: new Error(`URL inesperada no teste: ${url}`) };
     };
+}
+
+/** Busca do `web_navigate`: só o DuckDuckGo Lite. */
+function soDuckDuckGo(ddg: Resposta): Roteador {
+    return (url) => (ehDoDominio(url, 'duckduckgo.com') ? ddg : { erro: new Error(`URL inesperada no teste: ${url}`) });
 }
 
 async function main(): Promise<void> {
@@ -119,19 +133,18 @@ async function main(): Promise<void> {
 
     const tool = new WebSearchTool();
     try {
-        console.log('\n=== S516-1 — cenário real de 11/12: DDG 202, Bing e Wikipedia vazios ===');
+        console.log('\n=== S516-1 — uma fonte 202, a outra vazia ===');
         {
             const restaurar = instalarFetch(porFonte(
-                { status: 200, body: RSS_VAZIO },
-                { status: 202, body: DDG_DESAFIO },
+                { status: 202, body: PAGINA_DE_DESAFIO },
                 { status: 200, body: WIKI_VAZIO },
             ));
             try {
                 const r = await tool.execute({ query: 'Google compra Harness plataforma DevOps notícia', read_pages: false });
                 const erro = r.error || '';
                 assert(r.success === false, 'sem resultado continua sendo success=false', r);
-                assert(erro.includes('DuckDuckGo: HTTP 202'), 'o erro nomeia a falha do DuckDuckGo com o status observado', erro);
-                assert(erro.includes('nas fontes que responderam (Bing News, Wikipedia)'), '"nenhum resultado" fica restrito às fontes que responderam', erro);
+                assert(erro.includes('Bing News: HTTP 202'), 'o erro nomeia a falha do Bing News com o status observado', erro);
+                assert(erro.includes('nas fontes que responderam (Wikipedia)'), '"nenhum resultado" fica restrito às fontes que responderam', erro);
                 assert(!erro.includes('Nenhum resultado encontrado para'), 'não volta a mensagem antiga, que escondia a falha', erro);
                 assert(!/Tente simplificar/.test(erro), 'não sugere reescrever a busca quando a fonte principal nem buscou', erro);
             } finally { restaurar(); }
@@ -146,9 +159,10 @@ async function main(): Promise<void> {
                 assert(r.success === false, 'success=false', r);
                 assert(erro.includes('Busca na web indisponível') && erro.includes('nenhuma fonte respondeu'), 'diz que a busca ficou indisponível, não que não há resultado', erro);
                 assert(!/Nenhum resultado/i.test(erro), 'não afirma ausência de resultado', erro);
-                for (const fonte of ['Bing News', 'DuckDuckGo', 'Wikipedia']) {
+                for (const fonte of ['Bing News', 'Wikipedia']) {
                     assert(erro.includes(`${fonte}: fetch failed (ENOTFOUND)`), `nomeia a falha de ${fonte} com o código da causa`, erro);
                 }
+                assert(!erro.includes('DuckDuckGo'), 'o DuckDuckGo não aparece: não é mais consultado', erro);
             } finally { restaurar(); }
         }
 
@@ -156,78 +170,70 @@ async function main(): Promise<void> {
         {
             const restaurar = instalarFetch(porFonte(
                 { status: 200, body: RSS_VAZIO },
-                { status: 200, body: DDG_SEM_RESULTADOS },
                 { status: 200, body: WIKI_VAZIO },
             ));
             try {
                 const r = await tool.execute({ query: 'termo inexistente', read_pages: false });
                 const erro = r.error || '';
-                assert(erro.includes('Nenhum resultado para "termo inexistente" nas fontes que responderam (Bing News, DuckDuckGo, Wikipedia).'),
+                assert(erro.includes('Nenhum resultado para "termo inexistente" nas fontes que responderam (Bing News, Wikipedia).'),
                     'lista exatamente as fontes consultadas — Google e SearXNG não configurados ficam de fora', erro);
                 assert(!/falhou|falharam|indisponível/i.test(erro), 'nenhuma falha inventada', erro);
             } finally { restaurar(); }
         }
 
-        console.log('\n=== S516-4 — DDG falha, Bing traz resultado: sucesso com a falha registrada ===');
+        console.log('\n=== S516-4 — Bing falha, Wikipedia traz resultado: sucesso com a falha registrada ===');
         {
             const restaurar = instalarFetch(porFonte(
-                { status: 200, body: RSS_COM_ITEM },
-                { status: 202, body: DDG_DESAFIO },
-                { status: 200, body: WIKI_VAZIO },
+                { status: 202, body: PAGINA_DE_DESAFIO },
+                { status: 200, body: WIKI_COM_ITEM },
             ));
             try {
                 const r = await tool.execute({ query: 'notícia', read_pages: false });
                 assert(r.success === true, 'há resultado → success=true', r);
-                assert(urlsNoTexto(r.output).some((u) => u === 'https://exemplo.test/noticia'), 'o resultado do Bing é entregue', r.output);
-                assert(r.output.includes('Fonte falhou: DuckDuckGo: HTTP 202'), 'a falha do DuckDuckGo aparece nas observações técnicas', r.output);
+                assert(urlsNoTexto(r.output).some((u) => u === 'https://pt.wikipedia.org/wiki/Artigo_real'), 'o resultado da Wikipedia é entregue', r.output);
+                assert(r.output.includes('Fonte falhou: Bing News: HTTP 202'), 'a falha do Bing News aparece nas observações técnicas', r.output);
             } finally { restaurar(); }
         }
 
-        console.log('\n=== S516-6 — DDG falha na 1ª rodada e responde na 2ª: não sobra nota de falha ===');
+        console.log('\n=== S516-6 — Bing falha na 1ª rodada e responde na 2ª: não sobra nota de falha ===');
         {
-            let chamadasDdg = 0;
-            const ddgComResultado = `<!DOCTYPE html><html><body><table><tr><td><a rel="nofollow" href="https://exemplo.test/ddg" class='result-link'>Resultado do DDG</a></td></tr></table></body></html>`;
+            let chamadasBing = 0;
             const restaurar = instalarFetch((url) => {
-                if (ehDoDominio(url, 'duckduckgo.com')) {
-                    chamadasDdg++;
-                    return chamadasDdg === 1 ? { status: 202, body: DDG_DESAFIO } : { status: 200, body: ddgComResultado };
+                if (ehDoDominio(url, 'bing.com')) {
+                    chamadasBing++;
+                    return chamadasBing === 1 ? { status: 202, body: PAGINA_DE_DESAFIO } : { status: 200, body: RSS_COM_ITEM };
                 }
-                if (ehDoDominio(url, 'bing.com')) return { status: 200, body: RSS_VAZIO };
                 return { status: 200, body: WIKI_VAZIO };
             });
             try {
                 // "a" e "de" (≤ 2 letras) saem na 2ª rodada → consulta diferente → segunda rodada acontece.
                 const r = await tool.execute({ query: 'a notícia de hoje', read_pages: false });
-                assert(chamadasDdg === 2, 'houve duas rodadas no DuckDuckGo', chamadasDdg);
-                assert(r.success === true && urlsNoTexto(r.output).some((u) => u === 'https://exemplo.test/ddg'), 'o resultado da 2ª rodada é entregue', r);
-                assert(!r.output.includes('Fonte falhou: DuckDuckGo'), 'a falha da 1ª rodada não é relatada: a fonte respondeu depois', r.output);
+                assert(chamadasBing === 2, 'houve duas rodadas no Bing News', chamadasBing);
+                assert(r.success === true && urlsNoTexto(r.output).some((u) => u === 'https://exemplo.test/noticia'), 'o resultado da 2ª rodada é entregue', r);
+                assert(!r.output.includes('Fonte falhou: Bing News'), 'a falha da 1ª rodada não é relatada: a fonte respondeu depois', r.output);
             } finally { restaurar(); }
         }
 
         console.log('\n=== S516-5 — provedor isolado: 202 rejeita, 200 vazio devolve [] ===');
         {
-            const ddg = (t: WebSearchTool) => (t as unknown as { duckDuckGo(q: string, n: number): Promise<unknown[]> }).duckDuckGo('x', 3);
-            let restaurar = instalarFetch(() => ({ status: 202, body: DDG_DESAFIO }));
+            const bing = (t: WebSearchTool) => (t as unknown as { bingNewsRss(q: string, n: number): Promise<unknown[]> }).bingNewsRss('x', 3);
+            let restaurar = instalarFetch(() => ({ status: 202, body: PAGINA_DE_DESAFIO }));
             try {
-                const r = await ddg(tool).then((v) => ({ lancou: false, v }), (e: Error) => ({ lancou: true, v: e.message }));
+                const r = await bing(tool).then((v) => ({ lancou: false, v }), (e: Error) => ({ lancou: true, v: e.message }));
                 assert(r.lancou && r.v === 'HTTP 202', 'HTTP 202 rejeita com "HTTP 202"', r);
             } finally { restaurar(); }
 
-            restaurar = instalarFetch(() => ({ status: 200, body: DDG_SEM_RESULTADOS }));
+            restaurar = instalarFetch(() => ({ status: 200, body: RSS_VAZIO }));
             try {
-                const r = await ddg(tool);
-                assert(Array.isArray(r) && r.length === 0, 'HTTP 200 sem links devolve lista vazia', r);
+                const r = await bing(tool);
+                assert(Array.isArray(r) && r.length === 0, 'HTTP 200 sem itens devolve lista vazia', r);
             } finally { restaurar(); }
         }
 
         console.log('\n=== S516-7 — web_navigate action=search: falha do DuckDuckGo é falha, não "0 resultados" ===');
         {
             const nav = new WebNavigateTool();
-            let restaurar = instalarFetch(porFonte(
-                { erro: new Error('Bing não é consultado pelo web_navigate') },
-                { status: 202, body: DDG_DESAFIO },
-                { erro: new Error('Wikipedia não é consultada pelo web_navigate') },
-            ));
+            let restaurar = instalarFetch(soDuckDuckGo({ status: 202, body: DDG_DESAFIO }));
             try {
                 const r = await nav.execute({ action: 'search', query: 'Google compra Harness' });
                 const erro = r.error || '';
@@ -249,8 +255,7 @@ async function main(): Promise<void> {
         {
             const restaurar = instalarFetch(porFonte(
                 { status: 200, body: RSS_COM_ITEM },
-                { status: 202, body: DDG_DESAFIO },
-                { status: 200, body: WIKI_VAZIO },
+                { status: 503, body: 'Service Unavailable' },
             ));
             let r: { success: boolean } = { success: false };
             let linhas: string[] = [];
@@ -258,19 +263,30 @@ async function main(): Promise<void> {
                 linhas = await capturarLog(async () => { r = await tool.execute({ query: 'consulta-secreta-xyz', read_pages: false }); });
             } finally { restaurar(); }
             assert(r.success === true, 'a busca teve resultado (caso que sumia do log)', r);
-            const ddg = linhas.filter(l => l.includes('ferramenta=web_search fonte=DuckDuckGo '));
-            assert(ddg.length === 1 && /respondeu=nao resultados=0 falha="HTTP 202" ms=\d+/.test(ddg[0]),
-                'DuckDuckGo: respondeu=nao, falha="HTTP 202" e a duração', linhas);
+            const wiki = linhas.filter(l => l.includes('ferramenta=web_search fonte=Wikipedia '));
+            assert(wiki.length === 1 && /respondeu=nao resultados=0 falha="HTTP 503" ms=\d+/.test(wiki[0]),
+                'Wikipedia: respondeu=nao, falha="HTTP 503" e a duração', linhas);
             assert(linhas.some(l => /ferramenta=web_search fonte=Bing_News respondeu=sim resultados=1 ms=\d+/.test(l)), 'Bing News: respondeu=sim resultados=1', linhas);
-            assert(linhas.some(l => /ferramenta=web_search fonte=Wikipedia respondeu=sim resultados=0 ms=\d+/.test(l)), 'Wikipedia: respondeu=sim resultados=0', linhas);
+            assert(linhas.length === 2, 'uma linha por fonte consultada (Bing News e Wikipedia), nenhuma do DuckDuckGo', linhas);
             assert(linhas.every(l => !l.includes('consulta-secreta-xyz')), 'a consulta não vai para a linha da fonte', linhas);
 
-            const restaurarNav = instalarFetch(porFonte({ erro: new Error('n/a') }, { status: 202, body: DDG_DESAFIO }, { erro: new Error('n/a') }));
+            const restaurarNav = instalarFetch(soDuckDuckGo({ status: 202, body: DDG_DESAFIO }));
             try {
                 linhas = await capturarLog(() => new WebNavigateTool().execute({ action: 'search', query: 'qualquer' }));
             } finally { restaurarNav(); }
             assert(linhas.length === 1 && /ferramenta=web_navigate fonte=DuckDuckGo respondeu=nao resultados=0 falha="HTTP 202" ms=\d+/.test(linhas[0]),
                 'web_navigate: a mesma linha, com ferramenta=web_navigate', linhas);
+        }
+
+        console.log('\n=== S516-9 — web_search não consulta mais o DuckDuckGo direto ===');
+        {
+            // Contado nos casos do web_search que usam porFonte (S516-1, -3, -4, -8) e nesta busca de 3 rodadas.
+            const restaurar = instalarFetch(porFonte({ status: 200, body: RSS_COM_ITEM }, { status: 200, body: WIKI_VAZIO }));
+            try {
+                const r = await tool.execute({ query: 'a notícia de hoje', read_pages: false, navigation_rounds: 3 });
+                assert(r.success === true, 'a busca segue funcionando sem o DuckDuckGo', r);
+            } finally { restaurar(); }
+            assert(chamadasAoDuckDuckGo === 0, 'nenhuma requisição a duckduckgo.com saiu do web_search', chamadasAoDuckDuckGo);
         }
     } finally {
         for (const [k, v] of Object.entries(envOriginal)) {
