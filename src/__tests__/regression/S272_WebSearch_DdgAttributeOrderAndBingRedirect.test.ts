@@ -40,8 +40,10 @@
  *   chutado maior no lugar do antigo, que teria o mesmo problema para snippets ainda mais longos.
  *
  * 12/12/2026: o web_search.ts deixou de consultar o DuckDuckGo direto (HTTP 202 em todas as rodadas
- * medidas na VPS). S272-1 e S272-1b, que testavam o parser do web_search, saíram com o código; o
- * parser que sobra é o do web_navigate.ts (S272-2), e o S272-3 passou a cobrar a ausência no web_search.
+ * medidas na VPS). S272-1 e S272-1b, que testavam o parser do web_search, saíram com o código. No mesmo
+ * dia a busca do web_navigate.ts passou a usar as fontes do web_search; saíram o S272-2 e o
+ * shared/duckduckgoLite.ts, e o S272-3 passou a cobrar que nenhuma das duas ferramentas consulta o
+ * DuckDuckGo. Ficam os achados do Bing (S272-4 a S272-6).
  *
  * Este teste usa HTML REAL capturado do DuckDuckGo Lite (não um HTML sintético "fácil de casar")
  * para não repetir o erro que permitiu o bug original: um teste sintético que já assume a forma
@@ -53,7 +55,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { WebSearchTool } from '../../tools/web_search';
-import { WebNavigateTool } from '../../tools/web_navigate';
 
 let passed = 0;
 let failed = 0;
@@ -61,41 +62,6 @@ function assert(condition: boolean, message: string, detail?: unknown): void {
     if (condition) { console.log(`  OK ${message}`); passed++; }
     else { console.error(`  FALHOU: ${message}`, detail ?? ''); failed++; }
 }
-
-// HTML real capturado de lite.duckduckgo.com/lite/ (26/08/2026) — atributos na ORDEM real
-// (href antes de class) e com ASPAS SIMPLES em class, exatamente como o site entrega hoje.
-const DDG_LITE_HTML_REAL = `
-<html><body><form><table>
-<tr>
-    <td valign="top">
-        1.&nbsp;
-    </td>
-    <td>
-        <a rel="nofollow" href="https://kubernetes.io/" class='result-link'>Kubernetes</a>
-    </td>
-</tr>
-<tr>
-    <td>&nbsp;&nbsp;&nbsp;</td>
-    <td class='result-snippet'>
-        <b>Kubernetes</b>, also known as K8s, is an open source system for automating deployment, scaling, and management of containerized applications.
-    </td>
-</tr>
-<tr>
-    <td valign="top">
-        2.&nbsp;
-    </td>
-    <td>
-        <a rel="nofollow" href="https://kubernetes.io/docs/home/" class='result-link'>Kubernetes Documentation</a>
-    </td>
-</tr>
-<tr>
-    <td>&nbsp;&nbsp;&nbsp;</td>
-    <td class='result-snippet'>
-        The Kubernetes documentation site.
-    </td>
-</tr>
-</table></form></body></html>
-`;
 
 // Mock mínimo de fetch — devolve o HTML real capturado, sem tocar a rede no teste de regressão.
 function mockFetchOnce(responseBody: string, ok = true) {
@@ -110,25 +76,14 @@ function mockFetchOnce(responseBody: string, ok = true) {
 
 async function main(): Promise<void> {
 
-console.log('\n=== S272-2 — WebNavigateTool (extractSearchResults, método privado) extrai do mesmo HTML real ===');
+console.log('\n=== S272-3 — nenhuma das duas ferramentas consulta o DuckDuckGo direto (12/12/2026) ===');
 {
-    const tool = new (WebNavigateTool as any)();
-    const results = tool.extractSearchResults(DDG_LITE_HTML_REAL);
-    assert(results.length === 2, `extrai os 2 links do HTML real (recebeu ${results.length})`, results);
-    assert(results[0]?.url === 'https://kubernetes.io/', 'URL do primeiro link correta (mesmo achado do web_search.ts, mesmo HTML)', results[0]);
-    assert(results[0]?.text === 'Kubernetes', 'texto do primeiro link correto', results[0]);
-}
-
-console.log('\n=== S272-3 — Single Authoritative Knowledge: o consumidor do parser importa a constante de shared/, sem cópia ===');
-{
-    const webSearchSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'tools', 'web_search.ts'), 'utf-8');
-    const webNavigateSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'tools', 'web_navigate.ts'), 'utf-8');
-    // Desde 12/12/2026 o web_search.ts não consulta mais o DuckDuckGo direto (HTTP 202 em todas as
-    // rodadas medidas na VPS): o único consumidor do parser é o web_navigate.ts.
-    assert(!/duckduckgo/i.test(webSearchSrc.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')), 'web_search.ts não consulta nem importa nada do DuckDuckGo (fora de comentários; URLs em código continuam contando)');
-    assert(/import \{ DDG_RESULT_LINK_CLASS \} from '\.\.\/shared\/duckduckgoLite'/.test(webNavigateSrc), 'web_navigate.ts importa DDG_RESULT_LINK_CLASS de shared/duckduckgoLite');
-    assert(!/class="result-link"/.test(webSearchSrc), 'web_search.ts não tem mais o literal de aspas duplas fixo (bug original)');
-    assert(!/class="result-link"/.test(webNavigateSrc), 'web_navigate.ts não tem mais o literal de aspas duplas fixo (bug original)');
+    // Sem comentários de bloco e de linha inteira; URLs dentro do código continuam contando.
+    const codigo = (arquivo: string) => fs.readFileSync(path.join(process.cwd(), 'src', 'tools', arquivo), 'utf-8')
+        .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert(!/duckduckgo/i.test(codigo('web_search.ts')), 'web_search.ts não consulta nem importa nada do DuckDuckGo');
+    assert(!/duckduckgo/i.test(codigo('web_navigate.ts')), 'web_navigate.ts não consulta nem importa nada do DuckDuckGo');
+    assert(!fs.existsSync(path.join(process.cwd(), 'src', 'shared', 'duckduckgoLite.ts')), 'shared/duckduckgoLite.ts saiu: não sobrou consumidor');
 }
 
 console.log('\n=== S272-4 — resolveBingRedirectUrl (Bing News RSS) extrai o destino real de um redirect com entidades HTML ===');
