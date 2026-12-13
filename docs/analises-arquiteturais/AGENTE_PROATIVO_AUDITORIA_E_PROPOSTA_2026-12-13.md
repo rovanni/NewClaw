@@ -6,6 +6,14 @@ Revisão 1 (13/12/2026, noite): a operadora pediu seis pontos a mais antes de ap
 vida, gestão pela conversa, contexto pessoal e localização, segurança e escala. Estão nas seções 6.9 a 6.14. As fases
 (7), as decisões (8) e os riscos (10) foram atualizados.
 
+Revisão 2 (13/12/2026, noite): última rodada antes da consolidação.
+- Entraram prioridade das notificações, tolerância a falhas, explicabilidade e fila com prioridade (seções 6.15 a
+  6.18).
+- A operadora manteve as recomendações D8–D15. As decisões foram consolidadas, com D16–D18 novas (seção 8).
+- A seção 11 confere os critérios finais.
+- A especificação final está em `docs/decisoes/ADR-056_RESPONSABILIDADES_DELEGADAS.md`, renomeada da ADR-056
+  anterior com o histórico preservado.
+
 Base: `main` 7611a89, as skills aprendidas da produção Windows (lidas só pelo cabeçalho) e a ADR-056 (proposta, ramo
 local). Origem: pedido da operadora de evoluir o NewClaw para um agente que recebe responsabilidades, acompanha
 situações e toma a iniciativa de avisar, sem ser só um agendador nem um sistema de alertas.
@@ -180,6 +188,8 @@ agendador (relógio)            webhook (fase futura)
 
 ### 6.5 Falhas, retentativas e limites
 
+(Substituída pela seção 6.16 na revisão 2. Fica aqui como registro.)
+
 - Consulta que falha não é "nada mudou". Uma falha conta na sequência da responsabilidade. A primeira avisa o dono
   uma vez, sem turno; a sequência suspende a responsabilidade depois de N falhas, com aviso. N é decisão dela.
 - Erro transitório dentro da rodada: avaliar o reuso do `ProactiveRecovery`, que já faz retentativa com espera
@@ -243,6 +253,10 @@ agendador (relógio)            webhook (fase futura)
 | Lugares do dono | **Extensão** | `OwnerProfileService`, que já guarda dado estruturado do dono (a preferência de aviso da ADR-049) |
 | Previsão por hora | **Extensão** | `weather` pede hoje só `current` e `daily`; o open-meteo tem `hourly` (`precipitation_probability`, `precipitation`, `weather_code`) |
 | Mudanças de ciclo de vida | Não | `owner_audit_log` |
+| Disjuntor por fonte | **Extensão** (revisão 2) | `CircuitBreaker` (API manual); falta salvar e restaurar o estado |
+| Retentativa dentro da rodada | Não | `ProactiveRecovery.tryWithRetry` e `src/shared/transientErrorPatterns.ts` |
+| Fila global com prioridade | **Conferir na fase 1** (revisão 2) | Extensão do `ConversationQueueManager`, se couber sem distorcer o papel dele; senão, fila pequena lendo `vigia_ocorrencias` pendentes |
+| Explicação | Não como mecanismo | Ação `explicar` da `schedule_tool`, lendo a linha da ocorrência |
 | Execução das consultas | Não | Executores de `exec_command`, `weather`, `api_request`, chamados com argumentos fixos |
 | Interpretação | Não como motor | Tipo novo no `ValidationEngine` |
 | Turno do aviso | Não | Consumidor do `SCHEDULER_TRIGGER` |
@@ -518,50 +532,229 @@ lugar.
 - 100 responsabilidades sobre 20 fontes de 5 em 5 minutos dão cerca de 4 consultas por minuto, sem token.
 - As chamadas ao modelo acompanham as mudanças relevantes, não as 100 responsabilidades.
 
+### 6.15 Revisão 2 — prioridade e entrega
+
+**Quatro classes**, pedidas pela operadora:
+
+| Classe | Para quê | Exemplos |
+|---|---|---|
+| `CRITICO` | Serviço essencial fora, falha grave de infraestrutura, situação urgente | Serviço do homelab marcado como essencial não responde |
+| `ALTO` | Compromisso próximo com condição que pode afetar a rotina | Aula daqui a 3 h com chuva forte na janela da ida |
+| `MEDIO` | Exige atenção, sem pressa | E-mail importante; compromisso mudou de horário |
+| `BAIXO` | Informativo | Atualização de algo acompanhado; mudança pequena |
+
+**Quem atribui a prioridade** (responsabilidade antes do mecanismo):
+
+1. **Na criação, uma vez.** O agente propõe a prioridade de cada condição a partir das palavras do dono, e o dono
+   confirma. A prioridade fica gravada na regra: "serviço X fora → `CRITICO`". O modelo interpreta na criação; nas
+   rodadas, a atribuição é determinística.
+2. **Faixa declarada (D17).** Cada regra tem uma prioridade base e, opcionalmente, uma faixa (por exemplo,
+   `BAIXO`–`ALTO` para "e-mail importante"). O nível 1 só pode mover a prioridade dentro da faixa e diz o motivo. Por
+   padrão, nunca para `CRITICO`. Assim, um e-mail escrito "URGENTE!!!" não sobe sozinho para crítico: injeção não
+   escala a prioridade.
+3. **Falha da própria fonte** (seção 6.16) recebe a maior prioridade entre as responsabilidades que dependem dela. Uma
+   responsabilidade crítica que ficou cega é crítica.
+
+**Entrega por classe.** É a política de entrega (D16). Os valores são dela; a estrutura é esta:
+
+| Classe | Quando sai | Agrupamento | Teto por hora | Horário silencioso | Se o modelo não está disponível |
+|---|---|---|---|---|---|
+| `CRITICO` | Na hora | Nunca | Não se aplica | Fura | Aviso determinístico na hora (cabeçalho do nível 0), sem esperar a fila (D18) |
+| `ALTO` | Na hora | Nunca | Sim | Fura (recomendação: o compromisso tem hora) | Aviso determinístico depois de um prazo curto na fila (D18) |
+| `MEDIO` | Depois de uma janela curta | Sim, por canal (como o `group_wait` do Alertmanager) | Sim; o excesso vai para o resumo | Espera o fim | Espera o modelo; nada se perde, a ocorrência fica pendente no banco |
+| `BAIXO` | Só no resumo, nos horários que ela escolher | Sempre | Não se aplica | Espera o fim | O resumo sai como lista determinística |
+
+- **Resumo.** No horário marcado, uma chamada ao modelo junta as ocorrências `BAIXO` pendentes (e as `MEDIO` que
+  passaram do teto) numa mensagem só. Sem modelo, sai como lista de fatos. Cada item mantém o id da ocorrência, para
+  a explicação (seção 6.17).
+- **Repetição.** Uma condição que persiste não avisa de novo (seção 6.14). Exceção opcional: `CRITICO` não reconhecido
+  pode repetir num intervalo escolhido por ela (`repeat_interval` do Alertmanager). Ela também pode escolher
+  "nunca" (D16).
+- **Reconhecimento.** Responder ao aviso ("ok, já vi") ou silenciar conta como reconhecido.
+- **O horário silencioso sai da fase 5 e entra na fase 2**, junto com as prioridades, porque o agrupamento depende
+  dele.
+
+### 6.16 Revisão 2 — tolerância a falhas
+
+Regra fixa: **falha de consulta nunca é "nada aconteceu"**.
+
+**1. Observação × falha da fonte.** É preciso separar duas coisas.
+- O que se observa: "o serviço X não responde".
+- A falha de quem observa: "não consegui consultar".
+
+A responsabilidade declara na criação qual resultado é **observação**. Exemplo: "timeout no HTTP do serviço X = fora
+do ar". Todo o resto é falha da fonte.
+
+Quando o canal de consulta não permite distinguir (o SSH para o host cai: foi o host ou a rede?), o resultado é
+**indeterminado**, e o aviso diz isso ("não consegui consultar o host X; não sei se o serviço caiu"). É a regra de
+`LOCALIDADE_DA_RECUPERACAO.md`: quem não alcança o sinal reporta indeterminação, não escolhe a causa mais provável.
+
+**2. Classificação determinística da falha**, por sinal estruturado, nunca por regex sobre o significado:
+
+| Classe | Sinal | Exemplos do pedido |
+|---|---|---|
+| Transitória | Timeout, erro de rede, HTTP 5xx ou 429, os mesmos padrões que o projeto já usa (`src/shared/transientErrorPatterns.ts`) | API de clima fora do ar; Google Calendar indisponível |
+| Credencial | HTTP 401/403, ou código de saída que a fonte declarou como "credencial" na criação | Falha de autenticação do e-mail |
+| Indeterminada | Qualquer outra (código de saída sem significado declarado, saída fora do formato esperado) | Comando mudou de formato depois de atualização |
+
+**3. Dentro da rodada.** Só a transitória tem retentativa curta com espera crescente, reutilizando a de
+`ProactiveRecovery` (`tryWithRetry`). Credencial e indeterminada não têm retentativa.
+
+**4. Entre rodadas: disjuntor por fonte.**
+- Reutiliza o `CircuitBreaker` (`src/core/CircuitBreaker.ts`), com a API manual: `canExecute`, `recordSuccess`,
+  `recordFailure`; estados `CLOSED`, `OPEN`, `HALF_OPEN`.
+- Extensão necessária: hoje o estado do disjuntor vive só na memória. A fonte precisa salvar o estado em
+  `vigia_fontes` e restaurá-lo depois de um reinício.
+- Com o disjuntor aberto, a fonte não é consultada. O intervalo entre tentativas cresce até um teto, e cada tentativa
+  é uma consulta de teste (`HALF_OPEN`).
+- Os limiares não vêm do padrão do código (5 falhas, 30 s): são valores dela (D4).
+
+**5. Credencial é caso à parte.**
+- Na primeira falha, a fonte vai para `credencial_invalida`, para de tentar e avisa na hora.
+- Tentar de novo com senha errada pode bloquear a conta do e-mail.
+- Só volta quando o dono pedir ("já troquei a senha, tente de novo").
+
+**6. O que a falha faz com o estado.**
+- A rodada com falha não atualiza o "último visto" e não gera ocorrência.
+- As responsabilidades da fonte ficam marcadas "cega desde HH:MM", e isso aparece em `list` e no painel.
+
+**7. Avisos de falha.** São determinísticos, sem modelo, com a prioridade da seção 6.15:
+- um quando o disjuntor abre (uma vez, não a cada rodada);
+- um quando a fonte volta.
+
+Depois de cegueira longa, a responsabilidade vai para `suspensa`. O prazo é um valor dela (D4).
+
+**8. Recuperação.**
+- Quando a fonte volta, a primeira rodada compara com o último sucesso e pega tudo o que mudou no período.
+- O que tinha hora e passou durante a falha (a janela de uma aula, por exemplo) vira a ocorrência
+  `perdida_por_falha`. O aviso de volta cita essas ocorrências: "fiquei sem o clima das 14h às 17h; a janela da aula
+  das 16h passou sem verificação".
+- Nada passa em silêncio.
+
+**9. Falha do modelo** (nível 1 ou 2).
+- A ocorrência continua `pendente` no banco, e a fila tenta de novo com espera crescente.
+- O disjuntor do provedor que já existe (`ProviderFactory`) continua valendo.
+- `CRITICO` e `ALTO` não esperam indefinidamente: sai o aviso determinístico (D18).
+
+### 6.17 Revisão 2 — explicabilidade e auditoria
+
+Pergunta-alvo: "NewClaw, por que você me avisou disso?". A resposta sai de **registros**, nunca da memória do modelo.
+
+**Cada ocorrência grava:**
+
+| Campo | Responde |
+|---|---|
+| `responsabilidade_id` + `versao_da_especificacao` | Qual responsabilidade, com a regra **daquele momento**, mesmo que ela tenha mudado depois |
+| `fonte_id` + `consultada_em` | Qual fonte forneceu os dados e quando a consulta foi feita |
+| `chave_do_item` + campos observados (cortados no tamanho declarado) | O que foi visto |
+| `regra_acionada` + valores comparados | Qual condição foi identificada: por exemplo, `precipitation_probability 82 ≥ 70 às 17h, lugar "faculdade"` |
+| `cruzamento` | As chaves da junção (evento, lugar, janela) quando houve cruzamento |
+| `veredito_n1` | JSON do nível 1 (relevante, faixa, motivo), modelo usado e tokens, quando houve |
+| `prioridade` + `origem_da_prioridade` | Por exemplo, "`CRITICO` pela regra R2" ou "`MEDIO`: base `BAIXO`, nível 1 subiu dentro da faixa, motivo: …" |
+| `entrega` | Canal, horário, se foi direto, agrupada ou no resumo X; se foi o aviso determinístico |
+| `supressoes` | Silêncio, duplicidade ou teto que segurou a ocorrência, quando houve |
+| `resultado` | `avisada`, `agrupada`, `no_resumo`, `silenciada`, `repetida`, `sem_relevancia`, `perdida_por_falha`, `pendente` |
+
+**Como a pergunta chega à resposta.**
+- O aviso entregue entra na conversa do dono com o id da ocorrência (D10). "Disso" tem referente.
+- A ação `explicar` (extensão da `schedule_tool`, D13) devolve a linha inteira. O modelo só verbaliza.
+- Num resumo, cada item tem o próprio id.
+
+**"Por que você NÃO me avisou de Y?"**
+- Rodada sem mudança não vira linha de banco (seção 6.14). Para essa pergunta, `explicar` consulta a última
+  observação da fonte e reavalia a regra na hora: "a condição era ≥ 70 %; a última previsão, das 15h10, dava 55 %".
+- Se Y foi silenciado, repetido ou ficou cego por falha, a linha da ocorrência ou o estado da fonte dizem.
+
+**Auditoria fora da tabela.**
+- `owner_audit_log`: criação, mudança de regra (com a versão), pausa, retomada, silêncio e cancelamento.
+- `newclaw-audit.log` com `[VIGIA]`: toda rodada, inclusive as sem mudança e as falhas, com horário, nível e duração.
+
+### 6.18 Revisão 2 — fila global com prioridade
+
+**Regra:** a fila é uma **visão das ocorrências pendentes no banco**, não uma estrutura só em memória. Com isso:
+- recuperação após reinício sai de graça: ao subir, o NewClaw relê as ocorrências `pendente`;
+- o turno cortado no meio continua coberto pela ADR-050 (`turnos_em_andamento`).
+
+**Ordem de atendimento**
+1. `CRITICO` sempre primeiro.
+2. Entre as demais, a prioridade efetiva é a classe mais o **envelhecimento**: cada período de espera sobe um degrau,
+   até no máximo `ALTO`. Envelhecer nunca transforma nada em crítico. Isso impede que `BAIXO` e `MEDIO` fiquem
+   esquecidos numa fila sempre ocupada.
+3. Dentro da mesma prioridade efetiva, a mais antiga primeiro.
+
+**Concorrência configurável**
+- Começa sequencial: uma chamada por vez, conforme a decisão dela.
+- O desenho é um **semáforo por provedor**, porque a cota é da conta do provedor e não do NewClaw. O número de vagas
+  é configuração, sem constante no código.
+- Com mais de uma vaga, uma fica **reservada para `CRITICO`**.
+
+**Cota e orçamento**
+- Antes de cada chamada, a fila confere o orçamento da responsabilidade e o global (D12).
+- Orçamento esgotado:
+  - `CRITICO` e `ALTO` saem pelo aviso determinístico (D18);
+  - `MEDIO` e `BAIXO` esperam o dia seguinte ou vão para o resumo como lista.
+- Resposta de cota do provedor (HTTP 429): a fila inteira espera, com espera crescente. Não é falha da ocorrência.
+
+**O dono vem primeiro.** Os turnos da conversa do dono não entram nesta fila e não esperam por ela. Enquanto um turno
+do dono está rodando, a fila só despacha `CRITICO`; `BAIXO` e `MEDIO` esperam. A cota é a mesma, e a pessoa não deve
+esperar pela máquina.
+
+**Extensão, não componente paralelo.** Antes de escrever a fila, conferir se o `ConversationQueueManager` (fila serial
+por conversa) aceita prioridade e semáforo. Se não aceitar sem distorcer o papel dele, a fila é pequena e própria,
+lendo do banco. O gate "Extensão antes de Criação" é refeito na fase 1, com o código aberto.
+
 ## 7. Fases
 
-Cada fase num PR, com testes que reprovam o código errado e execução real numa instância isolada antes do merge.
+Cada fase num PR, com testes que reprovam o código errado e execução real numa instância isolada antes do merge (etapa
+4 da diretriz). A ordem é a da versão final (revisão 2).
 
-| Fase | Entrega | Piloto e critério |
+| Fase | Entrega | Piloto e critério de aceite |
 |---|---|---|
-| 0 | Decisões D1–D15; ADR-056 reescrita como ADR geral; achados A1 e A2 em PRs próprios | ADR aceita |
-| 1 | Tabelas `responsabilidades`, `vigia_fontes`, `vigia_ocorrencias`; fonte compartilhada com relógio no agendador; nível 0; avaliador da condição objetiva; estados e encerramento; criação respeitando o modo; filtro de ferramentas pela origem (nível 2 sem ferramentas no escopo "avisar"; responsabilidade não gerencia responsabilidade); fila global dos níveis 1 e 2; listar, pausar, retomar, cancelar, `update`, `ocorrencias` e silêncio por chave pela conversa | Piloto da D5. Zero turno nas rodadas sem mudança, medido no log; aviso certo na mudança; nenhum aviso repetido; duas responsabilidades na mesma fonte fazem uma consulta só |
-| 2 | Nível 1 (tipo novo do motor de juízes); ações declaradas com argumentos fixos; silêncio por campo; orçamento de tokens; agrupamento no envio | "E-mail importante de tal instituição"; teste com e-mail que traz instrução no assunto e com e-mail que pede para silenciar |
-| 3 | Agenda e contexto: fonte ICS; lugares do dono; previsão por hora; fonte derivada; junção por tempo, lugar e entidade; histerese por faixa; lembretes calculados (ADR-046) | "Aula na cidade A amanhã; avise se a chuva atrapalhar a ida"; lugar desconhecido vira pergunta; previsão oscilando dentro da faixa não avisa de novo |
-| 4 | Painel de responsabilidades: lista, fontes e comando aprovado, silêncios, últimas ocorrências, medidas de custo, pausar e cancelar | Navegação como pessoa leiga, fluxo completo |
-| 5 | Webhook (empurrar) para fontes que só empurram; horário silencioso; resumo agrupado | Depende do A1 e de decisão sobre endereço público |
+| 0 | ADR-056 aceita; decisões e valores dela (seção 8); achados A1 (token na URL) e A2 (cidade homônima) em PRs próprios | ADR aceita; A1 e A2 mesclados |
+| 1 | Tabelas `responsabilidades`, `vigia_fontes`, `vigia_ocorrencias`; fonte compartilhada com relógio no agendador; nível 0; avaliador da condição objetiva; observação × falha da fonte; disjuntor por fonte com estado salvo; classificação da falha; avisos determinísticos de falha e de volta; estados e encerramento; criação respeitando o modo; filtro de ferramentas pela origem (nível 2 sem ferramentas no escopo "avisar"; responsabilidade não gerencia responsabilidade); fila global sequencial lendo do banco; prioridade gravada na regra; `CRITICO` e `ALTO` na hora; `list`, `toggle`, cancelar, `update`, `ocorrencias`, `explicar` e silêncio por chave | Piloto D5 (serviço do homelab). Zero turno nas rodadas sem mudança, medido no log; aviso certo na mudança; nenhum aviso repetido; duas responsabilidades na mesma fonte fazem uma consulta só; fonte derrubada de propósito gera um aviso de falha e um de volta, nunca "nada mudou"; reinício no meio não perde ocorrência pendente; "por que você me avisou?" responde da tabela |
+| 2 | Nível 1 (tipo novo do motor de juízes); faixa de prioridade (D17); ações declaradas com argumentos fixos; silêncio por campo; orçamento de tokens; envelhecimento na fila; agrupamento de `MEDIO`; resumo de `BAIXO`; horário silencioso; aviso determinístico por prazo (D18) | "E-mail importante de tal instituição". Testes: e-mail com instrução no assunto; e-mail que pede para silenciar; e-mail "URGENTE" que tenta subir para crítico; fila cheia de `BAIXO` com um `CRITICO` chegando |
+| 3 | Agenda e contexto: fonte ICS; lugares do dono; previsão por hora; fonte derivada; junção por tempo, lugar e entidade; histerese por faixa; lembretes calculados (ADR-046); `perdida_por_falha` para janelas com hora | "Aula na cidade A amanhã; avise se a chuva atrapalhar a ida". Lugar desconhecido vira pergunta; previsão oscilando dentro da faixa não avisa de novo; clima fora do ar durante a janela gera "perdida_por_falha" |
+| 4 | Painel de responsabilidades: lista, estado e cegueira, fontes e comando aprovado, silêncios, ocorrências com explicação, medidas de custo, pausar e cancelar | Navegação como pessoa leiga, fluxo completo |
+| 5 | Webhook (empurrar) para fontes que só empurram, entrando na mesma tabela de ocorrências | Depende do A1 e de decisão sobre endereço público |
 
-## 8. Decisões da operadora
+## 8. Decisões consolidadas
 
-| # | Pergunta | Opções | Recomendação |
-|---|---|---|---|
-| D1 | Criação nos modos | (a) segue o modo: SAFE pergunta; DEVELOPER e GOD criam e avisam com o comando; (b) pergunta sempre | a. É o pedido ("respeitar os modos"). A transparência vem do aviso de criação |
-| D2 | O que o turno da responsabilidade pode fazer | (a) só o escopo declarado na criação (padrão: avisar); (b) tudo o que o modo permite | a. Sem isso, no GOD, um e-mail com instrução pode virar comando |
-| D3 | Modelo do nível 1 | (a) o do juiz (`OBSERVER_MODEL`), pelo mesmo motor; (b) outro modelo escolhido por ela só para isso | a. Um padrão de juiz só; trocar o modelo é configuração |
-| D4 | Falhas seguidas até suspender | um número escolhido por ela; ou nunca suspender, só avisar | Ela escolhe o número. Sem padrão no código |
-| D5 | Piloto da fase 1 | (a) serviço do homelab caiu; (b) e-mail de um remetente; (c) chuva acima do limiar numa cidade | a. É todo objetivo (código de saída, HTTP), não traz texto de fora (sem risco de injeção antes da fase 2) e valida o funil inteiro. b e c logo depois |
-| D6 | Deslocamento | (a) declarado por ela, uma vez por lugar, na memória; (b) API de mapas e trânsito | a por ora. b é integração nova, com chave e custo, e precisa de pesquisa de licença e de termos |
-| D7 | Conversa do aviso | (a) a conversa do dono; (b) uma conversa própria por responsabilidade, com entrega no canal dos avisos | Substituída pela D10 na revisão 1 |
-| D8 | Onde vive a responsabilidade | (a) tabela `responsabilidades` e uma tarefa do agendador por fonte; (b) tudo em `scheduled_tasks` (JSON e colunas novas) | a. Estados, silêncios, contadores e várias fontes não cabem em `active` 0/1; com fonte compartilhada, o relógio é da fonte |
-| D9 | Lugares do dono | (a) registro estruturado no `OwnerProfileService`, com coordenadas confirmadas; (b) fatos em texto na memória | a. O nível 0 precisa de campo; a ADR-049 já guarda dado estruturado do dono ali |
-| D10 | Conversa do aviso (refina a D7) | (a) tudo na conversa do dono; (b) tudo numa conversa própria; (c) trabalho na conversa da responsabilidade, só o aviso final na conversa do dono, com id da ocorrência | c. Sem o aviso no histórico dela, "não me avise mais sobre isso" não tem referente; sem separar, os dados brutos poluem a conversa (ADR-051) |
-| D11 | Concorrência dos níveis 1 e 2 | (a) fila global, uma chamada de cada vez, configurável; (b) sem teto, como o agendado hoje | a. A conta de nuvem é compartilhada com outros agentes; medir o atraso da fila antes de subir |
-| D12 | Orçamento de tokens | um valor por dia, por responsabilidade e global, escolhido por ela; ou sem limite | Ela escolhe os valores. Sem padrão no código |
-| D13 | Ferramenta de gestão | (a) estender `schedule_tool` (`vigia`, `update`, `silenciar`, `ocorrencias`); (b) ferramenta nova só para responsabilidades | a. Uma entrada só para "o que o agente faz depois"; duas ferramentas parecidas confundem o modelo |
-| D14 | Retenção das ocorrências | um número de dias escolhido por ela; ou guardar tudo | Ela escolhe. Sem padrão no código |
-| D15 | Avisar quando volta ao normal | (a) sim, por padrão ("o serviço X voltou"); (b) não; (c) escolhido em cada responsabilidade | c. Para serviço caído, a volta importa; para e-mail, não existe "volta" |
+Situação em 13/12/2026, depois da revisão 2. A operadora manteve as recomendações D8–D15; as decisões D1–D6, D16,
+D17 e D18 ainda aguardam o "sim" dela. As decisões com **valor** não têm padrão no código: sem o valor, a fase que
+depende dele não começa.
+
+| # | Decisão | Escolha | Situação | Valor que ela precisa dar |
+|---|---|---|---|---|
+| D1 | Criação nos modos | SAFE pede aprovação mostrando o comando; DEVELOPER e GOD criam e avisam com fontes, comando, intervalo e fim | Recomendada, aguarda aprovação | — |
+| D2 | O que o turno pode fazer | Só o escopo declarado na criação (padrão: avisar), em interseção com o modo | Recomendada, aguarda aprovação | — |
+| D3 | Modelo do nível 1 | O do juiz (`OBSERVER_MODEL`), pelo mesmo motor | Recomendada, aguarda aprovação | — |
+| D4 | Limiares de falha | Disjuntor por fonte; suspensão depois de cegueira longa | Aguarda valores | Falhas seguidas para abrir o disjuntor; espera inicial e teto entre tentativas; horas de cegueira até suspender (ou nunca) |
+| D5 | Piloto da fase 1 | Serviço do homelab caiu | Recomendada, aguarda aprovação | Qual serviço e qual consulta |
+| D6 | Deslocamento | Declarado por ela, por lugar | Recomendada, aguarda aprovação | Os lugares e os tempos, na fase 3 |
+| D7 | Conversa do aviso | — | Substituída pela D10 | — |
+| D8 | Onde vive a responsabilidade | Tabela `responsabilidades`; relógio do agendador por fonte | **Aprovada** (mantida em 13/12) | — |
+| D9 | Lugares | Registro no `OwnerProfileService`, coordenadas confirmadas | **Aprovada** | — |
+| D10 | Conversa | Trabalho na conversa da responsabilidade; aviso final na conversa dela, com id da ocorrência | **Aprovada** | — |
+| D11 | Fila do modelo | Global, sequencial no início; semáforo por provedor configurável; vaga reservada para `CRITICO` quando houver mais de uma | **Aprovada** | Período de envelhecimento (quanto tempo de espera sobe um degrau) |
+| D12 | Orçamento de tokens | Diário, por responsabilidade e global | **Aprovada** | Os dois valores, ou "sem limite" |
+| D13 | Ferramenta de gestão | Estender `schedule_tool`: `vigia`, `update`, `silenciar`, `ocorrencias`, `explicar` | **Aprovada** | — |
+| D14 | Retenção | Em dias | **Aprovada** | Número de dias, ou "guardar tudo" |
+| D15 | Avisar a volta ao normal | Escolhido em cada responsabilidade, na criação | **Aprovada** | Nenhum global; o agente pergunta na criação |
+| D16 | Política de entrega por prioridade (seção 6.15) | `CRITICO` e `ALTO` na hora; `MEDIO` agrupado; `BAIXO` só no resumo; crítico e alto furam o horário silencioso | Nova, aguarda aprovação | Horário silencioso; horários do resumo; janela de agrupamento do `MEDIO`; teto por hora; repetição do `CRITICO` não reconhecido (intervalo ou nunca) |
+| D17 | Quem muda a prioridade | Prioridade gravada na regra; o nível 1 só move dentro da faixa declarada e nunca para `CRITICO` | Nova, aguarda aprovação | — |
+| D18 | Aviso sem modelo | `CRITICO` sai determinístico na hora; `ALTO` sai determinístico se o modelo não responder dentro de um prazo | Nova, aguarda aprovação | Prazo do `ALTO` |
 
 ## 9. Nova ADR?
 
-Precisa de uma ADR: é um conceito novo (responsabilidade delegada) que mexe no agendador, no AgentLoop (filtro de
-ferramentas), no motor de juízes (tipo novo) e na segurança.
+Uma ADR só, reescrevendo a ADR-056, que ainda é proposta e não foi mesclada. Criar uma ADR-057 e deixar a 056 como
+caso de e-mail daria duas decisões sobre o mesmo mecanismo.
 
-Recomendação: **uma ADR só**, reescrevendo a ADR-056, que ainda é proposta e não foi mesclada. Título sugerido:
-"Responsabilidades delegadas: o agente acompanha e avisa". O e-mail vira um caso entre outros. Criar uma ADR-057 e
-deixar a 056 como caso de e-mail daria duas decisões sobre o mesmo mecanismo.
+Feito na revisão 2:
+- o arquivo foi renomeado com `git mv`, para preservar o histórico, para
+  `docs/decisoes/ADR-056_RESPONSABILIDADES_DELEGADAS.md`;
+- foi reescrito como a especificação normativa "Responsabilidades delegadas: o agente acompanha, cruza e avisa".
 
-A ADR reescrita leva as seções 6.1 a 6.14 e as decisões aprovadas. A ADR-056 atual recebeu um aviso de "em revisão"
-no topo, apontando para este documento.
+Este documento continua sendo a análise: a evidência, as alternativas e o histórico das revisões. A ADR é a regra.
 
 ## 10. Riscos e hipóteses não comprovadas
 
@@ -582,6 +775,39 @@ no topo, apontando para este documento.
   jeitos diferentes, a normalização não junta as duas. Isso custa uma consulta a mais, não um erro.
 - **Cabeçalho determinístico (revisão 1):** protege os fatos, mas o dono ainda lê o texto do modelo. Um aviso
   enganoso continua possível; o escopo impede que ele vire ação.
+- **Prioridade na criação (revisão 2):** a classe é proposta pelo agente a partir das palavras do dono. Uma proposta
+  errada ("e-mail importante" como `CRITICO`) só é pega se o dono ler a confirmação. Mitigação: a confirmação mostra a
+  classe por extenso, e `CRITICO` pede confirmação explícita.
+- **Observação × falha (revisão 2):** depende de a responsabilidade declarar o que é observação. Uma declaração errada
+  faz um serviço fora parecer falha da fonte, ou o contrário. O aviso de falha diz "indeterminado" quando não sabe,
+  mas não corrige a declaração.
+- **Código de saída de credencial (revisão 2):** para fontes por comando, só é reconhecido se a skill ou o dono
+  declarar o código. Sem isso, a falha de senha cai em "indeterminada", que tem retentativa entre rodadas pelo
+  disjuntor. Com limiares baixos (D4), o risco de bloquear a conta é pequeno, mas existe.
+- **Disjuntor salvo (revisão 2):** o `CircuitBreaker` atual não restaura estado. A extensão precisa de teste de
+  reinício com o disjuntor aberto.
+- **Fila (revisão 2):** o envelhecimento evita espera infinita, mas, com a fila sempre cheia de `ALTO`, `BAIXO` só sai
+  no resumo. É o comportamento desejado; precisa ser visível no painel.
+- **Cota compartilhada (revisão 2):** a fila só enxerga o consumo do próprio NewClaw. Outros agentes na mesma conta
+  podem esgotar a cota. A resposta 429 é tratada, mas não é prevista.
+
+## 11. Critérios finais de arquitetura (revisão 2)
+
+| Critério pedido | Onde a proposta atende |
+|---|---|
+| Responsabilidades persistentes | 6.10: tabela `responsabilidades`, estados, versão da especificação |
+| Compartilhamento de consultas por fonte | 6.14 (1): chave da fonte; uma consulta por rodada para todas as responsabilidades |
+| Cruzamento contextual | 6.9: junção sem modelo por tempo, lugar e entidade; fatos de outras responsabilidades no turno de nível 2 |
+| Monitoramento sem tokens desnecessários | 6.3 (nível 0); 6.9 (fonte derivada só no horizonte); 6.13 (nível 2 sem ferramentas = uma chamada); 6.14 (orçamento) |
+| Controle de notificações repetidas | 6.14 (7): três camadas; histerese por faixa (6.9); condição persistente não repete |
+| Priorização e agrupamento | 6.15 e 6.18 |
+| Recuperação após reinício | Fila lida do banco (6.18); estado do disjuntor salvo (6.16); diferença desde o último visto (6.14 (9)); ADR-050 |
+| Tolerância a falhas | 6.16 |
+| Histórico auditável | 6.17 |
+| Segurança contra injeção | 6.6 e 6.13: nível 1 em quarentena; dado de fora não vira argumento; cabeçalho determinístico; faixa de prioridade (6.15) |
+| Permissões limitadas por responsabilidade | 6.13: lista fechada; interseção com o modo |
+| Gerenciamento completo pela conversa | 6.11 e a ação `explicar` (6.17) |
+| Escala para dezenas ou centenas | 6.14 e 6.18 |
 
 ## Fontes (pesquisadas em 13/12/2026)
 
