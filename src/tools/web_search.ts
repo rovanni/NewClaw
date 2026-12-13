@@ -9,7 +9,7 @@ import { descreverFalha, exigirHttp200, registrarDesfechoDaFonte } from '../shar
 import { readPageContent } from '../shared/pageContentReader';
 
 
-interface SearchCandidate {
+export interface SearchCandidate {
     title: string;
     url: string;
     snippet: string;
@@ -35,6 +35,16 @@ interface DesfechoDaFonte {
     respondeu: boolean;
     resultados: number;
     falha?: string;
+}
+
+/** Uma rodada de descoberta sem leitura de páginas: o que a busca do `web_navigate` usa. */
+export interface ResultadoDaDescoberta {
+    /** Sem duplicatas, em ordem de relevância, no máximo o que foi pedido. */
+    candidatos: SearchCandidate[];
+    /** Fontes que responderam (com ou sem itens). */
+    responderam: string[];
+    /** Fontes que falharam, com a falha observada. */
+    falhas: Array<{ fonte: string; falha: string }>;
 }
 
 interface FonteDeBusca {
@@ -148,10 +158,10 @@ export class WebSearchTool implements ToolExecutor {
      * log `[WEB_SEARCH]` por fonte como evidência: em todas as rodadas medidas na VPS ele respondeu
      * HTTP 202 (desafio anti-robô) e nunca trouxe um resultado, enquanto o SearXNG próprio
      * (`SEARXNG_URL`), que agrega o DuckDuckGo entre outros motores, respondeu em todas. A fonte só
-     * custava uma requisição por rodada e uma nota de falha. O `web_navigate` (action=search) ainda
-     * usa o DuckDuckGo Lite: é outra ferramenta, fora desta mudança.
+     * custava uma requisição por rodada e uma nota de falha. No mesmo dia a busca do `web_navigate`
+     * (action=search), que só tinha o DuckDuckGo Lite, passou a usar estas fontes (`descobrir`).
      */
-    private async searchRound(query: string, maxResults: number): Promise<SearchRoundResult> {
+    private async searchRound(query: string, maxResults: number, ferramenta: 'web_search' | 'web_navigate' = 'web_search'): Promise<SearchRoundResult> {
         const fontes: FonteDeBusca[] = [
             { fonte: 'Bing News', buscar: () => this.bingNewsRss(query, maxResults) },
             { fonte: 'Wikipedia', buscar: () => this.wikipediaSearch(query, maxResults) },
@@ -179,10 +189,24 @@ export class WebSearchTool implements ToolExecutor {
                 : { fonte, respondeu: false, resultados: 0, falha: descreverFalha(result.reason) };
             if (result.status === 'fulfilled') candidates.push(...result.value);
             desfechos.push(desfecho);
-            registrarDesfechoDaFonte({ ferramenta: 'web_search', ...desfecho, ms: duracoes[i] });
+            registrarDesfechoDaFonte({ ferramenta, ...desfecho, ms: duracoes[i] });
         });
 
         return { candidates, desfechos };
+    }
+
+    /**
+     * Uma rodada nas mesmas fontes do `web_search`, sem ler páginas. A busca do `web_navigate`
+     * (action=search) usa esta descoberta desde 12/12/2026: antes ela consultava só o DuckDuckGo
+     * Lite, que respondia HTTP 202 (desafio anti-robô) em todas as buscas medidas, e a ferramenta
+     * falhava sempre. Uma fonte de busca só, mantida num lugar só.
+     */
+    async descobrir(query: string, maxResults: number, ferramenta: 'web_search' | 'web_navigate'): Promise<ResultadoDaDescoberta> {
+        const rodada = await this.searchRound(query, maxResults, ferramenta);
+        const candidatos = this.rankCandidates(this.deduplicateCandidates(rodada.candidates), query).slice(0, maxResults);
+        const responderam = [...new Set(rodada.desfechos.filter(d => d.respondeu).map(d => d.fonte))];
+        const falhas = [...this.falhasSemResposta(rodada.desfechos)].map(([fonte, falha]) => ({ fonte, falha }));
+        return { candidatos, responderam, falhas };
     }
 
     /**

@@ -11,8 +11,7 @@ import { promisify } from 'util';
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { errorMessage } from '../shared/errors';
 import { decodeHtmlEntities } from '../shared/htmlEntities';
-import { DDG_RESULT_LINK_CLASS } from '../shared/duckduckgoLite';
-import { descreverFalha, exigirHttp200, registrarDesfechoDaFonte } from '../shared/fonteDeBusca';
+import { WebSearchTool } from './web_search';
 import { extractStaticContent, extractTitle as extractPageTitle, fetchViaJina as fetchPageViaJina } from '../shared/pageContentReader';
 
 const execFileAsync = promisify(execFile);
@@ -52,6 +51,9 @@ export class WebNavigateTool implements ToolExecutor {
         required: ['action']
     };
 
+    /** Descoberta de fontes do `web_search`, reaproveitada pela action=search. */
+    private readonly buscador = new WebSearchTool();
+
     async execute(args: Record<string, any>): Promise<ToolResult> {
         const action = String(args.action || '').trim() as NavigateAction;
         const query = String(args.query || '').trim();
@@ -84,45 +86,39 @@ export class WebNavigateTool implements ToolExecutor {
         return Math.max(min, Math.min(max, Math.round(num)));
     }
 
+    /**
+     * Busca nas mesmas fontes do `web_search` (`WebSearchTool.descobrir`: Bing News, Wikipedia e,
+     * quando configurados, Google e SearXNG), sem ler as páginas: o agente abre a que quiser com
+     * action=open. Até 12/12/2026 esta busca consultava só o DuckDuckGo Lite, que respondia HTTP 202
+     * (desafio anti-robô) em todas as buscas medidas na VPS; a ferramenta falhava sempre.
+     *
+     * Falha da fonte não é lista vazia (S516): sem nenhuma fonte respondendo, a busca falha com o
+     * que cada fonte fez; com parte delas falhando, a falha vai junto com os resultados. Sem a query
+     * na mensagem de erro: os padrões de retentativa do ProactiveRecovery (/timeout/, /429/,
+     * /network/) leem esse texto, e uma palavra da busca não pode parecer erro transitório.
+     */
     private async search(query: string, maxChars: number): Promise<string> {
-        const searchUrl = `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`;
-        // Mesma regra do web_search (S516, incidente de 11/12/2026): só HTTP 200 é lista de
-        // resultados. O 202 do desafio anti-robô do DuckDuckGo passava em `resp.ok` e saía como
-        // "Resultados encontrados: 0" — falha da fonte relatada como busca sem resultado.
-        let html: string;
-        const inicio = Date.now();
-        try {
-            html = await this.fetchHtml(searchUrl, exigirHttp200);
-        } catch (error) {
-            registrarDesfechoDaFonte({ ferramenta: 'web_navigate', fonte: 'DuckDuckGo', respondeu: false, resultados: 0, falha: descreverFalha(error), ms: Date.now() - inicio });
-            // Sem a query no texto: os padrões de retentativa do ProactiveRecovery (/timeout/, /429/,
-            // /network/) leem esta mensagem, e uma palavra da busca não pode parecer erro transitório.
-            throw new Error(`Busca indisponivel: DuckDuckGo Lite falhou (${descreverFalha(error)}); nenhuma lista de resultados foi obtida.`);
+        const busca = await this.buscador.descobrir(query, 6, 'web_navigate');
+        const falhas = busca.falhas.map(f => `${f.fonte}: ${f.falha}`).join('; ');
+        if (busca.responderam.length === 0) {
+            throw new Error(`Busca indisponivel: nenhuma fonte respondeu (${falhas}); nenhuma lista de resultados foi obtida.`);
         }
-        const encontrados = this.extractSearchResults(html);
-        registrarDesfechoDaFonte({ ferramenta: 'web_navigate', fonte: 'DuckDuckGo', respondeu: true, resultados: encontrados.length, ms: Date.now() - inicio });
-        const results = encontrados.slice(0, 6);
-        const browserDump = await this.getTextView(searchUrl, html, Math.floor(maxChars * 0.45));
 
         const lines: string[] = [];
-        lines.push(`Busca em navegador texto: ${query}`);
-        lines.push(`URL: ${searchUrl}`);
-        lines.push(`Modo de navegacao: ${this.describeMode(browserDump)}`);
-        lines.push(`Resultados encontrados: ${results.length}`);
+        lines.push(`Busca na web: ${query}`);
+        lines.push(`Fontes que responderam: ${busca.responderam.join(', ')}`);
+        if (falhas) lines.push(`Fontes que falharam (sem lista de resultados): ${falhas}`);
+        lines.push(`Resultados encontrados: ${busca.candidatos.length}`);
         lines.push('');
 
-        if (results.length > 0) {
+        if (busca.candidatos.length > 0) {
             lines.push('Resultados principais:');
-            results.forEach((result, index) => {
-                lines.push(`${index + 1}. ${result.text}`);
-                lines.push(`URL: ${result.url}`);
+            busca.candidatos.forEach((resultado, index) => {
+                lines.push(`${index + 1}. ${resultado.title}`);
+                lines.push(`URL: ${resultado.url}`);
+                lines.push(`Fonte: ${resultado.source}`);
+                if (resultado.snippet) lines.push(`Trecho: ${resultado.snippet}`);
             });
-            lines.push('');
-        }
-
-        if (browserDump.content) {
-            lines.push('Leitura da pagina de resultados:');
-            lines.push(browserDump.content);
             lines.push('');
         }
 
@@ -234,17 +230,14 @@ export class WebNavigateTool implements ToolExecutor {
         return null;
     }
 
-    /** `validarStatus`: por padrão aceita qualquer 2xx (abrir página); a busca exige 200 (fonteDeBusca). */
-    private async fetchHtml(url: string, validarStatus?: (resp: Response) => void): Promise<string> {
+    private async fetchHtml(url: string): Promise<string> {
         const resp = await fetch(url, {
             headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
             redirect: 'follow',
             signal: AbortSignal.timeout(15000)
         });
 
-        if (validarStatus) {
-            validarStatus(resp);
-        } else if (!resp.ok) {
+        if (!resp.ok) {
             throw new Error(`falha ao abrir URL (${resp.status})`);
         }
 
@@ -254,31 +247,6 @@ export class WebNavigateTool implements ToolExecutor {
         }
 
         return await resp.text();
-    }
-
-    // Casa cada tag <a ...>texto</a> e inspeciona os atributos capturados independentemente da
-    // ORDEM em que aparecem — mesmo achado real do web_search.ts (26/08/2026): o HTML do
-    // DuckDuckGo Lite traz `href` antes de `class` (`<a rel="nofollow" href="..." class='...'>`),
-    // e exigir uma ordem fixa de atributos é tão frágil quanto exigir um caractere de aspas fixo.
-    private extractSearchResults(html: string): ExtractedLink[] {
-        const resultLinkClassRe = new RegExp(DDG_RESULT_LINK_CLASS);
-        const anchorRe = /<a\s+([^>]*)>(.*?)<\/a>/gi;
-        const results: ExtractedLink[] = [];
-        let anchor: RegExpExecArray | null;
-
-        while ((anchor = anchorRe.exec(html)) !== null) {
-            const attrs = anchor[1];
-            if (!resultLinkClassRe.test(attrs)) continue;
-
-            const hrefMatch = attrs.match(/href="([^"]+)"/);
-            const url = hrefMatch ? decodeHtmlEntities(hrefMatch[1]).trim() : '';
-            const text = this.cleanInlineText(anchor[2] || '');
-            if (!url || !text) continue;
-
-            results.push({ url, text });
-        }
-
-        return results;
     }
 
     private extractLinks(html: string, baseUrl: string): ExtractedLink[] {
