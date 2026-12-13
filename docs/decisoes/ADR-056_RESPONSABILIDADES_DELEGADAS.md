@@ -11,6 +11,11 @@ Histórico deste arquivo:
 - v2, "vigilância: monitorar e avisar", com e-mail como primeiro caso (99cc632);
 - v3, esta. A operadora ampliou o pedido para um agente pessoal proativo, e a v3 substitui as anteriores.
 
+O texto mudou por inteiro, então o git não liga o arquivo novo ao antigo (`git log --follow` para aqui). As versões
+anteriores continuam no histórico:
+- `git show 11af1a7:docs/decisoes/ADR-056_VIGILANCIA_MONITORAR_E_AVISAR.md`;
+- `git show 462e208:docs/decisoes/ADR-056_LOOP_DISPARADO_POR_EVENTO_EXTERNO.md`.
+
 Evidência, alternativas e revisões: `docs/analises-arquiteturais/AGENTE_PROATIVO_AUDITORIA_E_PROPOSTA_2026-12-13.md`
 (a "análise", citada abaixo por seção).
 
