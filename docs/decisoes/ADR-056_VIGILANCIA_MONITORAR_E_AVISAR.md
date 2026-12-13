@@ -3,6 +3,13 @@
 Data: 13/12/2026. Status: **proposta**. A operadora escolheu a direção (vigilância) e o primeiro caso (e-mail) em
 13/12/2026. As decisões D2–D8 são dela. Nada é implementado antes delas.
 
+> **Em revisão (13/12/2026).** A operadora ampliou o pedido de "vigiar e-mail" para um agente proativo geral. A
+> proposta que deve substituir este texto está em
+> `docs/analises-arquiteturais/AGENTE_PROATIVO_AUDITORIA_E_PROPOSTA_2026-12-13.md`, incluindo a revisão 1. Após a
+> aprovação dela, esta ADR é reescrita como "Responsabilidades delegadas: o agente acompanha e avisa". O e-mail vira um
+> dos casos. A tabela `vigia_vistos` e o tipo `vigia` guardado em `scheduled_tasks` (abaixo) são substituídos pelas
+> tabelas `responsabilidades`, `vigia_fontes` e `vigia_ocorrencias` da proposta.
+
 Relacionadas: ADR-005 (gate de ação perigosa), ADR-018 (só os modelos escolhidos pela usuária), ADR-026 (shell
 declarado pelo agente), ADR-027 (o trabalho só para por travamento), ADR-028 (apagar só com confirmação), ADR-041
 (comparação com o OpenBot e correção do agendador), ADR-046 (lembrete de data única e tipos do agendador), ADR-049
