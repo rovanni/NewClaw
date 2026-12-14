@@ -322,7 +322,7 @@ avisa. As tabelas são criadas no boot e ficam vazias até a RD-5.
 
 ### RD-2 — Nível 0: fonte compartilhada no agendador (13/12/2026)
 
-Ramo `feat/adr-056-responsabilidades-delegadas`. As fontes passam a ser consultadas de verdade, sem modelo, e as
+Ramo `feat/adr-056-responsabilidades-delegadas`, commit `3c01d93`. As fontes passam a ser consultadas de verdade, sem modelo, e as
 mudanças viram ocorrências `pendente` no banco. Nada é avisado ainda: a entrega é a RD-4. Sem responsabilidade
 criada, nada roda; criar pela conversa é a RD-5.
 
