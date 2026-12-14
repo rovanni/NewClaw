@@ -29,7 +29,8 @@ import {
     NormalizedResponse,
     ChannelConfig,
     ChannelAttachment,
-    ResponseAttachment
+    ResponseAttachment,
+    ErroDeEnvio,
 } from './ChannelAdapter';
 import { MessageBus } from './MessageBus';
 import { isSenderAllowed, isWithinScope } from './accessControl';
@@ -250,7 +251,7 @@ export class DiscordAdapter implements ChannelAdapter {
             if (!channel || !channel.isTextBased()) {
                 log.warn('channel_not_found', `Discord channel ${channelId} not found or not text`);
                 // ADR-056, RD-4: com confirmação pedida, o canal ausente é falha de entrega, não silêncio.
-                if (response.confirmarEntrega) throw new Error(`canal do Discord ${channelId} não encontrado ou não é de texto`);
+                if (response.confirmarEntrega) throw new ErroDeEnvio(`canal do Discord ${channelId} não encontrado ou não é de texto`, 'recusado');
                 return;
             }
             await this.send(response, channel);

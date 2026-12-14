@@ -8,8 +8,11 @@
  *
  * Garantias:
  *   - idempotência: uma entrega por ocorrência e motivo (chave única); a tomada para envio é compare-and-set;
- *   - pelo menos uma vez: só conta como entregue o envio que o canal confirmou (`confirmarEntrega`); um envio cortado por
- *     reinício volta para a fila marcado como reenvio, e o texto diz que pode ter chegado antes;
+ *   - pelo menos uma vez: só conta como entregue o envio que o canal confirmou (`confirmarEntrega`). Nunca exatamente uma
+ *     vez: o Telegram não tem chave de idempotência, e o bot não lê a conversa para conferir. O envio de resultado
+ *     desconhecido (cortado por reinício, ou com a conexão caída depois do pedido, P13) volta para a fila marcado como
+ *     reenvio, e o texto diz que pode ter chegado antes; o envio recusado (não saiu) volta sem a marca;
+ *   - histórico: cada tentativa fica gravada com o desfecho (entregue, recusado, desconhecido) e a duração medida;
  *   - nada se apaga: canal fora do ar = nova tentativa com espera crescente, sem limite; depois de N falhas seguidas,
  *     também uma cópia no painel;
  *   - ordem: a volta (da fonte, ou ao normal) só sai depois da entrega da sua origem.
@@ -28,6 +31,7 @@
  * antes da decisão: o turno de nível 2 no Qwen4 local segurava o CRITICO por 3 min.
  */
 import type Database from 'better-sqlite3';
+import { ErroDeEnvio, desfechoDoErro, type DesfechoDoEnvio } from '../channels/ChannelAdapter';
 import { createLogger } from '../shared/AppLogger';
 import { horaLocalComFuso } from '../shared/horaLocal';
 import { mascararSegredos } from '../shared/segredos';
@@ -100,7 +104,13 @@ export interface TentativaDeEntrega {
     conversa: string | null;
     ok: boolean;
     erro: string | null;
+    /** P13: só nas tentativas de envio (as anteriores à P13 ficam sem). */
+    desfecho: DesfechoDaTentativa | null;
+    /** P13: quanto o envio durou, medido no relógio real; nulo quando o processo terminou no meio. */
+    duracaoMs: number | null;
 }
+
+export type DesfechoDaTentativa = 'entregue' | DesfechoDoEnvio;
 
 /** Para onde a entrega vai. `canal: 'painel'` grava nos avisos do painel (ADR-049). */
 export interface DestinoDaEntrega {
@@ -265,7 +275,7 @@ export function chaveDoComplemento(entregaDoCabecalho: number): string {
     return `entrega:${entregaDoCabecalho}:complemento`;
 }
 
-const AVISO_DE_REENVIO = '↻ Reenvio: o NewClaw reiniciou durante o envio anterior deste aviso; ele pode ter chegado antes.';
+const AVISO_DE_REENVIO = '↻ Reenvio: o envio anterior deste aviso não foi confirmado; ele pode ter chegado antes.';
 
 export class EntregaDosAvisos {
     private readonly limites: LimitesDaEntrega;
@@ -325,6 +335,10 @@ export class EntregaDosAvisos {
             );
             CREATE INDEX IF NOT EXISTS idx_vigia_entregas_tentativas ON vigia_entregas_tentativas(entrega_id);
         `);
+        // P13: colunas novas no banco que já existe (a tabela nasceu na RD-4 sem elas). As linhas antigas ficam sem desfecho.
+        const colunas = new Set((this.deps.db.prepare('PRAGMA table_info(vigia_entregas_tentativas)').all() as Array<{ name: string }>).map(c => c.name));
+        if (!colunas.has('desfecho')) this.deps.db.exec('ALTER TABLE vigia_entregas_tentativas ADD COLUMN desfecho TEXT');
+        if (!colunas.has('duracao_ms')) this.deps.db.exec('ALTER TABLE vigia_entregas_tentativas ADD COLUMN duracao_ms INTEGER');
     }
 
     // ── Leitura ──
@@ -346,8 +360,12 @@ export class EntregaDosAvisos {
     tentativas(entregaId: number): TentativaDeEntrega[] {
         const linhas = this.deps.db.prepare('SELECT * FROM vigia_entregas_tentativas WHERE entrega_id = ? ORDER BY id').all(entregaId) as Array<{
             id: number; entrega_id: number; em: string; etapa: string; canal: string | null; conversa: string | null; ok: number; erro: string | null;
+            desfecho: string | null; duracao_ms: number | null;
         }>;
-        return linhas.map(l => ({ id: l.id, entregaId: l.entrega_id, em: l.em, etapa: l.etapa as TentativaDeEntrega['etapa'], canal: l.canal, conversa: l.conversa, ok: l.ok === 1, erro: l.erro }));
+        return linhas.map(l => ({
+            id: l.id, entregaId: l.entrega_id, em: l.em, etapa: l.etapa as TentativaDeEntrega['etapa'], canal: l.canal, conversa: l.conversa,
+            ok: l.ok === 1, erro: l.erro, desfecho: l.desfecho as DesfechoDaTentativa | null, duracaoMs: l.duracao_ms,
+        }));
     }
 
     // ── Enfileirar: a visão das ocorrências que pedem aviso ──
@@ -398,12 +416,25 @@ export class EntregaDosAvisos {
         return criadas;
     }
 
-    /** No boot: o envio cortado pelo fim do processo volta para a fila, marcado como reenvio (pelo menos uma vez). */
+    /**
+     * No boot: o envio cortado pelo fim do processo volta para a fila, marcado como reenvio (pelo menos uma vez). A tentativa
+     * cortada entra no histórico com desfecho desconhecido (P13): o reenvio não apaga o que aconteceu antes.
+     */
     recuperarAposReinicio(): number {
-        const r = this.deps.db.prepare(`UPDATE vigia_entregas SET estado = 'pendente', reenvio = 1, enviando_desde = NULL, proxima_tentativa = NULL
-            WHERE estado = 'enviando'`).run();
-        if (r.changes) log.warn(`[ENTREGA] ${r.changes} entrega(s) cortada(s) no envio pelo reinício: voltam para a fila como reenvio`);
-        return r.changes;
+        const { db } = this.deps;
+        const cortadas = db.prepare(`SELECT id, canal, conversa, enviando_desde FROM vigia_entregas WHERE estado = 'enviando'`)
+            .all() as Array<{ id: number; canal: string | null; conversa: string | null; enviando_desde: string | null }>;
+        if (!cortadas.length) return 0;
+        db.transaction(() => {
+            for (const c of cortadas) {
+                const erro = `o processo terminou durante o envio (começado em ${c.enviando_desde ?? 'hora não gravada'}); o canal não confirmou`;
+                db.prepare(`UPDATE vigia_entregas SET estado = 'pendente', reenvio = 1, tentativas = tentativas + 1, ultimo_erro = ?,
+                    enviando_desde = NULL, proxima_tentativa = NULL WHERE id = ? AND estado = 'enviando'`).run(erro, c.id);
+                this.registrarTentativa(c.id, 'envio', c.canal, c.conversa, false, erro, { desfecho: 'desconhecido', duracaoMs: null });
+            }
+        })();
+        log.warn(`[ENTREGA] ${cortadas.length} entrega(s) cortada(s) no envio pelo reinício: voltam para a fila como reenvio (resultado desconhecido)`);
+        return cortadas.length;
     }
 
     // ── Despachar ──
@@ -591,18 +622,25 @@ export class EntregaDosAvisos {
         const destino = this.deps.destino(resp);
         if (destino.motivo) log.warn(`[ENTREGA] #${e.id}: ${destino.motivo}; vai para o painel`);
         const texto = e.reenvio ? `${AVISO_DE_REENVIO}\n${e.texto}` : (e.texto ?? '');
+        // A duração é medida no relógio real (o `agora` das dependências é o relógio da fila, que os testes controlam).
+        const inicio = Date.now();
         try {
-            if (destino.canal === PAINEL) this.deps.gravarNoPainel(texto);
-            else await this.deps.enviar(destino.canal, destino.conversa, texto);
+            if (destino.canal === PAINEL) {
+                try { this.deps.gravarNoPainel(texto); } catch (errPainel) {
+                    // Gravação local que falhou: o aviso não foi gravado.
+                    throw new ErroDeEnvio(String((errPainel as Error)?.message ?? errPainel), 'recusado');
+                }
+            } else await this.deps.enviar(destino.canal, destino.conversa, texto);
         } catch (err) {
-            this.registrarFalhaDeEnvio(e, destino, err, texto, total);
+            this.registrarFalhaDeEnvio(e, destino, err, texto, total, Date.now() - inicio);
             return;
         }
+        const duracaoMs = Date.now() - inicio;
         const quando = this.iso();
         db.transaction(() => {
             db.prepare(`UPDATE vigia_entregas SET estado = 'entregue', entregue_em = ?, canal = ?, conversa = ?, enviando_desde = NULL,
                 proxima_tentativa = NULL WHERE id = ?`).run(quando, destino.canal, destino.conversa, e.id);
-            this.registrarTentativa(e.id, 'envio', destino.canal, destino.conversa, true, null);
+            this.registrarTentativa(e.id, 'envio', destino.canal, destino.conversa, true, null, { desfecho: 'entregue', duracaoMs });
             if (e.motivo === 'ocorrencia') {
                 store.marcarResultadoDaOcorrencia(e.ocorrenciaId, 'avisada', {
                     entregaId: e.id, canal: destino.canal, conversa: destino.conversa, em: quando, texto: e.textoOrigem,
@@ -618,26 +656,34 @@ export class EntregaDosAvisos {
             }
         })();
         total.entregues.push(e.id);
-        log.info(`[ENTREGA] #${e.id} ENTREGUE (ocorrência #${e.ocorrenciaId}, ${e.motivo}, ${e.prioridade}, texto ${e.textoOrigem}) → ${destino.canal}${destino.conversa ? `:${destino.conversa}` : ''} na tentativa ${e.tentativas + 1}${e.reenvio ? ' (reenvio)' : ''}`);
+        log.info(`[ENTREGA] #${e.id} ENTREGUE (ocorrência #${e.ocorrenciaId}, ${e.motivo}, ${e.prioridade}, texto ${e.textoOrigem}) → ${destino.canal}${destino.conversa ? `:${destino.conversa}` : ''} na tentativa ${e.tentativas + 1}${e.reenvio ? ' (reenvio)' : ''}, em ${duracaoMs} ms`);
         if (this.deps.registrarNoHistorico) {
             await this.deps.registrarNoHistorico(destino, resp, texto).catch(err =>
                 log.warn(`[ENTREGA] #${e.id}: aviso entregue, mas não gravado no histórico da conversa: ${(err as Error).message}`));
         }
     }
 
-    private registrarFalhaDeEnvio(e: Entrega, destino: DestinoDaEntrega, err: unknown, texto: string, total: ResumoDoDespacho): void {
+    /**
+     * O envio não confirmado volta para a fila. P13: o desfecho vem do canal (`ErroDeEnvio`); erro sem classificação vale como
+     * desconhecido. Desconhecido marca o reenvio (o próximo envio avisa que pode repetir); recusado não marca. A espera é a da
+     * fila, ou a que a plataforma pediu (`retry_after`), a maior das duas.
+     */
+    private registrarFalhaDeEnvio(e: Entrega, destino: DestinoDaEntrega, err: unknown, texto: string, total: ResumoDoDespacho, duracaoMs: number): void {
         const { db } = this.deps;
         const n = e.tentativas + 1;
+        const desfecho = desfechoDoErro(err);
         const erro = this.mascarar(String((err as Error)?.message ?? err)).slice(0, 300);
-        const proxima = new Date(this.agora().getTime() + esperaDaEntregaMs(n, this.limites));
+        const pedida = err instanceof ErroDeEnvio && err.esperarMs !== undefined ? err.esperarMs : 0;
+        const proxima = new Date(this.agora().getTime() + Math.max(esperaDaEntregaMs(n, this.limites), pedida));
         const copiar = n >= this.limites.falhasParaCopiaNoPainel && e.copiaNoPainelEm === null;
         db.transaction(() => {
-            db.prepare(`UPDATE vigia_entregas SET estado = 'pendente', tentativas = ?, ultimo_erro = ?, proxima_tentativa = ?, enviando_desde = NULL
-                WHERE id = ?`).run(n, erro, this.iso(proxima), e.id);
-            this.registrarTentativa(e.id, 'envio', destino.canal, destino.conversa, false, erro);
+            db.prepare(`UPDATE vigia_entregas SET estado = 'pendente', tentativas = ?, ultimo_erro = ?, proxima_tentativa = ?, enviando_desde = NULL,
+                reenvio = CASE WHEN ? = 'desconhecido' THEN 1 ELSE reenvio END WHERE id = ?`).run(n, erro, this.iso(proxima), desfecho, e.id);
+            this.registrarTentativa(e.id, 'envio', destino.canal, destino.conversa, false, erro, { desfecho, duracaoMs });
         })();
         total.falhas.push(e.id);
-        log.warn(`[ENTREGA] #${e.id} FALHOU no ${destino.canal} (tentativa ${n}; próxima em ${Math.round((proxima.getTime() - this.agora().getTime()) / 1000)} s): ${erro}`);
+        const leitura = desfecho === 'desconhecido' ? 'resultado desconhecido: pode ter chegado; o reenvio sai marcado' : 'recusado: não saiu';
+        log.warn(`[ENTREGA] #${e.id} FALHOU no ${destino.canal} (tentativa ${n}, ${leitura}; ${duracaoMs} ms; próxima em ${Math.round((proxima.getTime() - this.agora().getTime()) / 1000)} s): ${erro}`);
         if (copiar) {
             const copia = `📋 Cópia no painel: o canal ${destino.canal} recusou este aviso ${n} vezes seguidas (último erro: ${erro}). Continuo tentando lá.\n\n${texto}`;
             try {
@@ -663,9 +709,12 @@ export class EntregaDosAvisos {
         log.warn(`[ENTREGA] #${e.id} descartada (fica no banco): ${motivo}`);
     }
 
-    private registrarTentativa(entregaId: number, etapa: TentativaDeEntrega['etapa'], canal: string | null, conversa: string | null, ok: boolean, erro: string | null): void {
-        this.deps.db.prepare(`INSERT INTO vigia_entregas_tentativas (entrega_id, em, etapa, canal, conversa, ok, erro) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-            .run(entregaId, this.iso(), etapa, canal, conversa, ok ? 1 : 0, erro);
+    private registrarTentativa(
+        entregaId: number, etapa: TentativaDeEntrega['etapa'], canal: string | null, conversa: string | null, ok: boolean, erro: string | null,
+        envio?: { desfecho: DesfechoDaTentativa; duracaoMs: number | null },
+    ): void {
+        this.deps.db.prepare(`INSERT INTO vigia_entregas_tentativas (entrega_id, em, etapa, canal, conversa, ok, erro, desfecho, duracao_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(entregaId, this.iso(), etapa, canal, conversa, ok ? 1 : 0, erro, envio?.desfecho ?? null, envio?.duracaoMs ?? null);
     }
 
     private paraEntrega(l: LinhaEntrega): Entrega {

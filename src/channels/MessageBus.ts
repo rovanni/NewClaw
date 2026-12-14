@@ -23,6 +23,7 @@ import {
     ChannelAttachment,
     MODALIDADE_FALA,
     pedidoFalado,
+    ErroDeEnvio,
 } from './ChannelAdapter';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
@@ -210,12 +211,12 @@ export class MessageBus {
         if (!adapter) {
             log.warn('send_to_chat_no_adapter', `No adapter registered for channel "${channel}"`);
             // ADR-056, RD-4: quem pediu confirmação precisa do fato, não do silêncio.
-            if (response.confirmarEntrega) throw new Error(`nenhum adaptador registrado para o canal "${channel}"`);
+            if (response.confirmarEntrega) throw new ErroDeEnvio(`nenhum adaptador registrado para o canal "${channel}"`, 'recusado');
             return;
         }
         if (!adapter.sendToChat) {
             log.warn('send_to_chat_unsupported', `Adapter "${channel}" does not support sendToChat`);
-            if (response.confirmarEntrega) throw new Error(`o canal "${channel}" não envia mensagem sozinho (sem sendToChat)`);
+            if (response.confirmarEntrega) throw new ErroDeEnvio(`o canal "${channel}" não envia mensagem sozinho (sem sendToChat)`, 'recusado');
             return;
         }
         await adapter.sendToChat(chatId, response);

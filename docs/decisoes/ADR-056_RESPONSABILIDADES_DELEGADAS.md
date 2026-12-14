@@ -247,8 +247,32 @@ Entrega garantida (RD-4, pedido e valores da operadora em 14/12/2026):
   - o texto composto uma vez e gravado, para o reenvio repetir o mesmo texto.
 - **Pelo menos uma vez.**
   - só conta como entregue o envio que o canal confirma (`NormalizedResponse.confirmarEntrega`);
-  - um envio cortado por reinício volta como reenvio, e o texto diz que pode ter chegado antes;
-  - "exatamente uma vez" não é possível: a API do Telegram não tem chave de idempotência.
+  - um envio de resultado desconhecido volta como reenvio, e o texto diz que pode ter chegado antes (ver P13 abaixo);
+  - "exatamente uma vez" não é possível: a API do Telegram não tem chave de idempotência, e o bot não lê a conversa
+    para conferir se a mensagem chegou.
+- **Envio pelo canal (P13, decisões da operadora em 14/12/2026).**
+  - Num `sendMessage`, nada indica progresso entre o pedido e a resposta, que é um JSON curto de uma vez. A API
+    demorando e a API travada não se distinguem por sinal. A conexão morta, o TCP detecta sozinho e o envio falha.
+  - Para o servidor que segura a conexão viva sem responder, vale o prazo da resposta do grammY, 500 s
+    (`PRAZO_DA_RESPOSTA_DO_TELEGRAM_S`). Ele faz o papel do prazo do primeiro pedaço da ADR-027, não de um limite de
+    duração do trabalho. O valor é o padrão da biblioteca, que já valia antes. Não há teto de 30 s: nenhuma medição o
+    sustenta.
+  - Cada tentativa grava a duração (`vigia_entregas_tentativas.duracao_ms`), para trocar o valor por medição.
+  - O adaptador, que vê os erros da biblioteca, classifica o envio não confirmado (`ErroDeEnvio.desfecho`):
+    - `recusado`: não saiu. O Telegram respondeu com erro (`GrammyError`, com o `retry_after` que ele pedir), ou a
+      conexão não abriu (DNS, recusada, sem rota);
+    - `desconhecido`: pode ter saído. Conexão caída depois do pedido, prazo da resposta vencido, parte de uma mensagem
+      longa já entregue, ou qualquer erro que ninguém classificou.
+  - A fila marca o reenvio só no desconhecido; o recusado volta sem a marca. A espera é a da fila ou a que a
+    plataforma pediu, a maior das duas.
+  - Cada tentativa fica no histórico com o desfecho (`entregue`, `recusado`, `desconhecido`). O envio cortado pelo
+    reinício entra como desconhecido, sem duração, antes do reenvio.
+  - Estados da entrega: não mudam. `pendente`, `enviando` (com `enviando_desde`), `entregue` e `descartada` cobrem o
+    ciclo. "Tentando de novo" é `pendente` com tentativas; "desconhecido" é o desfecho de uma tentativa, não da
+    entrega, porque a entrega volta para a fila de qualquer jeito.
+  - O adaptador do Telegram só cai no texto puro quando o Telegram recusou o HTML como malformado (erro 400). Antes,
+    qualquer erro, inclusive queda de rede depois da entrega, mandava a mensagem de novo. Vale para todo envio do
+    Telegram, não só para os avisos.
 - **Canal fora.**
   - a espera é de 1 min, dobrando até 30 min, sem limite de tentativas;
   - depois de 3 falhas seguidas, vai também uma cópia para os avisos do painel;

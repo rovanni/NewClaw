@@ -95,6 +95,33 @@ export interface NormalizedResponse {
     confirmarEntrega?: boolean;
 }
 
+/**
+ * ADR-056, P13 (14/12/2026): o desfecho de um envio que o canal não confirmou, classificado por quem vê o sinal (o adaptador
+ * do canal, que conhece os erros da biblioteca da plataforma):
+ *   - `recusado`: a mensagem não saiu. A plataforma respondeu com erro, ou a conexão nem chegou a abrir;
+ *   - `desconhecido`: o pedido pode ter chegado e a confirmação se perdeu (conexão caída no meio, prazo da resposta vencido,
+ *     parte de uma mensagem longa já entregue). Quem reenvia precisa avisar que a mensagem pode repetir.
+ * Erro sem essa classificação vale como `desconhecido`: sem o sinal, ninguém afirma que a mensagem não saiu (NUNCA_ADIVINHAR).
+ */
+export type DesfechoDoEnvio = 'recusado' | 'desconhecido';
+
+export class ErroDeEnvio extends Error {
+    constructor(
+        message: string,
+        readonly desfecho: DesfechoDoEnvio,
+        /** Quanto a própria plataforma pediu para esperar antes de tentar de novo (ex.: `retry_after` do Telegram). */
+        readonly esperarMs?: number,
+    ) {
+        super(message);
+        this.name = 'ErroDeEnvio';
+    }
+}
+
+/** O desfecho de qualquer erro de envio: o do `ErroDeEnvio`, ou `desconhecido` para o erro que ninguém classificou. */
+export function desfechoDoErro(err: unknown): DesfechoDoEnvio {
+    return err instanceof ErroDeEnvio ? err.desfecho : 'desconhecido';
+}
+
 export interface ResponseOption {
     label: string;
     value: string;

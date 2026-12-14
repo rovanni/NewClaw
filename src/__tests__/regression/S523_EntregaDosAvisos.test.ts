@@ -43,7 +43,9 @@ import { ToolResult } from '../../loop/agentLoopTypes';
 import { AgentLoop } from '../../loop/AgentLoop';
 import { AgentFSM } from '../../loop/AgentFSM';
 import { MessageBus } from '../../channels/MessageBus';
-import { TelegramAdapter } from '../../channels/TelegramAdapter';
+import { TelegramAdapter, classificarFalhaDoTelegram, PRAZO_DA_RESPOSTA_DO_TELEGRAM_S } from '../../channels/TelegramAdapter';
+import { ErroDeEnvio, desfechoDoErro, type DesfechoDoEnvio } from '../../channels/ChannelAdapter';
+import { GrammyError, HttpError } from 'grammy';
 import { DiscordAdapter } from '../../channels/DiscordAdapter';
 
 let passed = 0;
@@ -86,6 +88,11 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         falhar: 0,
         atraso: 0,
         erro: 'ETIMEDOUT conectando ao canal',
+        /** P13: o desfecho que o canal declara na falha; `null` = erro sem classificação (vale como desconhecido). */
+        desfecho: 'recusado' as DesfechoDoEnvio | null,
+        esperarMs: undefined as number | undefined,
+        /** Envio que nunca responde (o processo morre antes). */
+        pendurar: false,
     };
     const painel: string[] = [];
     const historico: Array<{ canal: string; texto: string }> = [];
@@ -101,8 +108,12 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         db, store, agora,
         destino: () => ({ canal: 'telegram', conversa: 'dono-1' }),
         enviar: async (c, conversa, texto) => {
+            if (canal.pendurar) await new Promise(() => undefined);
             if (canal.atraso) await new Promise(r => setTimeout(r, canal.atraso));
-            if (canal.falhar > 0) { canal.falhar--; throw new Error(canal.erro); }
+            if (canal.falhar > 0) {
+                canal.falhar--;
+                throw canal.desfecho === null ? new Error(canal.erro) : new ErroDeEnvio(canal.erro, canal.desfecho, canal.esperarMs);
+            }
             canal.enviadas.push({ canal: c, conversa, texto });
         },
         gravarNoPainel: texto => { painel.push(texto); return painel.length; },
@@ -504,6 +515,9 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         let recusou = '';
         await quieto(() => bus.sendToChat('telegram', 'x', { text: 'a', format: 'plain', confirmarEntrega: true }).catch((e: Error) => { recusou = e.message; }));
         assert(/nenhum adaptador registrado para o canal "telegram"/.test(recusou), 'MessageBus: sem adaptador e com confirmação, rejeita com o fato', recusou);
+        let desfechoBus = '';
+        await quieto(() => bus.sendToChat('telegram', 'x', { text: 'a', format: 'plain', confirmarEntrega: true }).catch((e: unknown) => { desfechoBus = desfechoDoErro(e); }));
+        assert(desfechoBus === 'recusado', 'P13: sem adaptador, a mensagem não saiu (recusado)', desfechoBus);
         let resolveu = false;
         await quieto(() => bus.sendToChat('telegram', 'x', { text: 'a', format: 'plain' }).then(() => { resolveu = true; }));
         assert(resolveu, 'sem confirmação pedida, o comportamento antigo (só registra)');
@@ -521,6 +535,9 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         let antigoDc = false;
         await quieto(() => dc.sendToChat('9', { text: 'oi', format: 'plain' }).then(() => { antigoDc = true; }));
         assert(/não encontrado/.test(erroDc) && antigoDc, 'Discord: canal ausente vira falha só com confirmação pedida', { erroDc, antigoDc });
+        let desfechoDc = '';
+        await quieto(() => dc.sendToChat('9', { text: 'oi', format: 'plain', confirmarEntrega: true }).catch((e: unknown) => { desfechoDc = desfechoDoErro(e); }));
+        assert(desfechoDc === 'recusado', 'P13: Discord sem o canal, recusado', desfechoDc);
     }
 
     console.log('\n=== S523.16 — P16: o CRITICO sai na hora; o texto do modelo vem depois, como complemento ===');
@@ -576,6 +593,162 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         await quieto(() => g.entrega.despachar());
         assert(g.canal.enviadas.length === 3 && g.entrega.listar({ estados: ['entregue'] }).length === 3, 'o complemento não conta no teto', g.entrega.listar().map(e => `${e.motivo}:${e.estado}`));
         g.db.close();
+    }
+
+
+    console.log('\n=== S523.17 — P13: envio pelo canal — desfecho, duração, reenvio marcado e histórico ===');
+    {
+        // ── Adaptador do Telegram: o desfecho sai de quem vê o sinal (os erros do grammY) ──
+        const real = new TelegramAdapter({ enabled: false, botToken: '000000:test-token-fake', allowedUserIds: [] } as any);
+        assert(PRAZO_DA_RESPOSTA_DO_TELEGRAM_S === 500 && (real as any).bot.clientConfig?.timeoutSeconds === 500,
+            'o prazo da resposta do Telegram é o do grammY (500 s), agora com nome e passado ao cliente', (real as any).bot.clientConfig);
+        const tgCom = (sendMessage: (...a: unknown[]) => Promise<unknown>) => {
+            const tg = Object.create(TelegramAdapter.prototype) as any;
+            const chamadas: unknown[][] = [];
+            tg.bot = { api: { sendMessage: async (...a: unknown[]) => { chamadas.push(a); return sendMessage(...a); } } };
+            return { tg, chamadas };
+        };
+        const enviarTg = async (tg: any, texto = 'oi'): Promise<unknown> => {
+            let erro: unknown;
+            await quieto(() => tg.sendToChat('1', { text: texto, format: 'plain', confirmarEntrega: true }).catch((e: unknown) => { erro = e; }));
+            return erro;
+        };
+        const grammy = (codigo: number, descricao: string, parametros: Record<string, unknown> = {}) =>
+            new GrammyError('Call to sendMessage failed!', { ok: false, error_code: codigo, description: descricao, parameters: parametros } as any, 'sendMessage', {});
+        const rede = (codigo: string) => new HttpError(`Network request for 'sendMessage' failed!`, Object.assign(new Error(codigo), { code: codigo }));
+
+        // 1. normal
+        const a1 = tgCom(async () => ({ message_id: 1 }));
+        assert(await enviarTg(a1.tg) === undefined && a1.chamadas.length === 1, 'API normal: uma chamada, sem erro');
+        // 2. demorando, mas trabalhando: o adaptador não tem relógio próprio, espera a resposta
+        const a2 = tgCom(() => new Promise(r => setTimeout(() => r({ message_id: 2 }), 1200)));
+        const t0 = Date.now();
+        const e2 = await enviarTg(a2.tg);
+        assert(e2 === undefined && Date.now() - t0 >= 1100 && a2.chamadas.length === 1, 'API demorando: o adaptador espera a resposta, sem cortar e sem repetir', Date.now() - t0);
+        // 3. conexão caída depois do pedido: desconhecido, e o texto puro NÃO sai de novo
+        const a3 = tgCom(async () => { throw rede('ECONNRESET'); });
+        const e3 = await enviarTg(a3.tg);
+        assert(e3 instanceof ErroDeEnvio && e3.desfecho === 'desconhecido' && /ECONNRESET/.test(e3.message) && a3.chamadas.length === 1,
+            'conexão interrompida antes da confirmação: desconhecido; o fallback em texto puro não reenvia', { e3, chamadas: a3.chamadas.length });
+        // 5. erro da API: recusado; HTML recusado cai no texto puro; retry_after vira espera
+        const a5 = tgCom(async () => { throw grammy(429, 'Too Many Requests: retry after 300', { retry_after: 300 }); });
+        const e5 = await enviarTg(a5.tg);
+        assert(e5 instanceof ErroDeEnvio && e5.desfecho === 'recusado' && e5.esperarMs === 300_000 && a5.chamadas.length === 1,
+            'erro da API (429): recusado, com a espera que o Telegram pediu, sem 2º pedido em texto puro', { e5, chamadas: a5.chamadas.length });
+        let n5 = 0;
+        const a5b = tgCom(async () => { if (++n5 === 1) throw grammy(400, "Bad Request: can't parse entities"); return { message_id: 3 }; });
+        assert(await enviarTg(a5b.tg) === undefined && a5b.chamadas.length === 2 && (a5b.chamadas[0][2] as any)?.parse_mode === 'HTML' && a5b.chamadas[1][2] === undefined,
+            'HTML recusado pelo Telegram: cai no texto puro (a mensagem não tinha saído)', a5b.chamadas.length);
+        // 6. desconhecido: prazo do grammY, erro sem classificação, parte já entregue; recusado: conexão que não abriu
+        // Como o grammY entrega o prazo vencido: um HttpError de mensagem genérica, com o erro do prazo dentro (conferido com
+        // a biblioteca real numa API local).
+        const e6a = classificarFalhaDoTelegram(new HttpError(`Network request for 'sendMessage' failed!`, new Error(`Request to 'sendMessage' timed out after 500 seconds`)), 0);
+        const e6s = classificarFalhaDoTelegram(new HttpError(`Network request for 'sendMessage' failed!`, new Error('request to https://api.telegram.org/bot000000:SEGREDO/sendMessage failed')), 0);
+        const e6b = classificarFalhaDoTelegram(new Error('qualquer coisa'), 0);
+        const e6c = classificarFalhaDoTelegram(rede('ECONNREFUSED'), 0);
+        const e6d = classificarFalhaDoTelegram(rede('ENOTFOUND'), 0);
+        assert(/timed out after 500 seconds/.test(e6a.message) && !/SEGREDO|bot000000/.test(e6s.message) && e6s.desfecho === 'desconhecido',
+            'o prazo vencido aparece no erro; a mensagem interna com a URL (e o token) não', { e6a: e6a.message, e6s: e6s.message });
+        assert(e6a.desfecho === 'desconhecido' && e6b.desfecho === 'desconhecido' && e6c.desfecho === 'recusado' && e6d.desfecho === 'recusado' && /ECONNREFUSED/.test(e6c.message),
+            'prazo do grammY e erro sem classificação: desconhecido; conexão recusada ou DNS: recusado', [e6a.desfecho, e6b.desfecho, e6c.desfecho, e6d.desfecho]);
+        let n6 = 0;
+        const a6 = tgCom(async () => { if (++n6 >= 2) throw grammy(400, 'Bad Request: chat not found'); return { message_id: 4 }; });
+        const e6 = await enviarTg(a6.tg, 'linha do aviso\n'.repeat(500));
+        assert(e6 instanceof ErroDeEnvio && e6.desfecho === 'desconhecido' && /1 parte/.test(e6.message) && a6.chamadas.length === 3,
+            'mensagem longa com a 1ª parte entregue e a 2ª recusada: desconhecido (o reenvio repete a parte que chegou)', e6);
+        assert(desfechoDoErro(new Error('x')) === 'desconhecido', 'erro que nenhum canal classificou vale como desconhecido');
+
+        // ── Fila: o desfecho decide a marca do reenvio; o histórico guarda cada tentativa ──
+        const f = instalacao(arquivo());
+        const rf = f.criar('Desfecho');
+        // 1. normal: desfecho e duração gravados
+        f.ocorrencia(rf);
+        await quieto(() => f.entrega.despachar());
+        const t1 = f.entrega.tentativas(f.entrega.listar()[0].id).filter(x => x.etapa === 'envio');
+        assert(t1.length === 1 && t1[0].desfecho === 'entregue' && typeof t1[0].duracaoMs === 'number' && t1[0].duracaoMs >= 0, 'API normal: tentativa entregue, com a duração medida', t1);
+        // 2. canal demorando: a fila espera e grava a duração real
+        f.canal.atraso = 1200;
+        f.ocorrencia(rf);
+        await quieto(() => f.entrega.despachar());
+        f.canal.atraso = 0;
+        const e2f = f.entrega.listar().at(-1)!;
+        const t2 = f.entrega.tentativas(e2f.id).filter(x => x.etapa === 'envio');
+        assert(e2f.estado === 'entregue' && t2.length === 1 && t2[0].duracaoMs! >= 1100, 'canal demorando, mas trabalhando: entregue na 1ª tentativa, duração gravada', t2);
+        f.db.close();
+
+        // 3 e 8. conexão caída: desconhecido → reenvio marcado; o histórico guarda as duas tentativas
+        const g = instalacao(arquivo());
+        const rg = g.criar('Conexão caída');
+        g.ocorrencia(rg);
+        g.canal.falhar = 1; g.canal.desfecho = 'desconhecido'; g.canal.erro = "Network request for 'sendMessage' failed! (ECONNRESET)";
+        await quieto(() => g.entrega.despachar());
+        let eg = g.entrega.listar()[0];
+        assert(eg.estado === 'pendente' && eg.reenvio && eg.tentativas === 1, 'conexão interrompida: volta para a fila, marcada como reenvio', eg);
+        g.andar(MIN);
+        await quieto(() => g.entrega.despachar());
+        eg = g.entrega.listar()[0];
+        assert(eg.estado === 'entregue' && g.canal.enviadas.length === 1 && g.canal.enviadas[0].texto.startsWith('↻ Reenvio: o envio anterior deste aviso não foi confirmado')
+            && g.canal.enviadas[0].texto.endsWith(eg.texto!), 'o reenvio sai com a marca "pode ter chegado antes" e o mesmo texto', g.canal.enviadas[0]?.texto.slice(0, 80));
+        const tg8 = g.entrega.tentativas(eg.id).filter(x => x.etapa === 'envio');
+        assert(tg8.map(x => x.desfecho).join() === 'desconhecido,entregue' && /ECONNRESET/.test(tg8[0].erro ?? ''),
+            'reenvio sem perder o histórico: a tentativa desconhecida e a entregue, cada uma com seu erro', tg8);
+        // 5. erro da API: recusado → sem marca, espera a que a plataforma pediu
+        g.ocorrencia(rg);
+        g.canal.falhar = 1; g.canal.desfecho = 'recusado'; g.canal.esperarMs = 5 * MIN; g.canal.erro = 'Call to sendMessage failed! (429: Too Many Requests)';
+        await quieto(() => g.entrega.despachar());
+        const e5f = g.entrega.listar().at(-1)!;
+        assert(!e5f.reenvio && Date.parse(e5f.proximaTentativa!) - g.relogio.ms === 5 * MIN && g.entrega.tentativas(e5f.id).at(-1)!.desfecho === 'recusado',
+            'erro da API: recusado, sem marca de reenvio, espera os 5 min pedidos (mais que o 1 min da fila)', e5f);
+        g.canal.esperarMs = undefined;
+        g.andar(5 * MIN);
+        await quieto(() => g.entrega.despachar());
+        assert(g.canal.enviadas.at(-1)!.texto === e5f.texto, 'o envio depois da recusa sai sem a marca de reenvio');
+        // 6. erro sem classificação: desconhecido
+        g.ocorrencia(rg);
+        g.canal.falhar = 1; g.canal.desfecho = null; g.canal.erro = 'algo inesperado';
+        await quieto(() => g.entrega.despachar());
+        const e6f = g.entrega.listar().at(-1)!;
+        assert(e6f.reenvio && g.entrega.tentativas(e6f.id).at(-1)!.desfecho === 'desconhecido', 'erro que o canal não classificou: desconhecido, reenvio marcado', e6f);
+        g.db.close();
+
+        // 4 e 7. processo encerrado durante o envio, e a recuperação
+        const arq = arquivo();
+        const h = instalacao(arq);
+        const rh = h.criar('Processo morre');
+        h.ocorrencia(rh);
+        h.canal.pendurar = true;
+        void h.entrega.despachar();
+        await new Promise(r => setTimeout(r, 200));
+        const presa = h.entrega.listar()[0];
+        assert(presa.estado === 'enviando' && h.db.prepare('SELECT enviando_desde FROM vigia_entregas WHERE id = ?').pluck().get(presa.id) !== null,
+            'envio em andamento: o estado e a hora de início ficam no banco', presa);
+        h.db.close();
+        const depois = instalacao(arq);
+        assert(depois.entrega.recuperarAposReinicio() === 1, 'no boot, o envio cortado volta para a fila');
+        const voltou = depois.entrega.listar()[0];
+        const th = depois.entrega.tentativas(voltou.id).filter(x => x.etapa === 'envio');
+        assert(voltou.estado === 'pendente' && voltou.reenvio && voltou.tentativas === 1 && th.length === 1 && th[0].desfecho === 'desconhecido' && th[0].duracaoMs === null && /processo terminou/.test(th[0].erro ?? ''),
+            'a tentativa cortada entra no histórico como desconhecida, sem duração', { voltou, th });
+        await quieto(() => depois.entrega.despachar());
+        const fim = depois.entrega.listar()[0];
+        assert(fim.estado === 'entregue' && depois.canal.enviadas.length === 1 && depois.canal.enviadas[0].texto.startsWith('↻ Reenvio')
+            && depois.entrega.tentativas(fim.id).filter(x => x.etapa === 'envio').map(x => x.desfecho).join() === 'desconhecido,entregue',
+            'recuperação: entregue com a marca, e o histórico tem as duas tentativas', depois.entrega.tentativas(fim.id));
+        depois.db.close();
+
+        // Banco da RD-4, antes da P13: a tabela de tentativas ganha as colunas, e as linhas antigas ficam sem desfecho.
+        const velho = new Database(arquivo());
+        velho.exec(`CREATE TABLE vigia_entregas_tentativas (id INTEGER PRIMARY KEY AUTOINCREMENT, entrega_id INTEGER NOT NULL, em TEXT NOT NULL,
+            etapa TEXT NOT NULL, canal TEXT, conversa TEXT, ok INTEGER NOT NULL, erro TEXT);
+            INSERT INTO vigia_entregas_tentativas (entrega_id, em, etapa, canal, conversa, ok, erro) VALUES (7, '2026-12-14T00:00:00Z', 'envio', 'telegram', 'd', 1, NULL);`);
+        const m = instalacao('', { db: velho });
+        const antiga = m.entrega.tentativas(7);
+        assert(antiga.length === 1 && antiga[0].ok && antiga[0].desfecho === null && antiga[0].duracaoMs === null, 'migração: a tentativa antiga continua lá, sem desfecho', antiga);
+        const rm = m.criar('Depois da migração');
+        m.ocorrencia(rm);
+        await quieto(() => m.entrega.despachar());
+        assert(m.entrega.listar()[0].estado === 'entregue' && m.entrega.tentativas(m.entrega.listar()[0].id).at(-1)!.desfecho === 'entregue', 'depois da migração, a fila grava o desfecho');
+        velho.close();
     }
 
     fs.rmSync(pasta, { recursive: true, force: true });

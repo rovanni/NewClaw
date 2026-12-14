@@ -761,8 +761,8 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
   - a ponta a ponta com modelo real não foi feita: gasta cota;
   - o envio real por Telegram não foi exercitado na instância (sem bot). O caminho de falha do canal está coberto
     com o adaptador do Telegram e um envio que falha (S523.15) e com o canal simulado (S523.5);
-  - um envio que trava sem nunca responder segura a fila: não há teto de envio, e esse valor não foi dado (P13);
-  - o texto acima de 4096 caracteres vai em partes; o reenvio repete as que já saíram;
+  - um envio que trava sem nunca responder segura a fila (P13, fechada no mesmo dia: ver abaixo);
+  - o texto acima de 4096 caracteres vai em partes; o reenvio repete as que já saíram, e desde a P13 sai marcado;
   - o turno de nível 2 é um turno inteiro do `AgentLoop`, com roteador, classificadores e juízes (P14);
   - o juiz de groundedness pode barrar o texto do modelo, e então o aviso sai só com o cabeçalho.
 - **Ponta a ponta com modelo real (14/12):**
@@ -838,6 +838,58 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
     - a volta saiu em seguida.
   - **Com o Qwen4 ligado:** 4 de 4 com texto do modelo, zero erros. O complemento levou 4 min 18 s, perto do prazo
     antigo, que agora não corta nada.
+- **P13, envio pelo canal (14/12, decisões da operadora):**
+  - **Investigação:**
+    - o grammY 1.42 já cortava cada chamada aos 500 s (`timeoutSeconds`, padrão da biblioteca), com `AbortController`
+      próprio. O envio travado segurava a fila até 8 min 20 s, não para sempre;
+    - num `sendMessage` não há sinal de progresso entre o pedido e a resposta. "Demorando" e "travado" não se
+      distinguem; a conexão morta o TCP detecta;
+    - o Telegram não tem chave de idempotência, e o bot não lê a conversa. Resultado desconhecido não tem como ser
+      consultado depois;
+    - três causas de duplicata calada: (1) erro de rede depois do pedido voltava para a fila sem a marca de reenvio;
+      (2) o adaptador do Telegram mandava a mensagem de novo, em texto puro, depois de qualquer erro do envio em HTML,
+      inclusive de rede; (3) a mensagem longa com parte já entregue era reenviada sem marca;
+    - o envio cortado pelo reinício não entrava no histórico das tentativas.
+  - **Decisões da operadora:** manter os 500 s, agora com nome, e medir a duração; reenviar o desconhecido marcado
+    (pelo menos uma vez); corrigir o fallback do HTML para todo envio do Telegram.
+  - **Crítica ao prompt:** os estados `RETRYING` e `UNKNOWN` não entraram na entrega. "Tentando de novo" já é
+    `pendente` com tentativas, e um estado a mais seria segunda fonte de verdade. "Desconhecido" é o desfecho de uma
+    tentativa, não da entrega: ela volta para a fila de qualquer jeito.
+  - **Feito:**
+    - `ErroDeEnvio` e `desfechoDoErro` em `ChannelAdapter.ts`, o idioma comum dos canais. Erro sem classificação
+      vale como desconhecido;
+    - `classificarFalhaDoTelegram` e `PRAZO_DA_RESPOSTA_DO_TELEGRAM_S` no `TelegramAdapter`. O texto puro só sai
+      depois de um 400; um 429 não gera segundo pedido. O prazo vencido aparece no log; a mensagem interna de outros
+      erros não, porque pode trazer a URL com o token do bot;
+    - `MessageBus` sem adaptador e Discord sem o canal: `recusado`;
+    - `vigia_entregas_tentativas` ganhou `desfecho` e `duracao_ms`, por `ALTER TABLE` no banco que já existe;
+    - `registrarFalhaDeEnvio` marca o reenvio só no desconhecido e respeita o `retry_after`;
+    - `recuperarAposReinicio` grava a tentativa cortada como desconhecida;
+    - o aviso de reenvio virou genérico: "o envio anterior deste aviso não foi confirmado; ele pode ter chegado
+      antes".
+  - **Testes:**
+    - S523.17 com os 8 cenários pedidos, no adaptador e na fila. S523: 112 verificações; S523.15 cobra o
+      `recusado` do `MessageBus` e do Discord;
+    - 14 quebras propositais, todas pegas: GrammyError como desconhecido, fallback em qualquer erro, fallback em
+      qualquer GrammyError, mensagem interna sem filtro, desconhecido sem marca, recusado com marca, reinício sem
+      histórico, `retry_after` ignorado, parte entregue ignorada, erro sem classificação como recusado, conexão
+      recusada como desconhecida, prazo não passado ao grammY, sem migração, duração não gravada.
+  - **Etapa 4, HTTP real:** grammY, `node-fetch` e socket reais contra uma API do Telegram local que se comporta mal
+    de propósito. 8 de 8: normal; resposta em 3 s (espera, 1 pedido); conexão cortada depois do pedido (desconhecido,
+    sem 2º pedido); 429 (recusado, `retry_after` 7 s, 1 pedido); HTML recusado (texto puro, entregue); sem resposta
+    até o prazo (desconhecido, prazo no log); porta fechada e DNS inexistente (recusado).
+    - Essa etapa achou dois erros que o teste com erro montado à mão não achou: o prazo vencido chega embrulhado
+      num `HttpError` de mensagem genérica, e o 429 gerava um segundo pedido em texto puro. Os dois foram corrigidos,
+      e o teste passou a montar o erro como a biblioteca monta.
+  - **Etapa 4, app real** (instância isolada, banco com as tabelas da RD-4 no formato antigo e um envio cortado):
+    - o boot migrou as colunas, e as tentativas antigas ficaram;
+    - a tentativa cortada entrou como desconhecida;
+    - o aviso foi reentregue no painel com a marca, "na tentativa 2 (reenvio)";
+    - zero erros no log.
+  - **Executor:** `--afetados` escolheu 387 de 511; 384 passaram, 0 falhas, 3 ignorados por dependência opcional
+    ausente (S167, S168, S501). `tsc` limpo.
+  - **O que não foi exercitado:** o Telegram de verdade. Mandar uma mensagem real pelo bot da operadora precisaria
+    de autorização.
 - **Commit:** a051b4b (local, sem push).
 
 ## 5. Decisões técnicas e desvios
@@ -858,6 +910,7 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
 | 13/12 | RD-3 | Credencial pausa a tarefa da fonte até `liberarCredencialDaFonte` | Repetir bloquearia a conta (ADR seção 8, item 6) |
 | 13/12 | RD-3 | P7, P8 e P9 decididos pela operadora: item ausente não encerra; indeterminado só no log; aviso de volta na RD-4 | Registrado na ADR, seção 4 |
 | 14/12 | RD-4 | Valores da operadora: texto = cabeçalho + modelo; espera 1 min dobrando até 30 min; cópia no painel na 3ª falha; teto só o da responsabilidade; D18 = 5 min | Perguntados antes do código; nenhum padrão inventado |
+| 14/12 | RD-4 | P13: prazo da resposta do Telegram fica em 500 s (o do grammY), com nome e medição da duração; desconhecido reenvia marcado; texto puro só depois de um 400, para todo envio do Telegram | Decisões da operadora; estados `RETRYING`/`UNKNOWN` do prompt recusados (segunda fonte de verdade) |
 | 14/12 | RD-4 | D18 revista: sem prazo fixo (ADR-027). Modelo que falhou → só o cabeçalho; dono ocupado → espera sem prazo. P16: CRITICO na hora + complemento | Decisões da operadora no mesmo dia |
 | 14/12 | RD-4 | Outbox como leitor do banco (`EntregaDosAvisos`), não escrita na transação da geração | A ocorrência já é o evento durável; mantém geração e entrega separadas (pedido 10) |
 | 14/12 | RD-4 | Pelo menos uma vez, com reenvio marcado no texto | "Exatamente uma vez" não existe na API do Telegram |
@@ -898,6 +951,11 @@ como pronto.
 | Cabeçalho determinístico, sem URL nem segredo | 7, 10.6 | RD-4 | `cabecalhoDoAviso`, `mascarar` | S523.2 |
 | Turno de nível 2 sem ferramenta | 10.3, 10.4 | RD-4 | `AgentLoop.ferramentaDoTurno` | S523.14 |
 | Canal confirma a entrega quando pedido | 7 | RD-4 | `confirmarEntrega` | S523.15 |
+| Desfecho do envio não confirmado (recusado, desconhecido) classificado pelo canal | 7 (P13) | RD-4 | `ErroDeEnvio`, `classificarFalhaDoTelegram` | S523.15, S523.17 |
+| Reenvio marcado só no desconhecido; `retry_after` respeitado | 7 (P13) | RD-4 | `registrarFalhaDeEnvio` | S523.17 |
+| Histórico de cada tentativa com desfecho e duração, inclusive a cortada pelo reinício | 7 (P13) | RD-4 | `registrarTentativa`, `recuperarAposReinicio` | S523.17 |
+| Prazo da resposta do Telegram com nome (500 s, o do grammY) | 7 (P13), ADR-027 | RD-4 | `PRAZO_DA_RESPOSTA_DO_TELEGRAM_S` | S523.17 |
+| Texto puro só depois de um 400 do Telegram | 7 (P13) | RD-4 | `TelegramAdapter.sendToChat` | S523.17 |
 | `perdida_por_falha` | 8.8 | RD-9 | — | — |
 
 ## 6. Pendências e riscos
@@ -916,7 +974,9 @@ como pronto.
 | P10 | Horas de cegueira até suspender a responsabilidade (D4). Sem valor, não há suspensão | Operadora | Aberta |
 | P11 | Mensagens do ssh ("Connection timed out/refused") ficam indeterminadas: os padrões compartilhados não as casam. Ampliar `transientErrorPatterns` afeta `GoalEvaluator` e `ProactiveRecovery` | Operadora | Aberta: decidir se amplia |
 | P12 | Liberar a fonte parada por credencial só pelo repositório; o caminho pela conversa é da RD-5 | RD-5 | Aberta |
-| P13 | Envio que trava sem responder segura a fila de entrega. Pela ADR-027, o certo é detectar o travamento, não um teto de duração; o envio do Telegram não tem streaming, então falta definir o que conta como travamento ali | Operadora | Aberta |
+| P13 | Envio que trava sem responder segura a fila de entrega. Pela ADR-027, o certo é detectar o travamento, não um teto de duração; o envio do Telegram não tem streaming, então falta definir o que conta como travamento ali | Operadora | **Fechada 14/12:** 500 s do grammY como prazo da resposta, com nome e duração medida; desconhecido reenvia marcado; fallback do HTML corrigido (ver o histórico da RD-4) |
+| P18 | A fila é sequencial (D11): um envio sem resposta segura todos os avisos, até um `CRITICO`, por até 500 s. Rever o valor quando houver `duracao_ms` do uso real | Operadora | Aberta: medir antes |
+| P19 | Discord: só o canal ausente é classificado (`recusado`). Os outros erros do Discord valem como desconhecido, e o reenvio sai marcado mesmo quando a mensagem não saiu | Operadora | Aberta: classificar quando o Discord for canal de aviso em uso |
 | P14 | Custo e latência do nível 2: cada aviso é um turno inteiro do `AgentLoop`. Medido na instância: roteador, classificador de domínio, classificador de perfil e a chamada principal, cerca de 3,3 mil tokens de entrada antes dos juízes; medido com o Qwen4 em 14/12: 4 chamadas, ~5,2 mil de entrada e ~2,2 mil de saída por aviso. Alternativa mais barata: uma chamada só, sem ferramenta, pelo motor de juízes. Mudaria a ADR seção 10 ("extensão do `AgentLoop.process`") | Operadora | Aberta: decidir depois da ponta a ponta com modelo |
 | P15 | Ponta a ponta com modelo real da RD-4 | Operadora | **Fechada 14/12:** feita no Qwen4 local, escolhido por ela |
 | P16 | O CRITICO esperava o turno do modelo antes de sair (3 min no Qwen4 local) | Operadora | **Fechada 14/12:** opção (a). O CRITICO sai na hora só com o cabeçalho, e o texto do modelo vem como complemento (ver o histórico da RD-4) |
