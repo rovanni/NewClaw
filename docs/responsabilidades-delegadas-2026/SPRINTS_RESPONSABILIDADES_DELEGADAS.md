@@ -43,7 +43,7 @@ conferido no navegador da instância isolada.
 | Sprint | Nome | Fase da ADR | Depende de | Valores da operadora necessários | Situação |
 |---|---|---|---|---|---|
 | RD-0 | Preparação | 0 | — | — | **Concluída** (local, 13/12) |
-| RD-1 | Fundação: dados, estados e avaliador | 1 | RD-0 | — | Em andamento |
+| RD-1 | Fundação: dados, estados e avaliador | 1 | RD-0 | — | **Concluída** (local, 13/12) |
 | RD-2 | Nível 0: fonte compartilhada no agendador | 1 | RD-1 | — | Planejada |
 | RD-3 | Falha da fonte: classificação, disjuntor e cegueira | 1 | RD-2 | D4 | Planejada; aguarda D4 |
 | RD-4 | Nível 2 e entrega imediata (`CRITICO` e `ALTO`) | 1 | RD-2 | — | Planejada |
@@ -254,7 +254,67 @@ Evidências:
   - "Nome, Estado" resolve.
 - `--afetados`: 40/40 (A1) e 50/50 (A2). `tsc` sem erro nos dois.
 
-### RD-1 — (preenchido ao fim da sprint)
+### RD-1 — Fundação: dados, estados e avaliador (13/12/2026)
+
+Ramo `feat/adr-056-responsabilidades-delegadas`. Sem mudança de comportamento para a operadora: nada dispara, nada
+avisa. As tabelas são criadas no boot e ficam vazias até a RD-5.
+
+**Arquivos:**
+- novo `src/services/avaliadorDaCondicao.ts`, com funções puras:
+  - condições `item_novo`, `item_mudou`, `comparar`, `em_lista`, `todas` e `alguma`;
+  - veredito em três valores, com as comparações feitas;
+  - validação da condição vinda de fora;
+  - JSON e hash estáveis;
+  - diferença contra o que já foi visto: novos, mudados com os campos que mudaram, iguais, sem chave e chave repetida.
+- novo `src/services/ResponsabilidadesStore.ts`:
+  - as três tabelas e seus índices;
+  - máquina de estados pura (`decidirTransicao`), com a D1;
+  - validação da especificação;
+  - chave estável da fonte;
+  - o repositório: fontes compartilhadas, responsabilidades versionadas, transições com motivo e data, ocorrências
+    com deduplicação por episódio;
+  - auditoria.
+- alterado `src/services/OwnerProfileService.ts`: evento `responsabilidade` no `owner_audit_log` e
+  `auditarResponsabilidade()`.
+- alterado `src/core/AgentController.ts`: cria o repositório no boot, ao lado do agendador; `getResponsabilidades()`.
+- novo `src/__tests__/regression/S520_ResponsabilidadesFundacao.test.ts`.
+
+**Testes e evidências:**
+- **S520:** 87 verificações verdes. Cobre avaliador, validação, diferença, máquina de estados nos três modos,
+  especificação, chave da fonte, e o repositório em SQLite real num arquivo, com reabertura do banco.
+- **O teste reprova código errado.** Três versões quebradas de propósito; cada uma reprovou:
+  - campo ausente tratado como "falso": 4 falhas;
+  - regra do SAFE removida: 3 falhas;
+  - índice de deduplicação sem `UNIQUE`: 4 falhas.
+- `npx tsc --noEmit`: sem erro.
+- `--afetados`: 110 selecionados. 109 passaram, 0 falharam e 1 foi ignorado: S167 ou S168, que exigem o pacote opcional
+  `newclaw-kernel-adapter`, ausente nesta máquina. Ignorar é a convenção do executor (código 77, com motivo); a mudança
+  não toca o gate do kernel.
+- **Execução real**, numa instância isolada (porta própria, cópia de um banco de teste que já existia, sem modelo):
+  - o boot criou as 3 tabelas e os 4 índices no banco existente: zero erro no log, painel com HTTP 200;
+  - responsabilidade gravada com o modo lido do perfil real (`safe`): ativar sem aprovação foi recusado, com
+    aprovação ativou, e a recusa ficou no `owner_audit_log` com `blocked=1`;
+  - **reinício:** depois de parar e subir de novo, a responsabilidade continuava ativa, a ocorrência continuava
+    aberta e a mesma chave não abriu outra;
+  - **modos:** com o modo trocado pela API real (`PUT /api/system/capability-mode`), DEVELOPER e GOD ativaram sem
+    aprovação e reusaram a mesma fonte. O modo foi devolvido para SAFE.
+- **Build:** não há build Debug/Release no projeto (seção 1.3). O `tsc` e o boot real por `ts-node` cobrem o
+  equivalente.
+
+**Decisões técnicas:**
+- O "último visto" da fonte fica como JSON na própria linha (`vistos`), com o hash do item e o hash de cada campo de
+  primeiro nível. Basta para dizer quais campos mudaram sem guardar o item inteiro. O risco de volume está na seção 6.
+- A deduplicação é um índice único parcial (`WHERE encerrada_em IS NULL`). Sem lógica de aplicação, vale também depois
+  de reiniciar e com duas gravações concorrentes.
+- A ocorrência guarda a regra inteira e a versão da especificação do momento. A explicação não depende da versão atual.
+- Os intervalos não têm padrão no código. O intervalo da fonte é o menor pedido pelas responsabilidades ativas; sem
+  nenhuma ativa, é `null` e a fonte fica parada.
+- Texto numérico ("95") não é convertido para número: a comparação dá `indeterminado`. A fonte declara o tipo.
+- O avaliador aceita só os seis tipos de condição. Regex não está entre eles (ADR seção 4).
+
+**Desvios:** nenhum em relação à ADR.
+
+**Problemas resolvidos na sprint:** nenhum além dos de projeto acima.
 
 ## 5. Decisões técnicas e desvios
 
@@ -272,3 +332,4 @@ Evidências:
 | P2 | Valores D4, D5, D11, D12, D14, D16 e D18 (ADR, seção 13) | Operadora | Abertas; cada sprint só começa com os seus |
 | P3 | Ramos locais sem push: `feat/adr-056-responsabilidades-delegadas`, `fix/a1-token-fora-da-url`, `fix/a2-cidade-homonima` | Operadora | Aguarda autorização |
 | P4 | Testes de ponta a ponta com modelo real (RD-4 em diante) gastam cota de nuvem | Operadora | Pedir antes |
+| P5 | Volume do "último visto" em JSON numa fonte com milhares de itens: medir na RD-2; trocar por tabela se pesar | RD-2 | Aberta |

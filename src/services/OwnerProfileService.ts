@@ -22,7 +22,8 @@ type AuditEvent =
     | 'lock_toggled'
     | 'onboarding_confirmed'
     | 'capability_mode_changed'
-    | 'aviso_canal_changed';
+    | 'aviso_canal_changed'
+    | 'responsabilidade';
 
 /** ADR-049, T1: onde chegam os avisos agendados do dono. `painel` não tem conversa (vale para qualquer painel aberto). */
 export interface PreferenciaDeAviso {
@@ -135,6 +136,11 @@ export class OwnerProfileService {
             .run(preferencia.canal, preferencia.conversa);
         this.audit('aviso_canal_changed', preferencia.conversa ? `${preferencia.canal}:${preferencia.conversa}` : preferencia.canal, source, false);
         log.info(`aviso_canal_changed: ${preferencia.canal} (source=${source})`);
+    }
+
+    /** ADR-056: mudanças de ciclo de vida das responsabilidades delegadas, no mesmo registro das decisões do dono. */
+    auditarResponsabilidade(valor: string, source: string, blocked = false): void {
+        this.audit('responsabilidade', valor, source, blocked);
     }
 
     getCapabilityMode(): OperationalMode {

@@ -47,6 +47,7 @@ import { SessionContext } from '../session/SessionContext';
 import { ClassificationMemory } from '../memory/ClassificationMemory';
 import { DecisionMemory } from '../memory/DecisionMemory';
 import { SchedulerService, textoDoLembreteNoHorario } from '../services/SchedulerService';
+import { ResponsabilidadesStore } from '../services/ResponsabilidadesStore';
 import { ScheduleTool } from '../tools/schedule_tool';
 import { SessionLearner } from '../session/SessionLearner';
 import { MemoryGovernor } from '../memory/MemoryGovernor';
@@ -113,6 +114,8 @@ export class AgentController {
     private sessionLearner: SessionLearner;
     private memoryGovernor: MemoryGovernor;
     private scheduler: SchedulerService;
+    /** ADR-056: responsabilidades delegadas (RD-1: só dados e estados; o disparo vem na RD-2). */
+    private responsabilidades!: ResponsabilidadesStore;
     private messageBus: MessageBus;
     private _eventBus = eventBus;
     private circuitBreakers = circuitRegistry;
@@ -153,6 +156,7 @@ export class AgentController {
     public getSessionAutoCleaner(): SessionAutoCleaner { return this.sessionAutoCleaner; }
     public getMemoryCurator(): MemoryCurator { return this.memoryCurator; }
     public getOwnerProfileService(): OwnerProfileService { return this.ownerProfileService; }
+    public getResponsabilidades(): ResponsabilidadesStore { return this.responsabilidades; }
     public getAvisosDoDono(): AvisosDoDono { return this.avisosDoDono; }
     public getCircuitBreakerStates() { return circuitRegistry.getAllMetrics(); }
     public getPromptRegistry() { return promptRegistry; }
@@ -311,6 +315,9 @@ export class AgentController {
         this.sessionLearner = new SessionLearner(this.sessionManager, this.memory);
 
         this.scheduler = new SchedulerService(dbPath, this.db);
+        this.responsabilidades = new ResponsabilidadesStore(this.db, {
+            auditar: (valor, origem, bloqueado) => this.ownerProfileService.auditarResponsabilidade(valor, origem, bloqueado),
+        });
 
         this.memoryGovernor = new MemoryGovernor(this.memory, {
             decayFactor: 0.98,
