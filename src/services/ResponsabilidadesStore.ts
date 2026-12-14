@@ -93,6 +93,12 @@ export interface Responsabilidade {
     criadaEm: string;
     atualizadaEm: string;
     encerradaEm: string | null;
+    /**
+     * Versão da especificação que o dono aprovou explicitamente (D1, no SAFE), ou `null`. Vale só enquanto for igual a
+     * `versao`: especificação nova (ex.: comando trocado) precisa de aprovação nova. É o que deixa a fonte rodar um
+     * comando que o modo atual não aprovaria sozinho (ADR seção 10).
+     */
+    aprovadaNaVersao: number | null;
 }
 
 export type DefinicaoDaFonte =
@@ -181,6 +187,25 @@ export function decidirTransicao(atual: EstadoDaResponsabilidade, transicao: Tra
     return { ok: true, novo: regra.para };
 }
 
+// ── Intervalos e ferramentas aceitos como fonte ──
+
+/**
+ * Intervalos que o relógio do agendador representa exatamente (cron de cinco campos): divisores de 60 minutos e de
+ * 24 horas. Outro valor é recusado com a lista, em vez de arredondado (NUNCA_ADIVINHAR). Decisão técnica da RD-2.
+ */
+export const INTERVALOS_ACEITOS_S: readonly number[] = [
+    60, 120, 180, 240, 300, 360, 600, 720, 900, 1200, 1800,
+    3600, 7200, 10800, 14400, 21600, 28800, 43200, 86400,
+];
+
+/**
+ * Ferramentas que servem de fonte, e a condição de cada uma (ADR seção 4: determinísticas, argumentos fixos). A lista
+ * cresce por sprint: `weather` entra na RD-9, com a previsão por hora e por coordenada.
+ */
+const FERRAMENTAS_DE_FONTE: Record<string, (argumentos: Record<string, unknown>) => string | null> = {
+    api_request: a => String(a.method ?? '').toUpperCase() === 'GET' ? null : 'fonte.argumentos.method: só GET (fonte só lê)',
+};
+
 // ── Chave da fonte e validação da especificação ──────────────────────────────────────────────────────────────────────
 
 /** Chave estável da fonte: a mesma consulta, escrita com as chaves em outra ordem, dá a mesma chave. */
@@ -198,7 +223,9 @@ function validarDefinicaoDaFonte(def: unknown): string | null {
     if (d.tipo === 'ferramenta') {
         if (typeof d.ferramenta !== 'string' || !d.ferramenta) return 'fonte.ferramenta: obrigatório';
         if (!d.argumentos || typeof d.argumentos !== 'object' || Array.isArray(d.argumentos)) return 'fonte.argumentos: objeto';
-        return null;
+        const condicao = FERRAMENTAS_DE_FONTE[d.ferramenta];
+        if (!condicao) return `fonte.ferramenta: "${d.ferramenta}" não serve de fonte; aceitas: ${Object.keys(FERRAMENTAS_DE_FONTE).join(', ')}`;
+        return condicao(d.argumentos as Record<string, unknown>);
     }
     if (d.tipo === 'comando') return typeof d.comando === 'string' && d.comando.trim() ? null : 'fonte.comando: obrigatório';
     return 'fonte.tipo: ferramenta ou comando';
@@ -212,6 +239,9 @@ export function validarEspecificacao(e: unknown): string | null {
     for (const [i, f] of s.fontes.entries()) {
         if (!Number.isInteger(f?.fonteId)) return `fontes[${i}].fonteId: inteiro`;
         if (typeof f.intervaloSegundos !== 'number' || !(f.intervaloSegundos > 0)) return `fontes[${i}].intervaloSegundos: número positivo, escolhido pelo dono`;
+        if (!INTERVALOS_ACEITOS_S.includes(f.intervaloSegundos)) {
+            return `fontes[${i}].intervaloSegundos: ${f.intervaloSegundos} não é aceito pelo relógio do agendador; aceitos (s): ${INTERVALOS_ACEITOS_S.join(', ')}`;
+        }
     }
     const ids = new Set(s.fontes.map(f => f.fonteId));
     if (!Array.isArray(s.regras) || s.regras.length === 0) return 'regras: pelo menos uma';
@@ -250,13 +280,18 @@ export interface OpcoesDoRepositorio {
     auditar?: (valor: string, origem: string, bloqueado: boolean) => void;
     /** Relógio, para teste. */
     agora?: () => Date;
+    /**
+     * Chamado depois de toda mudança que pode mudar o relógio de uma fonte (estado ou especificação), com as fontes
+     * afetadas. A RD-2 liga aqui a sincronização com o agendador, para nenhum chamador esquecer de fazê-la.
+     */
+    aoMudarFontes?: (fonteIds: number[]) => void;
 }
 
 interface LinhaResponsabilidade {
     id: number; titulo: string; objetivo: string; conversa_origem: string; canal_origem: string; modo_na_criacao: string;
     especificacao: string; versao: number; estado: string; motivo_do_estado: string | null; estado_desde: string;
     cega_desde: string | null; contadores: string; ultima_rodada: string | null; ultimo_aviso: string | null;
-    criada_em: string; atualizada_em: string; encerrada_em: string | null;
+    criada_em: string; atualizada_em: string; encerrada_em: string | null; aprovada_na_versao: number | null;
 }
 
 interface LinhaFonte {
@@ -307,7 +342,8 @@ export class ResponsabilidadesStore {
                 ultimo_aviso TEXT,
                 criada_em TEXT NOT NULL,
                 atualizada_em TEXT NOT NULL,
-                encerrada_em TEXT
+                encerrada_em TEXT,
+                aprovada_na_versao INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_responsabilidades_estado ON responsabilidades(estado);
 
@@ -353,6 +389,24 @@ export class ResponsabilidadesStore {
             CREATE UNIQUE INDEX IF NOT EXISTS idx_vigia_ocorrencias_aberta
                 ON vigia_ocorrencias(responsabilidade_id, chave) WHERE encerrada_em IS NULL;
         `);
+        // RD-2: coluna nova num banco criado pela RD-1. Já existe → nada a fazer.
+        const colunas = (this.db.prepare('PRAGMA table_info(responsabilidades)').all() as Array<{ name: string }>).map(c => c.name);
+        if (!colunas.includes('aprovada_na_versao')) this.db.exec('ALTER TABLE responsabilidades ADD COLUMN aprovada_na_versao INTEGER');
+    }
+
+    /** Roda `fn` numa transação: tudo ou nada (uma rodada grava ocorrências e o último visto juntos). */
+    emTransacao<T>(fn: () => T): T {
+        return this.db.transaction(fn)();
+    }
+
+    private avisarFontes(fonteIds: number[]): void {
+        const unicas = [...new Set(fonteIds)];
+        if (unicas.length === 0 || !this.opcoes.aoMudarFontes) return;
+        try { this.opcoes.aoMudarFontes(unicas); } catch (err) { log.error(`[RESPONSABILIDADE] sincronizar fontes ${unicas.join(',')} falhou: ${String(err)}`); }
+    }
+
+    private fontesDe(r: Responsabilidade | undefined): number[] {
+        return r?.especificacao?.fontes?.map(f => f.fonteId) ?? [];
     }
 
     private registrar(acao: string, dados: Record<string, unknown>, origem: string, bloqueado = false): void {
@@ -385,6 +439,27 @@ export class ResponsabilidadesStore {
         const agora = this.iso();
         this.db.prepare(`UPDATE vigia_fontes SET vistos = ?, ultima_observacao = ?, ja_observada = 1, ultimo_sucesso = ?
             WHERE id = ?`).run(JSON.stringify(vistos), JSON.stringify(ultimaObservacao ?? null), agora, fonteId);
+    }
+
+    /** Liga a fonte à tarefa do agendador que serve de relógio (ou desliga, com `null`). */
+    definirTarefaDaFonte(fonteId: number, tarefaId: number | null): void {
+        this.db.prepare('UPDATE vigia_fontes SET tarefa_do_agendador_id = ? WHERE id = ?').run(tarefaId, fonteId);
+    }
+
+    /** Fontes com pelo menos uma responsabilidade em estado não final (as que podem precisar de relógio). */
+    fontesEmUso(): number[] {
+        const linhas = this.db.prepare(`
+            SELECT DISTINCT json_extract(f.value, '$.fonteId') AS id
+            FROM responsabilidades r, json_each(r.especificacao, '$.fontes') f
+            WHERE r.estado NOT IN ('concluida', 'cancelada')`).all() as Array<{ id: number }>;
+        const comTarefa = this.db.prepare('SELECT id FROM vigia_fontes WHERE tarefa_do_agendador_id IS NOT NULL').all() as Array<{ id: number }>;
+        return [...new Set([...linhas.map(l => l.id), ...comTarefa.map(l => l.id)])].sort((a, b) => a - b);
+    }
+
+    /** Marca a última rodada que avaliou estas responsabilidades. */
+    registrarRodada(responsabilidadeIds: number[], quando: string): void {
+        const stmt = this.db.prepare('UPDATE responsabilidades SET ultima_rodada = ? WHERE id = ?');
+        for (const id of responsabilidadeIds) stmt.run(quando, id);
     }
 
     /** Responsabilidades ligadas a esta fonte, filtradas por estado. */
@@ -456,10 +531,13 @@ export class ResponsabilidadesStore {
             return decisao;
         }
         const agora = this.iso();
+        // D1: a aprovação explícita do dono vale para a versão atual da especificação.
+        const aprovadaNaVersao = transicao === 'ativar' && ctx.aprovadoPeloDono ? atual.versao : atual.aprovadaNaVersao;
         this.db.prepare(`UPDATE responsabilidades SET estado = ?, motivo_do_estado = ?, estado_desde = ?, atualizada_em = ?,
-            encerrada_em = CASE WHEN ? IN ('concluida','cancelada') THEN ? ELSE encerrada_em END WHERE id = ?`)
-            .run(decisao.novo, ctx.motivo ?? null, agora, agora, decisao.novo, agora, id);
-        this.registrar('transicao', { id, transicao, de: atual.estado, para: decisao.novo, motivo: ctx.motivo ?? null, modo: ctx.modo }, ctx.origem);
+            encerrada_em = CASE WHEN ? IN ('concluida','cancelada') THEN ? ELSE encerrada_em END, aprovada_na_versao = ? WHERE id = ?`)
+            .run(decisao.novo, ctx.motivo ?? null, agora, agora, decisao.novo, agora, aprovadaNaVersao, id);
+        this.registrar('transicao', { id, transicao, de: atual.estado, para: decisao.novo, motivo: ctx.motivo ?? null, modo: ctx.modo, aprovadoPeloDono: !!ctx.aprovadoPeloDono }, ctx.origem);
+        this.avisarFontes(this.fontesDe(atual));
         return decisao;
     }
 
@@ -477,6 +555,7 @@ export class ResponsabilidadesStore {
         this.db.prepare('UPDATE responsabilidades SET especificacao = ?, versao = ?, atualizada_em = ? WHERE id = ?')
             .run(JSON.stringify(especificacao), versao, this.iso(), id);
         this.registrar('especificacao', { id, versao, anterior: atual.versao }, origem);
+        this.avisarFontes([...this.fontesDe(atual), ...especificacao.fontes.map(f => f.fonteId)]);
         return { ok: true, versao };
     }
 
@@ -549,7 +628,7 @@ export class ResponsabilidadesStore {
             versao: l.versao, estado: l.estado as EstadoDaResponsabilidade, motivoDoEstado: l.motivo_do_estado,
             estadoDesde: l.estado_desde, cegaDesde: l.cega_desde, contadores: lerJson(l.contadores, {}),
             ultimaRodada: l.ultima_rodada, ultimoAviso: l.ultimo_aviso, criadaEm: l.criada_em, atualizadaEm: l.atualizada_em,
-            encerradaEm: l.encerrada_em,
+            encerradaEm: l.encerrada_em, aprovadaNaVersao: l.aprovada_na_versao ?? null,
         };
     }
 

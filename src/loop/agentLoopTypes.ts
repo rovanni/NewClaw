@@ -25,6 +25,12 @@ export interface ToolResult {
      */
     exitCode?: number;
     /**
+     * Status HTTP da resposta, quando a tool fez uma requisição e recebeu resposta (hoje só api_request). Dado
+     * estruturado, como `exitCode`: quem precisa do status (ADR-056, fonte das responsabilidades) lê daqui, não do texto
+     * do erro. Ausente quando não houve resposta (rede, DNS, tempo).
+     */
+    statusHttp?: number;
+    /**
      * ADR-047: o despacho recusou os argumentos pelo esquema (`validateToolArgs`) e `tool.execute()` NÃO foi chamado.
      * Fato estruturado do despacho, como `exitCode`: quem lê decide por ele, nunca pela frase "Nada foi feito" do texto.
      * Uma recusa não é evidência sobre a ferramenta — não conta como falha dela (`ReflectionMemory`, `StrategyDiversityGuard`).

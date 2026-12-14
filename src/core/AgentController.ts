@@ -40,7 +40,7 @@ import { CryptoAnalysisTool } from '../tools/crypto_analysis';
 import { ApiRequestTool } from '../tools/api_request';
 import { SshExecTool } from '../tools/ssh_exec';
 import { WeatherTool } from '../tools/weather';
-import { ToolRegistry } from './ToolRegistry';
+import { ToolRegistry, comSegredos, validateToolArgs } from './ToolRegistry';
 import { SessionManager } from '../session/SessionManager';
 import { composeSessionKey, parseSessionKey, fromFileSafeId, toFileSafeId } from '../session/SessionKeyFactory';
 import { SessionContext } from '../session/SessionContext';
@@ -48,6 +48,7 @@ import { ClassificationMemory } from '../memory/ClassificationMemory';
 import { DecisionMemory } from '../memory/DecisionMemory';
 import { SchedulerService, textoDoLembreteNoHorario } from '../services/SchedulerService';
 import { ResponsabilidadesStore } from '../services/ResponsabilidadesStore';
+import { VigiaDasFontes } from '../services/VigiaDasFontes';
 import { ScheduleTool } from '../tools/schedule_tool';
 import { SessionLearner } from '../session/SessionLearner';
 import { MemoryGovernor } from '../memory/MemoryGovernor';
@@ -116,6 +117,8 @@ export class AgentController {
     private scheduler: SchedulerService;
     /** ADR-056: responsabilidades delegadas (RD-1: só dados e estados; o disparo vem na RD-2). */
     private responsabilidades!: ResponsabilidadesStore;
+    /** ADR-056, RD-2: nível 0 — relógio por fonte no agendador, consulta sem modelo, ocorrências no banco. */
+    private vigia!: VigiaDasFontes;
     private messageBus: MessageBus;
     private _eventBus = eventBus;
     private circuitBreakers = circuitRegistry;
@@ -317,6 +320,23 @@ export class AgentController {
         this.scheduler = new SchedulerService(dbPath, this.db);
         this.responsabilidades = new ResponsabilidadesStore(this.db, {
             auditar: (valor, origem, bloqueado) => this.ownerProfileService.auditarResponsabilidade(valor, origem, bloqueado),
+            // Toda mudança de estado ou de especificação acerta o relógio das fontes afetadas.
+            aoMudarFontes: (fonteIds) => { for (const id of fonteIds) this.vigia?.sincronizarFonte(id); },
+        });
+        this.vigia = new VigiaDasFontes({
+            store: this.responsabilidades,
+            agendador: this.scheduler,
+            // Pelo registro, como os outros despachos: ferramenta desligada não roda; argumentos validados pelo esquema;
+            // segredos resolvidos só na execução e mascarados na volta (ADR-019). Nunca pelo modelo.
+            executarFerramenta: async (nome, argumentos) => {
+                const tool = ToolRegistry.get(nome);
+                if (!tool) return { success: false, output: '', error: `a ferramenta "${nome}" não está registrada` };
+                if (!ToolRegistry.isEnabled(nome)) return { success: false, output: '', error: `a ferramenta "${nome}" está desligada` };
+                const recusa = validateToolArgs(tool as unknown as { parameters?: unknown }, argumentos);
+                if (recusa) return { success: false, output: '', error: recusa, argumentosRecusados: true };
+                return comSegredos(tool).execute(argumentos);
+            },
+            precisaDeAprovacao: (nome, argumentos) => ToolRegistry.requiresAuthorization(nome, argumentos),
         });
 
         this.memoryGovernor = new MemoryGovernor(this.memory, {
@@ -561,6 +581,8 @@ export class AgentController {
         });
 
         this.scheduler.setTriggerHandler(async (task, info) => {
+            // ADR-056, RD-2: relógio de fonte não é aviso nem turno; roda o nível 0, sem modelo.
+            if (await this.vigia.tratarDisparo(task)) return;
             try {
                 // ADR-049, T7: o destino é lido agora, não na criação (D3).
                 const destino = this.avisosDoDono.destinoDoDisparo(task);
@@ -667,7 +689,11 @@ export class AgentController {
             }
         });
 
-        this.lifecycle.registerTimeout('scheduler.startAll', () => this.scheduler.startAll(), 5000);
+        this.lifecycle.registerTimeout('scheduler.startAll', () => {
+            // ADR-056: o relógio das fontes é conferido antes de armar os timers (cria, troca ou pausa as tarefas de fonte).
+            this.vigia.sincronizarTodas();
+            this.scheduler.startAll();
+        }, 5000);
         this.lifecycle.registerService('memory', () => this.memory.close());
         this.lifecycle.registerService('memoryCurator', () => this.memoryCurator.stopAutoCurate());
         this.lifecycle.registerService('sessions', () => this.sessionManager.closeAll());

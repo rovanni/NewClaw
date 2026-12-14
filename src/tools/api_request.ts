@@ -50,13 +50,15 @@ export class ApiRequestTool implements ToolExecutor {
                 return {
                     success: false,
                     output: '',
-                    error: `HTTP Error ${res.status}: ${data}`
+                    error: `HTTP Error ${res.status}: ${data}`,
+                    statusHttp: res.status,
                 };
             }
 
             return {
                 success: true,
                 output: data,
+                statusHttp: res.status,
             };
         } catch (error) {
             return {

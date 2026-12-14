@@ -44,7 +44,7 @@ conferido no navegador da instância isolada.
 |---|---|---|---|---|---|
 | RD-0 | Preparação | 0 | — | — | **Concluída** (local, 13/12) |
 | RD-1 | Fundação: dados, estados e avaliador | 1 | RD-0 | — | **Concluída** (local, 13/12) |
-| RD-2 | Nível 0: fonte compartilhada no agendador | 1 | RD-1 | — | Planejada |
+| RD-2 | Nível 0: fonte compartilhada no agendador | 1 | RD-1 | — | **Concluída** (local, 13/12) |
 | RD-3 | Falha da fonte: classificação, disjuntor e cegueira | 1 | RD-2 | D4 | Planejada; aguarda D4 |
 | RD-4 | Nível 2 e entrega imediata (`CRITICO` e `ALTO`) | 1 | RD-2 | — | Planejada |
 | RD-5 | Gestão pela conversa e piloto | 1 | RD-3, RD-4 | D5 | Planejada; aguarda D5 |
@@ -314,7 +314,105 @@ avisa. As tabelas são criadas no boot e ficam vazias até a RD-5.
 
 **Desvios:** nenhum em relação à ADR.
 
-**Problemas resolvidos na sprint:** nenhum além dos de projeto acima.
+**Problemas resolvidos na sprint:**
+- ao gravar a memória local depois do commit, um heredoc sem aspas fez o shell executar o documento de sprints como
+  script;
+- a execução parou num erro de sintaxe na linha 5 e não alterou nenhum arquivo do ramo (`git status` limpo);
+- a memória foi corrigida.
+
+### RD-2 — Nível 0: fonte compartilhada no agendador (13/12/2026)
+
+Ramo `feat/adr-056-responsabilidades-delegadas`. As fontes passam a ser consultadas de verdade, sem modelo, e as
+mudanças viram ocorrências `pendente` no banco. Nada é avisado ainda: a entrega é a RD-4. Sem responsabilidade
+criada, nada roda; criar pela conversa é a RD-5.
+
+**Arquivos:**
+- novo `src/services/VigiaDasFontes.ts`:
+  - relógio por fonte: uma tarefa `vigia_fonte` no `SchedulerService`, que cria, troca o intervalo, pausa e retoma;
+  - cron com deslocamento fixo derivado da chave;
+  - consulta pela ferramenta ou pelo comando aprovado;
+  - a saída vira itens, com `_fonte.statusHttp` e `_fonte.codigoDeSaida`;
+  - comparação com o último visto, avaliação das regras e ocorrências, numa transação;
+  - log `[VIGIA]` em toda rodada.
+- alterado `src/services/ResponsabilidadesStore.ts`:
+  - intervalos aceitos;
+  - ferramentas que servem de fonte (`api_request` só com GET);
+  - coluna `aprovada_na_versao` (D1);
+  - aviso `aoMudarFontes`;
+  - `definirTarefaDaFonte`, `fontesEmUso`, `registrarRodada` e `emTransacao`.
+- alterado `src/tools/api_request.ts` e `src/loop/agentLoopTypes.ts`: `ToolResult.statusHttp`, como já existia
+  `exitCode`.
+- alterado `src/core/AgentController.ts`:
+  - cria a vigia;
+  - o disparo de tarefa de fonte vai para o nível 0 antes de qualquer turno;
+  - confere o relógio das fontes antes do `startAll`;
+  - executa a ferramenta pelo registro, com o estado ligado ou desligado, validação de argumentos e segredos
+    (ADR-019).
+- novo `src/__tests__/regression/S521_NivelZeroDasResponsabilidades.test.ts`.
+
+**Testes e evidências:**
+- **S521:** 68 verificações verdes. Usa SQLite real em arquivo, o agendador real, reinício e a `api_request` real
+  contra um servidor HTTP local. A S520 continua verde.
+- **O teste reprova código errado.** Seis versões quebradas de propósito; cada uma reprovou:
+  - primeira rodada que avisa: 2 falhas;
+  - falha da ferramenta tratada como lista vazia: 3;
+  - sem a trava do modo: 3;
+  - fonte que não pausa: 1;
+  - condição falsa que não encerra o episódio: 5;
+  - cron sem deslocamento: 1.
+- `npx tsc --noEmit`: sem erro.
+- `--afetados`: 281 selecionados, porque `agentLoopTypes` é central. 280 passaram, 0 falharam e 1 foi ignorado: S501,
+  que precisa da dependência opcional `puppeteer-core`, ausente nesta máquina.
+- **Execução real**, numa instância isolada (porta própria, sem modelo: `OLLAMA_URL` aponta para uma porta morta).
+  As fontes eram um servidor HTTP de teste e um comando `cmd /c type` lendo um arquivo JSON:
+  - **o boot agendou as duas fontes:** tarefas #1 e #2, cron `* * * * *`. As três responsabilidades tinham sido
+    gravadas antes de subir;
+  - **compartilhamento:** duas responsabilidades na mesma fonte, com 60 s e 120 s, fizeram uma consulta por minuto. O
+    servidor recebeu 7 GET em 7 rodadas;
+  - **primeira rodada** só gravou. A seguinte foi "iguais 2, abertas 0, sem modelo";
+  - **mudança real** (`db` → 503 no JSON): abriu as ocorrências #1 e #2, uma por responsabilidade. A rodada seguinte
+    só repetiu. A volta para 200 encerrou as duas;
+  - **modos:**
+    - no SAFE, o comando de uma responsabilidade criada no GOD sem aprovação ficou **BLOQUEADO**;
+    - no DEVELOPER, trocado pela API real, rodou, e o disco em 95% abriu a ocorrência #3 `CRITICO`;
+    - de volta ao SAFE, bloqueou de novo (ADR seção 10).
+  - **falha real** (HTTP 503 do servidor): registrada como "FALHOU", sem mexer nas ocorrências;
+  - **reinício:** com a instância parada, um disparo passou. Ao subir, o disparo perdido rodou uma vez por fonte, sem
+    duplicar tarefa e sem reabrir o que estava aberto;
+  - **zero chamada a modelo:** o log só tem as linhas de configuração do provedor; nenhum erro além do 503 provocado.
+- **Medição (P5):** o último visto em JSON custa por rodada:
+
+  | Itens | Tempo | Tamanho |
+  |---|---|---|
+  | 1000 | 31 ms | 221 KiB |
+  | 5000 | 101 ms | 1,1 MiB |
+  | 20000 | 469 ms | 4,4 MiB |
+
+**Decisões técnicas:**
+- **Intervalos aceitos:** os que o cron do agendador representa exatamente. São os divisores de 60 minutos e de
+  24 horas, de 60 s a 86400 s; outro valor é recusado com a lista. A alternativa, um relógio próprio em segundos,
+  duplicaria o agendador (ARCH-REUSE).
+- **Tarefa da fonte:** usa a conversa `vigia`, que nenhuma conversa real tem. Assim o `schedule_tool` não a lista, não
+  a apaga e não a desliga.
+- **Permissão:** antes de cada consulta, `ToolRegistry.requiresAuthorization` diz se o modo atual pede aprovação. Se
+  pede, a fonte só roda se a versão atual de alguma das suas responsabilidades foi aprovada pelo dono. A aprovação fica
+  em `aprovada_na_versao` e cai quando a especificação muda.
+- **Falha na RD-2:** fica no log e não mexe em nada. Classificação, cegueira, disjuntor e aviso são da RD-3.
+- **Fontes aceitas:** `api_request` GET e comando (`exec_command`, `ssh://` com `host`). A `weather` entra na RD-9.
+
+**Desvio — precisa da decisão da operadora (P6):** a ADR, na seção 4, diz que "quem pediu mais devagar é avaliado a
+cada k rodadas". **Não implementei isso.** Toda rodada avalia todas as responsabilidades ativas da fonte.
+
+O motivo: o último visto é da fonte, e não de cada responsabilidade. Se a responsabilidade lenta pulasse rodadas, um
+item novo ou mudado visto numa rodada pulada já estaria "igual" quando chegasse a vez dela, e ela **perderia o
+evento**. Avaliar não custa modelo; o custo da fonte (a consulta) já é o menor intervalo pedido.
+
+Efeito colateral: quem pediu 120 s pode receber a ocorrência no ritmo de 60 s, se outra responsabilidade pedir 60 s na
+mesma fonte.
+
+**Problemas encontrados e resolvidos:**
+- o cron de 1 hora saía `m 0/1 * * *`; corrigido para `m * * * *`;
+- um teste esperava errado no caso do `_fonte.statusHttp` e foi corrigido;
 
 ## 5. Decisões técnicas e desvios
 
@@ -323,6 +421,10 @@ avisa. As tabelas são criadas no boot e ficam vazias até a RD-5.
 | 13/12 | RD-0 | A1 resolvido com ticket HMAC de um minuto, preso ao caminho exato de `/api/maintenance/backup/` | O token da sessão não expira; o download nativo precisa de autenticação na URL |
 | 13/12 | RD-0 | A2 só conta homônimas de **nome igual** | A busca do open-meteo é aproximada ("Curitiba" trazia "Curitibanos" e um aeroporto). Achado na execução real |
 | 13/12 | RD-0 | A1 e A2 em ramos próprios a partir do `main`, fora do ramo da implementação | Cada um vira um PR pequeno, como a ADR pede |
+| 13/12 | RD-2 | Intervalos restritos aos que o cron representa exatamente (60 s a 86400 s) | Reusar o agendador sem relógio próprio; sem arredondar o pedido |
+| 13/12 | RD-2 | Aprovação do dono por versão da especificação (`aprovada_na_versao`) e trava do modo antes de cada consulta | D1 e ADR seção 10: "se o modo cair, o gate volta a pedir aprovação" |
+| 13/12 | RD-2 | `ToolResult.statusHttp` na `api_request` | Status HTTP como fato estruturado, não como texto do erro |
+| 13/12 | RD-2 | **Desvio (P6):** toda rodada avalia todas as responsabilidades da fonte; o "a cada k rodadas" da ADR, seção 4, ficou de fora | Pular rodadas perde item novo ou mudado, porque o último visto é compartilhado |
 
 ## 6. Pendências e riscos
 
@@ -332,4 +434,8 @@ avisa. As tabelas são criadas no boot e ficam vazias até a RD-5.
 | P2 | Valores D4, D5, D11, D12, D14, D16 e D18 (ADR, seção 13) | Operadora | Abertas; cada sprint só começa com os seus |
 | P3 | Ramos locais sem push: `feat/adr-056-responsabilidades-delegadas`, `fix/a1-token-fora-da-url`, `fix/a2-cidade-homonima` | Operadora | Aguarda autorização |
 | P4 | Testes de ponta a ponta com modelo real (RD-4 em diante) gastam cota de nuvem | Operadora | Pedir antes |
-| P5 | Volume do "último visto" em JSON numa fonte com milhares de itens: medir na RD-2; trocar por tabela se pesar | RD-2 | Aberta |
+| P5 | Volume do "último visto" em JSON numa fonte com milhares de itens | RD-2 | **Fechada:** medido na RD-2 (5000 itens ≈ 100 ms e 1,1 MiB por rodada). Fica em JSON; volta a ser aberta se uma fonte real passar de ~5000 itens no horizonte |
+| P6 | Desvio da RD-2: avaliar toda rodada em vez de "a cada k rodadas" (ADR seção 4) | Operadora | Aberta: aceitar o desvio, e a ADR ganha a correção, ou pedir outra saída |
+| P7 | Item que some da observação deixa o episódio aberto (nada o avalia). Precisa de regra para "sumiu" | RD-3 ou RD-4 | Aberta |
+| P8 | Veredito indeterminado (campo ausente) só vai para o log; o aviso de "indeterminado" é da RD-3 e da RD-4 | RD-3/RD-4 | Aberta |
+| P9 | A volta ao normal só encerra o episódio; o aviso de volta (D15) é da RD-4 | RD-4 | Aberta |
