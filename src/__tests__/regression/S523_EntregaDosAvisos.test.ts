@@ -4,7 +4,8 @@
  *
  * Entrega dos avisos das responsabilidades delegadas (ADR-056, seções 7, 9 e 10; sprint RD-4). Valores da operadora em
  * 14/12/2026: espera de 1 min dobrando até 30 min; cópia no painel depois de 3 falhas; teto só o `avisosPorHora` da
- * responsabilidade (o CRITICO fura); D18: o ALTO espera o modelo até 5 min, o CRITICO não espera.
+ * responsabilidade (o CRITICO fura); D18 sem prazo (ADR-027): o modelo que falhou não é chamado de novo, o aviso sai só
+ * com o cabeçalho; com o dono ocupado, o aviso espera o turno terminar.
  *
  * REGRESSÃO SE:
  * - uma ocorrência CRITICO/ALTO pendente não virar entrega, ou MEDIO/BAIXO virar (A1);
@@ -16,7 +17,8 @@
  * - a tentativa não ficar gravada, ou a ocorrência não virar `avisada` com o canal (A7);
  * - o canal fora apagar algo, ou a cópia no painel não sair na 3ª falha, ou sair duas vezes (A8);
  * - a `VigiaDasFontes` passar a conhecer a entrega (A10);
- * - o turno de nível 2 ver ou executar ferramenta, ou o CRITICO esperar o modelo, ou o ALTO passar do prazo (A11);
+ * - o turno de nível 2 ver ou executar ferramenta, ou o CRITICO esperar o modelo, ou o aviso insistir no modelo que falhou,
+ *   ou sair durante o turno do dono por ter passado um tempo (A11);
  * - o CRITICO chamar o modelo antes de sair, o complemento segurar outro CRITICO, contar no teto ou se duplicar (P16);
  * - o cabeçalho levar URL ou segredo (A12);
  * - um canal dizer "entregue" sem ter entregado, quando a confirmação foi pedida; ou mudar para quem não pediu.
@@ -143,7 +145,8 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
 
     console.log('\n=== S523.1 — valores da operadora e escopo sem ferramenta ===');
     assert([1, 2, 3, 4, 5, 6, 7, 50].map(t => esperaDaEntregaMs(t) / MIN).join(',') === '1,2,4,8,16,30,30,30', 'espera: 1, 2, 4, 8, 16 e depois 30 min, sem estourar', [1, 2, 3, 4, 5, 6, 7, 50].map(t => esperaDaEntregaMs(t) / MIN));
-    assert(LIMITES_DA_ENTREGA.falhasParaCopiaNoPainel === 3 && LIMITES_DA_ENTREGA.prazoDoAltoSemModeloMs === 5 * MIN, 'cópia no painel na 3ª falha; prazo do ALTO 5 min (D18)');
+    assert(LIMITES_DA_ENTREGA.falhasParaCopiaNoPainel === 3 && Object.keys(LIMITES_DA_ENTREGA).sort().join() === 'esperaInicialMs,esperaMaximaMs,falhasParaCopiaNoPainel',
+        'cópia no painel na 3ª falha; nenhum prazo para o texto do modelo (D18 revista pela ADR-027)', Object.keys(LIMITES_DA_ENTREGA));
     assert(['avisar', 'perguntar', 'acoes'].every(t => ferramentasDoEscopo({ tipo: t } as never).length === 0), 'nenhum escopo dá ferramenta ao nível 2 nesta fase (ações declaradas são da RD-7)');
 
     console.log('\n=== S523.2 — cabeçalho determinístico: fatos, sem URL e sem segredo (A12) ===');
@@ -349,7 +352,7 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         t.db.close();
     }
 
-    console.log('\n=== S523.11 — D18 e dono primeiro (A11) ===');
+    console.log('\n=== S523.11 — D18 sem prazo (ADR-027) e dono primeiro (A11) ===');
     {
         const t = instalacao(arquivo());
         const r = t.criar('D18');
@@ -357,21 +360,23 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         t.ocorrencia(r, { prioridade: 'CRITICO' });
         t.ocorrencia(r);
         const res = await quieto(() => t.entrega.despachar());
-        const crit = t.entrega.listar().find(e => e.prioridade === 'CRITICO')!;
+        const crit = t.entrega.listar().find(e => e.prioridade === 'CRITICO' && e.motivo !== 'complemento')!;
         const alto = t.entrega.listar().find(e => e.prioridade === 'ALTO')!;
-        assert(crit.estado === 'entregue' && crit.textoOrigem === 'cabecalho' && res.soCabecalho.some(x => x.id === crit.id), 'CRITICO com o modelo fora: sai na hora, só com o cabeçalho', crit);
-        assert(alto.estado === 'pendente' && alto.texto === null && alto.tentativasDoModelo === 1 && Date.parse(alto.proximaTentativa!) === t.relogio.ms + MIN, 'ALTO com o modelo fora: espera (1 min), sem texto', alto);
-        t.andar(MIN);
-        t.modelo('excecao');
-        await quieto(() => t.entrega.despachar());
-        const alto2 = t.entrega.obter(alto.id)!;
-        assert(alto2.estado === 'pendente' && alto2.tentativasDoModelo === 2 && Date.parse(alto2.proximaTentativa!) === t.relogio.ms + 2 * MIN, 'exceção do modelo conta como falha do modelo, sem derrubar a fila', alto2);
-        t.andar(4 * MIN);
-        await quieto(() => t.entrega.despachar());
-        const alto3 = t.entrega.obter(alto.id)!;
-        assert(alto3.estado === 'entregue' && alto3.textoOrigem === 'cabecalho' && t.pedidos.length === 4, 'passados 5 min, o ALTO sai só com o cabeçalho, sem nova chamada ao modelo', { alto3, pedidos: t.pedidos.length });
         const comp = t.entrega.listar().find(e => e.motivo === 'complemento')!;
-        assert(comp.estado === 'descartada' && /prazo de 5 min/.test(comp.motivoDoDescarte ?? '') && t.canal.enviadas.length === 2, 'o complemento sem texto no prazo é descartado (o cabeçalho já saiu); nada repete o cabeçalho', comp);
+        assert(crit.estado === 'entregue' && crit.textoOrigem === 'cabecalho' && res.soCabecalho.some(x => x.id === crit.id), 'CRITICO com o modelo fora: sai na hora, só com o cabeçalho', crit);
+        assert(alto.estado === 'entregue' && alto.textoOrigem === 'cabecalho' && alto.tentativasDoModelo === 1 && res.soCabecalho.some(x => x.id === alto.id),
+            'ALTO com o modelo que falhou: sai na mesma passada, só com o cabeçalho, sem esperar prazo', alto);
+        assert(comp.estado === 'descartada' && /o modelo não deu o texto/.test(comp.motivoDoDescarte ?? '') && t.canal.enviadas.length === 2,
+            'o complemento cujo modelo falhou é descartado (o cabeçalho já saiu); nada repete o cabeçalho', comp);
+        assert(t.pedidos.length === 2 && t.entrega.listar({ estados: ['pendente'] }).length === 0,
+            'o modelo que falhou não é chamado de novo: 1 chamada do ALTO, 1 do complemento, nada na fila', { pedidos: t.pedidos.length, pendentes: t.entrega.listar({ estados: ['pendente'] }).length });
+
+        const x = instalacao(arquivo());
+        const rx = x.criar('Exceção');
+        x.modelo('excecao');
+        x.ocorrencia(rx);
+        await quieto(() => x.entrega.despachar());
+        assert(x.entrega.listar()[0].estado === 'entregue' && x.entrega.listar()[0].textoOrigem === 'cabecalho', 'exceção do modelo conta como falha: o aviso sai só com o cabeçalho, sem derrubar a fila');
 
         let ocupado = true;
         const u = instalacao(arquivo(), { donoOcupado: () => ocupado });
@@ -382,6 +387,10 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         assert(u.canal.enviadas.length === 1 && u.canal.enviadas[0].texto.includes('CRÍTICO') && u.pedidos.length === 0
             && u.entrega.listar().find(e => e.prioridade === 'CRITICO' && e.motivo !== 'complemento')!.textoOrigem === 'cabecalho',
             'com turno do dono rodando, só o cabeçalho do CRITICO sai; ninguém usa o modelo', u.canal.enviadas.length);
+        // Uma hora inteira de turno do dono: nada sai por tempo, e ninguém chama o modelo.
+        for (let k = 0; k < 60; k++) { u.andar(MIN); await quieto(() => u.entrega.despachar()); }
+        assert(u.canal.enviadas.length === 1 && u.pedidos.length === 0 && u.entrega.listar({ estados: ['pendente'] }).length === 2,
+            'dono ocupado por 1 hora: o ALTO e o complemento esperam, sem prazo', { enviadas: u.canal.enviadas.length, pedidos: u.pedidos.length });
         ocupado = false;
         u.andar(MIN);
         await quieto(() => u.entrega.despachar());
@@ -395,7 +404,7 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         await quieto(() => semModelo.entrega.despachar());
         assert(semModelo.canal.enviadas.length === 2 && semModelo.entrega.listar().every(e => e.textoOrigem === 'cabecalho' && e.motivo !== 'complemento'),
             'sem modelo configurado, o aviso sai só com o cabeçalho, e o CRITICO não ganha complemento', semModelo.entrega.listar());
-        t.db.close(); u.db.close(); semModelo.db.close();
+        t.db.close(); x.db.close(); u.db.close(); semModelo.db.close();
     }
 
     console.log('\n=== S523.12 — responsabilidade cancelada: a entrega é descartada, não apagada ===');
@@ -539,16 +548,17 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
             'o cabeçalho reenviado não cria outro complemento', t.entrega.listar().map(e => `${e.id}:${e.motivo}:${e.estado}`));
         t.db.close();
 
-        // O complemento esperando o modelo não segura o cabeçalho de outro CRITICO.
-        const f = instalacao(arquivo());
+        // O complemento esperando não segura o cabeçalho de outro CRITICO.
+        let ocupadoF = true;
+        const f = instalacao(arquivo(), { donoOcupado: () => ocupadoF });
         const rf = f.criar('Fila do complemento');
-        f.modelo({ ok: false, motivo: 'provedor sem resposta (error)' });
         f.ocorrencia(rf, { prioridade: 'CRITICO' });
         await quieto(() => f.entrega.despachar());
         const comp1 = f.entrega.listar().find(e => e.motivo === 'complemento')!;
-        assert(comp1.estado === 'pendente' && comp1.tentativasDoModelo === 1, 'modelo fora: o complemento espera', comp1);
+        assert(comp1.estado === 'pendente' && f.pedidos.length === 0, 'dono ocupado: o complemento espera', comp1);
         const o2 = f.ocorrencia(rf, { prioridade: 'CRITICO' });
-        f.modelo({ ok: true, texto: 'Texto do modelo.' });
+        await quieto(() => f.entrega.despachar());
+        ocupadoF = false;
         f.andar(MIN);
         await quieto(() => f.entrega.despachar());
         const ordem = f.canal.enviadas.map(x => x.texto.split('\n')[0]);

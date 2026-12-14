@@ -793,10 +793,8 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
   - O CRITICO sai na hora só com o cabeçalho, e o texto do modelo vem depois como entrega `complemento`.
   - O complemento é criado na mesma transação que marca o cabeçalho como entregue, com chave
     `entrega:<id>:complemento`. Reenvio do cabeçalho não o duplica.
-  - Ele espera o modelo pelo prazo da D18 (5 min); vencido, é descartado, porque o cabeçalho já saiu.
+  - Se o modelo falhar, ele é descartado, porque o cabeçalho já saiu (sem prazo; ver a D18 revista abaixo).
   - Na fila, vai atrás dos cabeçalhos de CRITICO e não ocupa vaga do teto.
-  - **Valor reaproveitado, sem pergunta:** o prazo do complemento é o mesmo da D18. É o mesmo conceito: quanto vale
-    esperar o texto do modelo.
   - **S523.16:**
     - cabeçalho sem o modelo;
     - continuação sem repetir os fatos;
@@ -819,6 +817,26 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
     - a continuação saiu 4 min depois, atrás do ALTO mais antigo;
     - 4 de 4 entregues;
     - zero erros no log.
+- **D18 revista pela ADR-027 (14/12, a pedido da operadora):**
+  - A ADR-027 (23/10) já dizia: "limites são para detectar travamento, não para parar por tempo". O prazo de 5 min
+    contrariava isso, e eu não apontei o conflito quando perguntei o valor.
+  - Agora:
+    - o modelo trabalhando é esperado o quanto precisar (o silêncio da ADR-027 pega o travamento);
+    - o modelo que falhou não é chamado de novo: o aviso sai só com o cabeçalho, e o complemento é descartado;
+    - com turno do dono em andamento, o aviso espera o turno terminar, sem prazo.
+  - `prazoDoAltoSemModeloMs` foi removido.
+  - **S523.11 reescrita:**
+    - o ALTO sai só com o cabeçalho na mesma passada em que o modelo falha;
+    - o modelo não é chamado de novo;
+    - uma hora inteira de dono ocupado não solta nada.
+  - S523: 86 verificações. 4 quebras propositais pegas: insistir no modelo que falhou, mandar o complemento sem texto,
+    prazo de 30 min para o dono ocupado, ignorar o dono.
+  - **Instância isolada, com o Qwen4 desligado** (porta recusando):
+    - o ALTO saiu só com o cabeçalho em 23 s, o tempo até o provedor dar erro;
+    - o complemento foi descartado na hora;
+    - a volta saiu em seguida.
+  - **Com o Qwen4 ligado:** 4 de 4 com texto do modelo, zero erros. O complemento levou 4 min 18 s, perto do prazo
+    antigo, que agora não corta nada.
 - **Commit:** a051b4b (local, sem push).
 
 ## 5. Decisões técnicas e desvios
@@ -839,6 +857,7 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
 | 13/12 | RD-3 | Credencial pausa a tarefa da fonte até `liberarCredencialDaFonte` | Repetir bloquearia a conta (ADR seção 8, item 6) |
 | 13/12 | RD-3 | P7, P8 e P9 decididos pela operadora: item ausente não encerra; indeterminado só no log; aviso de volta na RD-4 | Registrado na ADR, seção 4 |
 | 14/12 | RD-4 | Valores da operadora: texto = cabeçalho + modelo; espera 1 min dobrando até 30 min; cópia no painel na 3ª falha; teto só o da responsabilidade; D18 = 5 min | Perguntados antes do código; nenhum padrão inventado |
+| 14/12 | RD-4 | D18 revista: sem prazo fixo (ADR-027). Modelo que falhou → só o cabeçalho; dono ocupado → espera sem prazo. P16: CRITICO na hora + complemento | Decisões da operadora no mesmo dia |
 | 14/12 | RD-4 | Outbox como leitor do banco (`EntregaDosAvisos`), não escrita na transação da geração | A ocorrência já é o evento durável; mantém geração e entrega separadas (pedido 10) |
 | 14/12 | RD-4 | Pelo menos uma vez, com reenvio marcado no texto | "Exatamente uma vez" não existe na API do Telegram |
 | 14/12 | RD-4 | `confirmarEntrega` opcional no `NormalizedResponse` | Os canais engoliam o erro; mudar para todos quebraria o progresso e o aviso de skill |
@@ -896,7 +915,7 @@ como pronto.
 | P10 | Horas de cegueira até suspender a responsabilidade (D4). Sem valor, não há suspensão | Operadora | Aberta |
 | P11 | Mensagens do ssh ("Connection timed out/refused") ficam indeterminadas: os padrões compartilhados não as casam. Ampliar `transientErrorPatterns` afeta `GoalEvaluator` e `ProactiveRecovery` | Operadora | Aberta: decidir se amplia |
 | P12 | Liberar a fonte parada por credencial só pelo repositório; o caminho pela conversa é da RD-5 | RD-5 | Aberta |
-| P13 | Envio que trava sem responder segura a fila de entrega: não há teto do envio. Precisa de um valor (segundos) ou da decisão "sem teto" | Operadora | Aberta |
+| P13 | Envio que trava sem responder segura a fila de entrega. Pela ADR-027, o certo é detectar o travamento, não um teto de duração; o envio do Telegram não tem streaming, então falta definir o que conta como travamento ali | Operadora | Aberta |
 | P14 | Custo e latência do nível 2: cada aviso é um turno inteiro do `AgentLoop`. Medido na instância: roteador, classificador de domínio, classificador de perfil e a chamada principal, cerca de 3,3 mil tokens de entrada antes dos juízes; medido com o Qwen4 em 14/12: 4 chamadas, ~5,2 mil de entrada e ~2,2 mil de saída por aviso. Alternativa mais barata: uma chamada só, sem ferramenta, pelo motor de juízes. Mudaria a ADR seção 10 ("extensão do `AgentLoop.process`") | Operadora | Aberta: decidir depois da ponta a ponta com modelo |
 | P15 | Ponta a ponta com modelo real da RD-4 | Operadora | **Fechada 14/12:** feita no Qwen4 local, escolhido por ela |
 | P16 | O CRITICO esperava o turno do modelo antes de sair (3 min no Qwen4 local) | Operadora | **Fechada 14/12:** opção (a). O CRITICO sai na hora só com o cabeçalho, e o texto do modelo vem como complemento (ver o histórico da RD-4) |

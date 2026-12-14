@@ -15,13 +15,17 @@
  *   - ordem: a volta (da fonte, ou ao normal) só sai depois da entrega da sua origem.
  *
  * Valores dados pela operadora em 14/12/2026 (nenhum é padrão inventado): espera de 1 min dobrando até 30 min; cópia no
- * painel depois de 3 falhas; teto só o `limites.avisosPorHora` da responsabilidade (o CRITICO fura); D18: o ALTO espera o
- * texto do modelo até 5 min, o CRITICO não espera.
+ * painel depois de 3 falhas; teto só o `limites.avisosPorHora` da responsabilidade (o CRITICO fura).
+ *
+ * D18 revista no mesmo dia, pela ADR-027 ("limites são para detectar travamento, não para parar por tempo"): não há prazo
+ * fixo para o texto do modelo. O modelo trabalhando é esperado (o silêncio da ADR-027 corta o travamento); o modelo que
+ * falhou não é chamado de novo, e o aviso sai só com o cabeçalho; com turno do dono em andamento, o aviso espera o turno
+ * terminar, sem prazo.
  *
  * O CRITICO não espera nem o modelo que responde (P16, decisão da operadora em 14/12/2026, opção a): sai na hora só com o
  * cabeçalho, e o texto do modelo vem depois como uma segunda entrega (`complemento`), criada na mesma transação que marca o
- * cabeçalho como entregue. O complemento espera o modelo pelo mesmo prazo da D18; vencido, é descartado (o cabeçalho, que
- * leva os fatos, já saiu). Medido antes da decisão: o turno de nível 2 no Qwen4 local segurava o CRITICO por 3 min.
+ * cabeçalho como entregue. Se o modelo falhar, o complemento é descartado (o cabeçalho, que leva os fatos, já saiu). Medido
+ * antes da decisão: o turno de nível 2 no Qwen4 local segurava o CRITICO por 3 min.
  */
 import type Database from 'better-sqlite3';
 import { createLogger } from '../shared/AppLogger';
@@ -42,8 +46,6 @@ export const LIMITES_DA_ENTREGA = {
     esperaMaximaMs: 30 * 60_000,
     /** Falhas seguidas do canal até a cópia no painel (o canal continua sendo tentado). */
     falhasParaCopiaNoPainel: 3,
-    /** D18: quanto o ALTO espera o texto do modelo antes de sair só com o cabeçalho. */
-    prazoDoAltoSemModeloMs: 5 * 60_000,
 };
 export type LimitesDaEntrega = typeof LIMITES_DA_ENTREGA;
 
@@ -512,7 +514,7 @@ export class EntregaDosAvisos {
     }
 
     /**
-     * Compõe o texto uma vez: cabeçalho e, quando dá, o texto do modelo (D18). O cabeçalho do CRITICO sai sem modelo (P16); o
+     * Compõe o texto uma vez: cabeçalho e, quando dá, o texto do modelo (D18, sem prazo). O cabeçalho do CRITICO sai sem modelo (P16); o
      * complemento leva só o texto do modelo. Devolve undefined quando adiou ou descartou.
      */
     private async compor(e: Entrega, resp: Responsabilidade, oc: Ocorrencia, total: ResumoDoDespacho): Promise<Entrega | undefined> {
@@ -525,13 +527,12 @@ export class EntregaDosAvisos {
         const motivoDoAviso: MotivoDoAviso = complemento ? cabecalhoDeOrigem!.motivo as MotivoDoAviso : e.motivo as MotivoDoAviso;
         const fonte = this.deps.store.obterFonte(oc.fonteId);
         const cabecalho = cabecalhoDoAviso({ responsabilidade: resp, ocorrencia: oc, motivo: motivoDoAviso, fonte });
-        const criada = new Date(e.criadaEm).getTime();
-        const prazoDoModelo = criada + this.limites.prazoDoAltoSemModeloMs;
-        const minutos = Math.round(this.limites.prazoDoAltoSemModeloMs / 60_000);
-        const agora = this.agora().getTime();
         let textoDoModelo: string | undefined;
         let semModelo: string | undefined;
 
+        // D18 revista (14/12/2026, ADR-027): nenhum prazo fixo. O modelo trabalhando é esperado o quanto precisar (o corte por
+        // silêncio da ADR-027 pega o travamento); o modelo que falhou não é chamado de novo: o aviso sai só com o cabeçalho, e
+        // o complemento do CRITICO é descartado; com turno do dono em andamento, o aviso espera o turno terminar, sem prazo.
         if (e.prioridade === 'CRITICO' && !complemento) {
             semModelo = this.deps.nivel2
                 ? 'o CRITICO sai na hora só com o cabeçalho; o texto do modelo vem depois (P16)'
@@ -539,11 +540,9 @@ export class EntregaDosAvisos {
         } else if (!this.deps.nivel2) {
             if (complemento) { this.descartar(e, 'sem modelo para o nível 2; o cabeçalho já saiu', total); return undefined; }
             semModelo = 'sem modelo para o nível 2';
-        } else if (agora >= prazoDoModelo) {
-            if (complemento) { this.descartar(e, `prazo de ${minutos} min sem texto do modelo; o cabeçalho já saiu`, total); return undefined; }
-            semModelo = `prazo de ${minutos} min do ${e.prioridade} sem texto do modelo (D18)`;
         } else if (this.deps.donoOcupado?.()) {
-            this.adiar(e, new Date(Math.min(agora + esperaDaEntregaMs(1, this.limites), prazoDoModelo)), 'dono primeiro: há um turno do dono em andamento', total);
+            // Sem prazo: a nova olhada é só para saber se o turno acabou (o intervalo é a 1ª espera da fila, valor da operadora).
+            this.adiar(e, new Date(this.agora().getTime() + this.limites.esperaInicialMs), 'dono primeiro: há um turno do dono em andamento; espera o turno terminar', total);
             return undefined;
         } else {
             const pedido: PedidoDoNivel2 = {
@@ -561,16 +560,10 @@ export class EntregaDosAvisos {
                 this.registrarTentativa(e.id, 'modelo', null, null, true, null);
             } else {
                 const motivo = r.ok ? 'texto vazio' : r.motivo;
-                const n = e.tentativasDoModelo + 1;
                 this.registrarTentativa(e.id, 'modelo', null, null, false, motivo);
-                this.deps.db.prepare('UPDATE vigia_entregas SET tentativas_do_modelo = ? WHERE id = ?').run(n, e.id);
-                if (this.agora().getTime() >= prazoDoModelo) {
-                    if (complemento) { this.descartar(e, `o modelo não deu o texto (${motivo}) no prazo de ${minutos} min; o cabeçalho já saiu`, total); return undefined; }
-                    semModelo = `o modelo não deu o texto (${motivo})`;
-                } else {
-                    this.adiar(e, new Date(Math.min(this.agora().getTime() + esperaDaEntregaMs(n, this.limites), prazoDoModelo)), `o modelo não deu o texto (${motivo}); espera até o prazo de ${minutos} min`, total);
-                    return undefined;
-                }
+                this.deps.db.prepare('UPDATE vigia_entregas SET tentativas_do_modelo = ? WHERE id = ?').run(e.tentativasDoModelo + 1, e.id);
+                if (complemento) { this.descartar(e, `o modelo não deu o texto (${motivo}); o cabeçalho já saiu`, total); return undefined; }
+                semModelo = `o modelo não deu o texto (${motivo})`;
             }
         }
 
