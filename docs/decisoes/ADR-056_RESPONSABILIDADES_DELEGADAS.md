@@ -1,10 +1,11 @@
 # ADR-056 — Responsabilidades delegadas: o agente acompanha, cruza e avisa
 
-Data: 13/12/2026. Status: **proposta final, aguardando aceite da operadora**.
-- A operadora manteve as decisões D8–D15 em 13/12/2026.
-- D1–D6 e D16–D18 aguardam o "sim" dela.
-- D4, D11, D12, D14 e D16 aguardam valores (seção 13).
-- Nada é implementado antes do aceite.
+Data: 13/12/2026. Status: **aceita** (13/12/2026).
+- A operadora aprovou a direção arquitetural e pediu a implementação em sprints:
+  `docs/responsabilidades-delegadas-2026/SPRINTS_RESPONSABILIDADES_DELEGADAS.md`.
+- As escolhas da seção 13 valem como aprovadas com a ADR.
+- Continuam pendentes os **valores** de D4, D5 (qual serviço), D6 (lugares e tempos), D11, D12, D14, D16 e D18. Cada
+  sprint só começa com os valores de que precisa.
 
 Histórico deste arquivo:
 - v1, "loop disparado por evento externo" (462e208);
@@ -328,12 +329,12 @@ Só turnos com origem no dono (conversa ou painel) veem essas ações.
 
 | # | Decisão | Escolha | Situação | Valor que ela dá |
 |---|---|---|---|---|
-| D1 | Criação nos modos | Seção 10 (9) | Aguarda aprovação | — |
-| D2 | O que o turno pode fazer | Só o escopo declarado ∩ modo | Aguarda aprovação | — |
-| D3 | Modelo do nível 1 | `OBSERVER_MODEL`, pelo motor de juízes | Aguarda aprovação | — |
-| D4 | Limiares de falha | Disjuntor por fonte; suspensão por cegueira longa | Aguarda valores | Falhas para abrir; espera inicial e teto; horas de cegueira até suspender (ou nunca) |
-| D5 | Piloto da fase 1 | Serviço do homelab caiu | Aguarda aprovação | Qual serviço e qual consulta |
-| D6 | Deslocamento | Declarado por ela, por lugar | Aguarda aprovação | Lugares e tempos, na fase 3 |
+| D1 | Criação nos modos | Seção 10 (9) | **Aprovada** com a ADR 13/12 | — |
+| D2 | O que o turno pode fazer | Só o escopo declarado ∩ modo | **Aprovada** com a ADR 13/12 | — |
+| D3 | Modelo do nível 1 | `OBSERVER_MODEL`, pelo motor de juízes | **Aprovada** com a ADR 13/12 | — |
+| D4 | Limiares de falha | Disjuntor por fonte; suspensão por cegueira longa | **Aprovada**; aguarda valores | Falhas para abrir; espera inicial e teto; horas de cegueira até suspender (ou nunca) |
+| D5 | Piloto da fase 1 | Serviço do homelab caiu | **Aprovada** com a ADR 13/12 | Qual serviço e qual consulta |
+| D6 | Deslocamento | Declarado por ela, por lugar | **Aprovada** com a ADR 13/12 | Lugares e tempos, na fase 3 |
 | D7 | Conversa do aviso | Substituída pela D10 | — | — |
 | D8 | Onde vive a responsabilidade | Tabela própria; relógio por fonte | **Aprovada** 13/12 | — |
 | D9 | Lugares | `OwnerProfileService`, coordenadas confirmadas | **Aprovada** 13/12 | — |
@@ -343,9 +344,9 @@ Só turnos com origem no dono (conversa ou painel) veem essas ações.
 | D13 | Ferramenta | Estender `schedule_tool` | **Aprovada** 13/12 | — |
 | D14 | Retenção | Em dias | **Aprovada** 13/12 | Dias, ou "guardar tudo" |
 | D15 | Volta ao normal | Por responsabilidade, na criação | **Aprovada** 13/12 | Nenhum global |
-| D16 | Entrega por prioridade | Seção 7 | Aguarda aprovação | Horário silencioso; horários do resumo; janela do `MEDIO`; teto por hora; repetição do `CRITICO` |
-| D17 | Quem muda a prioridade | Regra gravada; nível 1 só dentro da faixa, nunca para `CRITICO` | Aguarda aprovação | — |
-| D18 | Aviso sem modelo | `CRITICO` na hora; `ALTO` depois de um prazo | Aguarda aprovação | Prazo do `ALTO` |
+| D16 | Entrega por prioridade | Seção 7 | **Aprovada** com a ADR 13/12 | Horário silencioso; horários do resumo; janela do `MEDIO`; teto por hora; repetição do `CRITICO` |
+| D17 | Quem muda a prioridade | Regra gravada; nível 1 só dentro da faixa, nunca para `CRITICO` | **Aprovada** com a ADR 13/12 | — |
+| D18 | Aviso sem modelo | `CRITICO` na hora; `ALTO` depois de um prazo | **Aprovada** com a ADR 13/12 | Prazo do `ALTO` |
 
 Nenhum valor tem padrão no código. Sem o valor, a fase que depende dele não começa.
 
