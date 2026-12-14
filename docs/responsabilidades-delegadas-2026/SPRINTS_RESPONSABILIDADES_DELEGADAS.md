@@ -239,7 +239,7 @@ RD-4 pode vir antes de RD-3.
 |---|---|---|
 | A1: token da sessão fora da URL; download de backup por ticket (S518) | `fix/a1-token-fora-da-url` | `8cf38a0` |
 | A2: a previsão não escolhe entre cidades homônimas (S519) | `fix/a2-cidade-homonima` | `550317f` |
-| ADR-056 aceita na direção; este plano | `feat/adr-056-responsabilidades-delegadas` | ver RD-1 |
+| ADR-056 aceita na direção; este plano | `feat/adr-056-responsabilidades-delegadas` | `7df8abc` |
 
 Evidências:
 - **S518 (A1):** 17 verificações verdes. Contra o código antigo, 7 falham (o `?token=` abria `/api/config`).
@@ -256,7 +256,7 @@ Evidências:
 
 ### RD-1 — Fundação: dados, estados e avaliador (13/12/2026)
 
-Ramo `feat/adr-056-responsabilidades-delegadas`. Sem mudança de comportamento para a operadora: nada dispara, nada
+Ramo `feat/adr-056-responsabilidades-delegadas`, commit `ec3c0b0`. Sem mudança de comportamento para a operadora: nada dispara, nada
 avisa. As tabelas são criadas no boot e ficam vazias até a RD-5.
 
 **Arquivos:**
