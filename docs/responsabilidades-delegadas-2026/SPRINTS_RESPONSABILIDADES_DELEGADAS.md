@@ -219,8 +219,11 @@ RD-4 pode vir antes de RD-3.
   - cópia nos avisos do painel depois de 3 falhas seguidas do canal, sem parar de tentar o canal;
   - teto contra inundação: só o `limites.avisosPorHora` da responsabilidade; sem valor declarado, sem teto. O
     `CRITICO` fura o teto;
-  - D18: o `ALTO` espera o texto do modelo até 5 min e depois sai só com o cabeçalho. O `CRITICO` não espera: com o
-    modelo fora, sai na hora só com o cabeçalho.
+  - D18 (revista em 14/12 pela ADR-027, sem prazo):
+    - o modelo trabalhando é esperado;
+    - o modelo que falhou → só o cabeçalho;
+    - o dono ocupado → o aviso espera o turno terminar.
+  - O `CRITICO` sai na hora só com o cabeçalho, e o texto do modelo vem como complemento (P16).
 - **Desenho:**
   - **Geração × entrega.** A `VigiaDasFontes` só grava ocorrências. O `EntregaDosAvisos` lê as ocorrências do
     banco e cria as entregas (ADR seção 9: a fila é uma visão do banco). É o Outbox na forma de leitor do banco
@@ -268,8 +271,8 @@ RD-4 pode vir antes de RD-3.
   - **A11** nível 2:
     - o cabeçalho sempre vem antes do texto do modelo;
     - o turno roda com 0 ferramentas, e a execução de uma ferramenta pedida pelo modelo é recusada;
-    - `CRITICO` sem modelo sai na hora;
-    - `ALTO` espera até 5 min;
+    - `CRITICO` sai na hora (o texto do modelo vem como complemento);
+    - `ALTO` espera o modelo trabalhando e sai só com o cabeçalho se ele falhar;
     - o dono tem a vez;
   - **A12** o cabeçalho não leva URL, comando nem segredo; o texto inteiro passa por `mascararSegredos`.
 - **Arquivos:** `AgentLoop` (parâmetro de ferramentas permitidas; ADR-021), `agentLoopTypes.ts`, `ChannelAdapter.ts`,
@@ -645,7 +648,7 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
   - teto pelo `limites.avisosPorHora`, que o CRITICO fura;
   - ordem: a volta só sai depois da origem, e o CRITICO vem primeiro;
   - volta ao normal (D15) e volta da fonte (P9);
-  - D18: CRITICO na hora, ALTO até 5 min;
+  - D18 sem prazo (ADR-027): CRITICO na hora, ALTO só com o cabeçalho quando o modelo falha;
   - dono primeiro;
   - descarte (sem apagar) da entrega de responsabilidade cancelada.
   - **Cabeçalho determinístico:**
@@ -683,8 +686,6 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
   - Outbox como leitor do banco, sem escrever na transação da geração. A ocorrência já é o evento durável, e assim
     geração e entrega ficam separadas;
   - pelo menos uma vez, com o reenvio marcado no texto;
-  - o prazo da D18 conta da entrada na fila. Uma volta que esperou a origem por mais de 5 min já sai só com o
-    cabeçalho;
   - sem o modelo configurado (dependência ausente), o aviso sai só com o cabeçalho, sem esperar;
   - "dono ocupado" = qualquer linha em `turnos_em_andamento`. Numa instalação de um dono só, é o turno dele;
   - o escopo `acoes` também roda sem ferramenta até a RD-7.
