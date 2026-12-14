@@ -465,7 +465,7 @@ mesma fonte.
 
 ### RD-3 — Falha da fonte: classificação, disjuntor e cegueira (13/12/2026)
 
-Ramo `feat/adr-056-responsabilidades-delegadas`, commit `PENDENTE`. Valores da D4 dados pela operadora no mesmo dia.
+Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4 dados pela operadora no mesmo dia.
 
 **Arquivos:**
 - `src/services/VigiaDasFontes.ts`:
