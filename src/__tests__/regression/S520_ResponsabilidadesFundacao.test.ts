@@ -238,7 +238,7 @@ function especificacao(fonteId: number, extra: Partial<EspecificacaoDaResponsabi
         assert(outra.criada, 'outra chave abre a sua');
         ocorrenciaId = o1.criada ? o1.id : 0;
         const lidaO = store.obterOcorrencia(ocorrenciaId)!;
-        assert(lidaO.versaoDaEspecificacao === 2 && lidaO.regra.id === 'R1' && lidaO.resultado === 'pendente', 'ocorrência guarda versão, regra e nasce pendente', lidaO);
+        assert(lidaO.versaoDaEspecificacao === 2 && lidaO.regra?.id === 'R1' && lidaO.tipo === 'condicao' && lidaO.resultado === 'pendente', 'ocorrência guarda versão, regra, tipo condicao e nasce pendente', lidaO);
         assert(store.encerrarOcorrencia(ocorrenciaId) && !store.encerrarOcorrencia(ocorrenciaId), 'encerra uma vez só');
         const o3 = store.abrirOcorrencia({ ...base, consultadaEm: '2026-12-13T13:00:00.000Z' });
         assert(o3.criada, 'depois de encerrada, a mesma chave abre um episódio novo');

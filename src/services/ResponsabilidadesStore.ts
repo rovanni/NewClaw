@@ -12,7 +12,7 @@
  */
 import Database from 'better-sqlite3';
 import { createLogger } from '../shared/AppLogger';
-import { Condicao, ItemVisto, hashEstavel, validarCondicao } from './avaliadorDaCondicao';
+import { Condicao, Item, ItemVisto, hashEstavel, lerCampo, validarCondicao } from './avaliadorDaCondicao';
 
 const log = createLogger('Responsabilidades');
 
@@ -101,11 +101,47 @@ export interface Responsabilidade {
     aprovadaNaVersao: number | null;
 }
 
+/**
+ * Resultados da consulta que a responsabilidade declara como OBSERVAÇÃO, e não como falha da fonte (ADR seção 8, item 2):
+ * "o serviço respondeu 503" ou "não respondeu" pode ser exatamente o que ela vigia. O que não está aqui é falha.
+ */
+export interface ObservacaoDeclarada {
+    statusHttp?: number[];
+    codigosDeSaida?: number[];
+    /** Sem resposta: prazo esgotado ou erro de rede (conexão recusada, DNS...). */
+    semResposta?: boolean;
+}
+
+interface BaseDaFonte {
+    campoChave: string;
+    caminhoDosItens?: string;
+    /**
+     * Campos fixos acrescentados a todo item desta fonte (o declarado vale sobre o que a saída trouxer). Identificam o
+     * item quando a resposta não o identifica, e são o item inteiro de uma observação sem corpo (`observacao`).
+     */
+    camposFixos?: Record<string, unknown>;
+    observacao?: ObservacaoDeclarada;
+    /** Códigos que, além de HTTP 401/403, a responsabilidade declara como credencial recusada (ADR seção 8, item 3). */
+    credencial?: { statusHttp?: number[]; codigosDeSaida?: number[] };
+}
+
 export type DefinicaoDaFonte =
-    | { tipo: 'ferramenta'; ferramenta: string; argumentos: Record<string, unknown>; campoChave: string; caminhoDosItens?: string }
-    | { tipo: 'comando'; comando: string; shell?: string; host?: string; campoChave: string; caminhoDosItens?: string };
+    | (BaseDaFonte & { tipo: 'ferramenta'; ferramenta: string; argumentos: Record<string, unknown> })
+    | (BaseDaFonte & { tipo: 'comando'; comando: string; shell?: string; host?: string });
 
 export type EstadoDoDisjuntor = 'CLOSED' | 'OPEN' | 'HALF_OPEN' | 'credencial_invalida';
+
+export type ClasseDaFalha = 'transitoria' | 'credencial' | 'indeterminada';
+
+/** A falha em curso da fonte: desde quando, de que classe e o último motivo. `null` quando a fonte está bem. */
+export interface FalhaAtualDaFonte {
+    classe: ClasseDaFalha;
+    motivo: string;
+    desde: string;
+    ultimaEm: string;
+    /** Rodadas com falha desde `desde` (o contador do disjuntor zera no primeiro sucesso; este, só na volta). */
+    falhas: number;
+}
 
 export interface VigiaFonte {
     id: number;
@@ -119,6 +155,9 @@ export interface VigiaFonte {
     ultimoSucesso: string | null;
     estadoDoDisjuntor: EstadoDoDisjuntor;
     falhasSeguidas: number;
+    /** Sucessos seguidos desde a última falha (dois fecham o disjuntor aberto, D4). */
+    sucessosSeguidos: number;
+    falhaAtual: FalhaAtualDaFonte | null;
     proximaTentativa: string | null;
     criadaEm: string;
 }
@@ -126,14 +165,22 @@ export interface VigiaFonte {
 export type ResultadoDaOcorrencia =
     | 'pendente' | 'avisada' | 'agrupada' | 'no_resumo' | 'silenciada' | 'repetida' | 'sem_relevancia' | 'perdida_por_falha';
 
+/**
+ * O que a ocorrência registra: a condição de uma regra, a falha da fonte (o disjuntor abriu ou a credencial foi
+ * recusada) ou a volta da fonte (ADR seção 8, item 7).
+ */
+export type TipoDaOcorrencia = 'condicao' | 'falha_da_fonte' | 'volta_da_fonte';
+
 export interface NovaOcorrencia {
+    /** Padrão: `condicao`. */
+    tipo?: TipoDaOcorrencia;
     responsabilidadeId: number;
     fonteId: number;
     consultadaEm: string;
     chaveDoItem: string;
     camposObservados: Record<string, unknown>;
-    /** A regra inteira no momento, para a explicação não depender da versão atual. */
-    regra: RegraDaResponsabilidade;
+    /** A regra inteira no momento, para a explicação não depender da versão atual. `null` na falha e na volta da fonte. */
+    regra: RegraDaResponsabilidade | null;
     comparacoes: unknown[];
     prioridade: Prioridade;
     origemDaPrioridade: string;
@@ -143,8 +190,9 @@ export interface NovaOcorrencia {
     resultado?: ResultadoDaOcorrencia;
 }
 
-export interface Ocorrencia extends Omit<NovaOcorrencia, 'resultado'> {
+export interface Ocorrencia extends Omit<NovaOcorrencia, 'resultado' | 'tipo'> {
     id: number;
+    tipo: TipoDaOcorrencia;
     versaoDaEspecificacao: number;
     vereditoN1: unknown;
     entrega: unknown;
@@ -211,15 +259,66 @@ const FERRAMENTAS_DE_FONTE: Record<string, (argumentos: Record<string, unknown>)
 /** Chave estável da fonte: a mesma consulta, escrita com as chaves em outra ordem, dá a mesma chave. */
 export function chaveDaFonte(def: DefinicaoDaFonte): string {
     if (def.tipo === 'ferramenta') {
-        return `ferramenta:${def.ferramenta}:${hashEstavel({ argumentos: def.argumentos, campoChave: def.campoChave, caminhoDosItens: def.caminhoDosItens })}`;
+        return `ferramenta:${def.ferramenta}:${hashEstavel({ argumentos: def.argumentos, ...comoSeLe(def) })}`;
     }
-    return `comando:${hashEstavel({ comando: def.comando.trim(), shell: def.shell, host: def.host, campoChave: def.campoChave, caminhoDosItens: def.caminhoDosItens })}`;
+    return `comando:${hashEstavel({ comando: def.comando.trim(), shell: def.shell, host: def.host, ...comoSeLe(def) })}`;
+}
+
+/**
+ * O que muda a leitura da saída entra na chave: duas responsabilidades que leem o mesmo resultado de jeitos diferentes
+ * (uma chama 503 de observação, a outra de falha) não podem dividir a mesma fonte. Campo ausente some do JSON estável,
+ * então a chave de uma fonte criada antes da RD-3 não muda.
+ */
+function comoSeLe(def: BaseDaFonte): Record<string, unknown> {
+    return {
+        campoChave: def.campoChave, caminhoDosItens: def.caminhoDosItens, camposFixos: def.camposFixos,
+        observacao: def.observacao, credencial: def.credencial,
+    };
+}
+
+function listaDeInteiros(v: unknown): boolean {
+    return Array.isArray(v) && v.length > 0 && v.every(n => Number.isInteger(n));
+}
+
+function validarLeitura(d: Record<string, unknown>): string | null {
+    if (d.camposFixos !== undefined && (!d.camposFixos || typeof d.camposFixos !== 'object' || Array.isArray(d.camposFixos))) {
+        return 'fonte.camposFixos: objeto';
+    }
+    if (d.observacao !== undefined) {
+        const o = d.observacao as Record<string, unknown> | null;
+        if (!o || typeof o !== 'object' || Array.isArray(o)) return 'fonte.observacao: objeto';
+        if (o.statusHttp !== undefined && !listaDeInteiros(o.statusHttp)) return 'fonte.observacao.statusHttp: lista de inteiros';
+        if (o.codigosDeSaida !== undefined && !listaDeInteiros(o.codigosDeSaida)) return 'fonte.observacao.codigosDeSaida: lista de inteiros';
+        if (o.semResposta !== undefined && typeof o.semResposta !== 'boolean') return 'fonte.observacao.semResposta: true ou false';
+        if (o.statusHttp === undefined && o.codigosDeSaida === undefined && o.semResposta !== true) {
+            return 'fonte.observacao: declare pelo menos um de statusHttp, codigosDeSaida ou semResposta';
+        }
+        // A observação sem corpo vira o item feito dos campos fixos: sem a chave neles, não haveria item para comparar.
+        const fixos = (d.camposFixos ?? {}) as Item;
+        if (typeof d.campoChave === 'string' && lerCampo(fixos, d.campoChave) === undefined) {
+            return `fonte.camposFixos: com observação declarada, precisa trazer o campo-chave "${d.campoChave}" (identifica o item observado)`;
+        }
+    }
+    if (d.credencial !== undefined) {
+        const c = d.credencial as Record<string, unknown> | null;
+        if (!c || typeof c !== 'object' || Array.isArray(c)) return 'fonte.credencial: objeto';
+        if (c.statusHttp !== undefined && !listaDeInteiros(c.statusHttp)) return 'fonte.credencial.statusHttp: lista de inteiros';
+        if (c.codigosDeSaida !== undefined && !listaDeInteiros(c.codigosDeSaida)) return 'fonte.credencial.codigosDeSaida: lista de inteiros';
+    }
+    const o = (d.observacao ?? {}) as ObservacaoDeclarada;
+    const c = (d.credencial ?? {}) as { statusHttp?: number[]; codigosDeSaida?: number[] };
+    const nosDois = [...(o.statusHttp ?? []).filter(n => [401, 403, ...(c.statusHttp ?? [])].includes(n)).map(n => `HTTP ${n}`),
+        ...(o.codigosDeSaida ?? []).filter(n => (c.codigosDeSaida ?? []).includes(n)).map(n => `código ${n}`)];
+    if (nosDois.length) return `fonte: ${nosDois.join(', ')} declarado ao mesmo tempo como observação e como credencial`;
+    return null;
 }
 
 function validarDefinicaoDaFonte(def: unknown): string | null {
     if (!def || typeof def !== 'object') return 'fonte: precisa ser um objeto';
     const d = def as Record<string, unknown>;
     if (typeof d.campoChave !== 'string' || !d.campoChave) return 'fonte.campoChave: obrigatório (o campo que identifica cada item)';
+    const erroDeLeitura = validarLeitura(d);
+    if (erroDeLeitura) return erroDeLeitura;
     if (d.tipo === 'ferramenta') {
         if (typeof d.ferramenta !== 'string' || !d.ferramenta) return 'fonte.ferramenta: obrigatório';
         if (!d.argumentos || typeof d.argumentos !== 'object' || Array.isArray(d.argumentos)) return 'fonte.argumentos: objeto';
@@ -297,14 +396,14 @@ interface LinhaResponsabilidade {
 interface LinhaFonte {
     id: number; chave: string; definicao: string; tarefa_do_agendador_id: number | null; ultima_observacao: string | null;
     vistos: string; ja_observada: number; ultimo_sucesso: string | null; estado_do_disjuntor: string;
-    falhas_seguidas: number; proxima_tentativa: string | null; criada_em: string;
+    falhas_seguidas: number; sucessos_seguidos: number; falha_atual: string | null; proxima_tentativa: string | null; criada_em: string;
 }
 
 interface LinhaOcorrencia {
     id: number; responsabilidade_id: number; versao_da_especificacao: number; fonte_id: number; consultada_em: string;
     chave_do_item: string; campos_observados: string; regra: string; comparacoes: string; cruzamento: string | null;
     veredito_n1: string | null; prioridade: string; origem_da_prioridade: string; entrega: string | null;
-    supressoes: string | null; resultado: string; chave: string; criada_em: string; encerrada_em: string | null;
+    supressoes: string | null; resultado: string; tipo: string; chave: string; criada_em: string; encerrada_em: string | null;
 }
 
 function lerJson<T>(texto: string | null, padrao: T): T {
@@ -358,6 +457,8 @@ export class ResponsabilidadesStore {
                 ultimo_sucesso TEXT,
                 estado_do_disjuntor TEXT NOT NULL DEFAULT 'CLOSED',
                 falhas_seguidas INTEGER NOT NULL DEFAULT 0,
+                sucessos_seguidos INTEGER NOT NULL DEFAULT 0,
+                falha_atual TEXT,
                 proxima_tentativa TEXT,
                 criada_em TEXT NOT NULL
             );
@@ -379,6 +480,7 @@ export class ResponsabilidadesStore {
                 entrega TEXT,
                 supressoes TEXT,
                 resultado TEXT NOT NULL DEFAULT 'pendente',
+                tipo TEXT NOT NULL DEFAULT 'condicao',
                 chave TEXT NOT NULL,
                 criada_em TEXT NOT NULL,
                 encerrada_em TEXT
@@ -392,6 +494,12 @@ export class ResponsabilidadesStore {
         // RD-2: coluna nova num banco criado pela RD-1. Já existe → nada a fazer.
         const colunas = (this.db.prepare('PRAGMA table_info(responsabilidades)').all() as Array<{ name: string }>).map(c => c.name);
         if (!colunas.includes('aprovada_na_versao')) this.db.exec('ALTER TABLE responsabilidades ADD COLUMN aprovada_na_versao INTEGER');
+        // RD-3: disjuntor com os sucessos seguidos e a falha em curso; tipo da ocorrência (condição, falha, volta).
+        const colunasDaFonte = (this.db.prepare('PRAGMA table_info(vigia_fontes)').all() as Array<{ name: string }>).map(c => c.name);
+        if (!colunasDaFonte.includes('sucessos_seguidos')) this.db.exec('ALTER TABLE vigia_fontes ADD COLUMN sucessos_seguidos INTEGER NOT NULL DEFAULT 0');
+        if (!colunasDaFonte.includes('falha_atual')) this.db.exec('ALTER TABLE vigia_fontes ADD COLUMN falha_atual TEXT');
+        const colunasDaOcorrencia = (this.db.prepare('PRAGMA table_info(vigia_ocorrencias)').all() as Array<{ name: string }>).map(c => c.name);
+        if (!colunasDaOcorrencia.includes('tipo')) this.db.exec("ALTER TABLE vigia_ocorrencias ADD COLUMN tipo TEXT NOT NULL DEFAULT 'condicao'");
     }
 
     /** Roda `fn` numa transação: tudo ou nada (uma rodada grava ocorrências e o último visto juntos). */
@@ -454,6 +562,48 @@ export class ResponsabilidadesStore {
             WHERE r.estado NOT IN ('concluida', 'cancelada')`).all() as Array<{ id: number }>;
         const comTarefa = this.db.prepare('SELECT id FROM vigia_fontes WHERE tarefa_do_agendador_id IS NOT NULL').all() as Array<{ id: number }>;
         return [...new Set([...linhas.map(l => l.id), ...comTarefa.map(l => l.id)])].sort((a, b) => a - b);
+    }
+
+    /** Grava o disjuntor da fonte e a falha em curso (ADR seção 8, item 5: o estado sobrevive ao reinício). */
+    gravarDisjuntor(fonteId: number, d: { estado: EstadoDoDisjuntor; falhasSeguidas: number; sucessosSeguidos: number; falhaAtual: FalhaAtualDaFonte | null }): void {
+        this.db.prepare(`UPDATE vigia_fontes SET estado_do_disjuntor = ?, falhas_seguidas = ?, sucessos_seguidos = ?, falha_atual = ?
+            WHERE id = ?`).run(d.estado, d.falhasSeguidas, d.sucessosSeguidos, d.falhaAtual ? JSON.stringify(d.falhaAtual) : null, fonteId);
+    }
+
+    /**
+     * "Cega desde" (ADR seção 8, item 1). Com uma data, marca só quem ainda não estava cega (a primeira falha é o
+     * começo); com `null`, limpa.
+     */
+    marcarCegueira(responsabilidadeIds: number[], desde: string | null): void {
+        const stmt = desde === null
+            ? this.db.prepare('UPDATE responsabilidades SET cega_desde = NULL WHERE id = ?')
+            : this.db.prepare('UPDATE responsabilidades SET cega_desde = COALESCE(cega_desde, ?) WHERE id = ?');
+        for (const id of responsabilidadeIds) {
+            if (desde === null) stmt.run(id); else stmt.run(desde, id);
+        }
+    }
+
+    /**
+     * O dono pede para tentar de novo a fonte parada por credencial recusada (ADR seção 8, item 6). O disjuntor vai para
+     * meio-aberto: a próxima rodada consulta, e a volta segue a regra dos dois sucessos (D4). Auditado.
+     */
+    liberarCredencialDaFonte(fonteId: number, origem: string): { ok: true } | { ok: false; motivo: string } {
+        const fonte = this.obterFonte(fonteId);
+        if (!fonte) return { ok: false, motivo: `fonte ${fonteId} não existe` };
+        if (fonte.estadoDoDisjuntor !== 'credencial_invalida') {
+            return { ok: false, motivo: `a fonte ${fonteId} não está parada por credencial (disjuntor: ${fonte.estadoDoDisjuntor})` };
+        }
+        this.db.prepare(`UPDATE vigia_fontes SET estado_do_disjuntor = 'HALF_OPEN', sucessos_seguidos = 0 WHERE id = ?`).run(fonteId);
+        this.registrar('credencial_liberada', { fonteId }, origem);
+        this.avisarFontes([fonteId]);
+        return { ok: true };
+    }
+
+    /** Ocorrências abertas de uma fonte com esta chave, de qualquer responsabilidade (a falha da fonte é de todas). */
+    ocorrenciasAbertasDaFonte(fonteId: number, chave: string): Ocorrencia[] {
+        const linhas = this.db.prepare(`SELECT * FROM vigia_ocorrencias WHERE fonte_id = ? AND chave = ? AND encerrada_em IS NULL
+            ORDER BY id`).all(fonteId, chave) as LinhaOcorrencia[];
+        return linhas.map(l => this.paraOcorrencia(l));
     }
 
     /** Marca a última rodada que avaliou estas responsabilidades. */
@@ -572,12 +722,12 @@ export class ResponsabilidadesStore {
         try {
             const r = this.db.prepare(`
                 INSERT INTO vigia_ocorrencias (responsabilidade_id, versao_da_especificacao, fonte_id, consultada_em, chave_do_item,
-                    campos_observados, regra, comparacoes, cruzamento, prioridade, origem_da_prioridade, resultado, chave, criada_em)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+                    campos_observados, regra, comparacoes, cruzamento, prioridade, origem_da_prioridade, resultado, chave, criada_em, tipo)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
                 o.responsabilidadeId, resp.versao, o.fonteId, o.consultadaEm, o.chaveDoItem,
                 JSON.stringify(o.camposObservados), JSON.stringify(o.regra), JSON.stringify(o.comparacoes),
                 o.cruzamento === undefined ? null : JSON.stringify(o.cruzamento), o.prioridade, o.origemDaPrioridade,
-                o.resultado ?? 'pendente', o.chave, this.iso());
+                o.resultado ?? 'pendente', o.chave, this.iso(), o.tipo ?? 'condicao');
             return { criada: true, id: Number(r.lastInsertRowid) };
         } catch (err) {
             if ((err as { code?: string }).code !== 'SQLITE_CONSTRAINT_UNIQUE') throw err;
@@ -638,15 +788,16 @@ export class ResponsabilidadesStore {
             tarefaDoAgendadorId: l.tarefa_do_agendador_id, ultimaObservacao: lerJson(l.ultima_observacao, null),
             vistos: lerJson(l.vistos, {}), jaObservada: l.ja_observada === 1, ultimoSucesso: l.ultimo_sucesso,
             estadoDoDisjuntor: l.estado_do_disjuntor as EstadoDoDisjuntor, falhasSeguidas: l.falhas_seguidas,
+            sucessosSeguidos: l.sucessos_seguidos ?? 0, falhaAtual: lerJson<FalhaAtualDaFonte | null>(l.falha_atual, null),
             proximaTentativa: l.proxima_tentativa, criadaEm: l.criada_em,
         };
     }
 
     private paraOcorrencia(l: LinhaOcorrencia): Ocorrencia {
         return {
-            id: l.id, responsabilidadeId: l.responsabilidade_id, versaoDaEspecificacao: l.versao_da_especificacao,
+            id: l.id, tipo: (l.tipo ?? 'condicao') as TipoDaOcorrencia, responsabilidadeId: l.responsabilidade_id, versaoDaEspecificacao: l.versao_da_especificacao,
             fonteId: l.fonte_id, consultadaEm: l.consultada_em, chaveDoItem: l.chave_do_item,
-            camposObservados: lerJson(l.campos_observados, {}), regra: lerJson(l.regra, {} as RegraDaResponsabilidade),
+            camposObservados: lerJson(l.campos_observados, {}), regra: lerJson<RegraDaResponsabilidade | null>(l.regra, null),
             comparacoes: lerJson(l.comparacoes, []), cruzamento: lerJson(l.cruzamento, undefined),
             vereditoN1: lerJson(l.veredito_n1, null), prioridade: l.prioridade as Prioridade,
             origemDaPrioridade: l.origem_da_prioridade, entrega: lerJson(l.entrega, null), supressoes: lerJson(l.supressoes, null),

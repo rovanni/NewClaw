@@ -155,11 +155,19 @@ A retenção é em dias (D14). Rodada sem mudança não vira linha, só linha de
     aprendidas ensinam).
 - O comando aprovado não muda. Trocar o comando é uma versão nova, com aprovação conforme o modo.
 - Compartilhamento:
-  - o intervalo da fonte é o menor pedido pelas responsabilidades ativas; quem pediu mais devagar é avaliado a cada
-    k rodadas;
+  - o intervalo da fonte é o menor pedido pelas responsabilidades ativas;
+  - **toda rodada avalia todas as responsabilidades ativas da fonte** (P6, aceito pela operadora em 13/12/2026).
+    O texto original dizia que quem pediu mais devagar seria avaliado a cada k rodadas. Isso perderia eventos: o
+    último visto é da fonte, e um item novo ou mudado numa rodada pulada já estaria "igual" na vez da responsabilidade
+    lenta. Avaliar não custa modelo; o custo, que é a consulta, já é o do menor intervalo. Efeito aceito: quem pediu
+    mais devagar pode ser avisado no ritmo do intervalo menor;
   - fontes com o mesmo intervalo recebem um deslocamento fixo dentro dele, derivado da chave.
 - O avaliador da condição é uma função pura: item novo, item mudou, comparação de campo com valor, código de saída,
   status HTTP, pertencer a uma lista. Nada de regex sobre texto.
+- Decisões da operadora (13/12/2026):
+  - **P7:** um item que some da observação não encerra o episódio aberto;
+  - **P8:** o veredito indeterminado (campo ausente ou de outro tipo) fica só no log;
+  - **P9:** o aviso de volta ao normal vem com a entrega (RD-4).
 - Primeira rodada de uma fonte: só grava o que viu, sem avisar.
 
 ## 5. Cruzamento contextual
@@ -233,21 +241,33 @@ horário). Depois vem o texto do modelo.
 
 ## 8. Tolerância a falhas
 
-1. **Falha de consulta nunca é "nada aconteceu".** A rodada com falha não atualiza o último visto e não gera
-   ocorrência. As responsabilidades ficam "cegas desde".
+1. **Falha de consulta nunca é "nada aconteceu".** A rodada com falha não atualiza o último visto e não avalia as
+   regras. A única ocorrência que ela pode gerar é a da própria falha (item 7). As responsabilidades ficam "cegas
+   desde". Falha também nunca conta como recuperação.
 2. **Observação × falha.** A responsabilidade declara quais resultados são observação. O resto é falha da fonte.
    Quando não dá para distinguir, o aviso diz "indeterminado" (`LOCALIDADE_DA_RECUPERACAO.md`).
+   Na RD-3, a declaração fica na definição da fonte que a responsabilidade cria (`observacao`: status HTTP, códigos de
+   saída ou "sem resposta"), com os `camposFixos` que identificam o item observado. Ela entra na chave: quem lê o mesmo
+   resultado de outro jeito usa outra fonte.
 3. **Classificação** por sinal estruturado:
-   - transitória: timeout, rede, HTTP 5xx ou 429, pelos padrões de `src/shared/transientErrorPatterns.ts`;
+   - transitória: timeout, rede, HTTP 5xx ou 429. O sinal estruturado vem primeiro: `ToolResult.prazoEsgotado`,
+     `ToolResult.erroDeRede` e `statusHttp` (RD-3). Os padrões de `src/shared/transientErrorPatterns.ts` só valem para
+     o texto do comando;
    - credencial: HTTP 401/403 ou código declarado;
    - indeterminada: o resto.
 4. **Retentativa** dentro da rodada só para a transitória, com a espera crescente de `ProactiveRecovery`.
 5. **Disjuntor por fonte** (`CircuitBreaker`, API manual), com o estado salvo em `vigia_fontes` e restaurado depois de
-   um reinício. Os limiares e a espera são valores dela (D4).
+   um reinício. Valores da D4, dados pela operadora em 13/12/2026:
+   - 3 rodadas seguidas com falha abrem o disjuntor (fonte indisponível);
+   - 2 consultas seguidas com sucesso fecham (recuperação);
+   - teto de 15 s por requisição HTTP e de 30 s por comando;
+   - a espera entre os testes é o próprio intervalo do agendador: cada rodada agendada é um teste;
+   - a retentativa dentro da rodada usa a espera crescente que já existe.
 6. **Credencial**: para na primeira falha, avisa na hora e só tenta de novo quando o dono pedir. Isso evita bloquear a
    conta.
 7. **Avisos de falha**: determinísticos, um quando o disjuntor abre e um quando a fonte volta. Depois de cegueira
-   longa (D4), a responsabilidade é suspensa.
+   longa (D4), a responsabilidade é suspensa. As horas de cegueira até suspender não foram dadas na D4. Enquanto não
+   forem, não há suspensão automática, a opção "nunca" desta mesma decisão.
 8. **Recuperação**: a fonte que volta compara com o último sucesso. Uma janela com hora que passou durante a falha
    vira `perdida_por_falha`, citada no aviso de volta.
 9. **Falha do modelo**: a ocorrência fica `pendente`, e a fila tenta de novo com espera crescente. `CRITICO` e `ALTO`
@@ -332,7 +352,7 @@ Só turnos com origem no dono (conversa ou painel) veem essas ações.
 | D1 | Criação nos modos | Seção 10 (9) | **Aprovada** com a ADR 13/12 | — |
 | D2 | O que o turno pode fazer | Só o escopo declarado ∩ modo | **Aprovada** com a ADR 13/12 | — |
 | D3 | Modelo do nível 1 | `OBSERVER_MODEL`, pelo motor de juízes | **Aprovada** com a ADR 13/12 | — |
-| D4 | Limiares de falha | Disjuntor por fonte; suspensão por cegueira longa | **Aprovada**; aguarda valores | Falhas para abrir; espera inicial e teto; horas de cegueira até suspender (ou nunca) |
+| D4 | Limiares de falha | Disjuntor por fonte; suspensão por cegueira longa | **Aprovada**; valores dados 13/12 (seção 8, item 5) | 3 falhas abrem; 2 sucessos fecham; HTTP 15 s; comando 30 s; espera = intervalo do agendador. **Falta:** horas de cegueira até suspender (sem valor = sem suspensão) |
 | D5 | Piloto da fase 1 | Serviço do homelab caiu | **Aprovada** com a ADR 13/12 | Qual serviço e qual consulta |
 | D6 | Deslocamento | Declarado por ela, por lugar | **Aprovada** com a ADR 13/12 | Lugares e tempos, na fase 3 |
 | D7 | Conversa do aviso | Substituída pela D10 | — | — |

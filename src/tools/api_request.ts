@@ -10,7 +10,8 @@ export class ApiRequestTool implements ToolExecutor {
             method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'DELETE'], description: 'Método HTTP' },
             url: { type: 'string', description: 'URL completa do endpoint (ex: https://api.github.com/... ou http://localhost:3090/api/...)' },
             body: { type: 'string', description: 'String JSON com os dados do corpo (Apenas para POST/PUT)' },
-            headers: { type: 'string', description: 'Headers opcionais em formato JSON (string) caso precise passar autenticação (Bearer Token, Auth)' }
+            headers: { type: 'string', description: 'Headers opcionais em formato JSON (string) caso precise passar autenticação (Bearer Token, Auth)' },
+            timeout: { type: 'number', description: 'Teto opcional em ms para receber a resposta inteira. Sem ele, não há teto.' }
         },
         required: ['method', 'url']
     };
@@ -31,6 +32,9 @@ export class ApiRequestTool implements ToolExecutor {
                 method,
                 headers: { 'Content-Type': 'application/json' }
             };
+            // Teto só quando pedido (ADR-056, D4: a fonte usa 15 s). Sem ele, o comportamento de antes: sem teto.
+            const prazoMs = Number(args.timeout) > 0 ? Number(args.timeout) : undefined;
+            if (prazoMs !== undefined) options.signal = AbortSignal.timeout(prazoMs);
 
             if (args.headers) {
                 try {
@@ -61,10 +65,17 @@ export class ApiRequestTool implements ToolExecutor {
                 statusHttp: res.status,
             };
         } catch (error) {
+            const e = error as { name?: string; cause?: { code?: unknown } };
+            if (e?.name === 'TimeoutError') {
+                return { success: false, output: '', error: `Sem resposta dentro do teto de ${Number(args.timeout)} ms (timeout).`, prazoEsgotado: true };
+            }
+            // O fetch do Node põe o código do sistema em `cause` ("fetch failed" sozinho não diz se foi recusa, DNS ou queda).
+            const codigo = typeof e?.cause?.code === 'string' ? e.cause.code : undefined;
             return {
                 success: false,
                 output: '',
-                error: `Network Error: ${errorMessage(error)}`
+                error: `Network Error: ${errorMessage(error)}${codigo ? ` (${codigo})` : ''}`,
+                ...(codigo ? { erroDeRede: codigo } : {}),
             };
         }
     }

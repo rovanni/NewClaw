@@ -45,7 +45,7 @@ conferido no navegador da instância isolada.
 | RD-0 | Preparação | 0 | — | — | **Concluída** (local, 13/12) |
 | RD-1 | Fundação: dados, estados e avaliador | 1 | RD-0 | — | **Concluída** (local, 13/12) |
 | RD-2 | Nível 0: fonte compartilhada no agendador | 1 | RD-1 | — | **Concluída** (local, 13/12) |
-| RD-3 | Falha da fonte: classificação, disjuntor e cegueira | 1 | RD-2 | D4 | Planejada; aguarda D4 |
+| RD-3 | Falha da fonte: classificação, disjuntor e cegueira | 1 | RD-2 | D4 (dado 13/12) | **Concluída** (local, 13/12) |
 | RD-4 | Nível 2 e entrega imediata (`CRITICO` e `ALTO`) | 1 | RD-2 | — | Planejada |
 | RD-5 | Gestão pela conversa e piloto | 1 | RD-3, RD-4 | D5 | Planejada; aguarda D5 |
 | RD-6 | Nível 1 e faixa de prioridade | 2 | RD-5 | — | Planejada |
@@ -134,21 +134,70 @@ RD-4 pode vir antes de RD-3.
 ### RD-3 — Falha da fonte: classificação, disjuntor e cegueira
 
 - **Objetivo:** "falha nunca é nada aconteceu" (ADR, seção 8).
+- **Valores (D4, dados em 13/12):**
+  - 3 rodadas seguidas com falha abrem o disjuntor;
+  - 2 consultas seguidas com sucesso fecham;
+  - teto de 15 s para HTTP e de 30 s para comando;
+  - a espera entre testes é o intervalo do agendador;
+  - a retentativa dentro da rodada usa a espera crescente da `ProactiveRecovery`.
+- **Sem valor:** as horas de cegueira até suspender. Sem esse valor, não há suspensão automática.
 - **Funcionalidades:**
-  - observação × falha declarada na responsabilidade;
-  - classificação transitória, credencial ou indeterminada;
-  - retentativa curta pela `ProactiveRecovery`;
-  - disjuntor por fonte (`CircuitBreaker` com estado salvo e restaurado);
-  - credencial para na primeira;
-  - "cega desde";
-  - avisos determinísticos de falha e de volta (na RD-3, gravados como ocorrência; a entrega vem com a RD-4);
-  - suspensão por cegueira longa;
-  - recuperação pela diferença desde o último sucesso.
-- **Valores necessários (D4):** falhas para abrir o disjuntor; espera inicial e teto; horas de cegueira até suspender.
-- **Arquivos:** `src/core/CircuitBreaker.ts` (estado salvo), executor do nível 0, repositório.
-- **Aceite:** fonte derrubada de propósito → uma ocorrência de falha e uma de volta, nunca "nada mudou"; disjuntor
-  aberto sobrevive ao reinício; 401 não repete.
-- **Riscos:** o `CircuitBreaker` atual é usado por provedores; a extensão não pode mudar o comportamento deles.
+  - **observação × falha:** a definição da fonte declara que resultados são observação, como status HTTP, código de
+    saída ou "sem resposta", e os campos fixos do item que esse resultado representa. O resto é falha;
+  - **classificação por sinal estruturado:**
+    - transitória: prazo esgotado, erro de rede, HTTP 5xx ou 429, ou os padrões de `transientErrorPatterns` no texto do
+      comando;
+    - credencial: HTTP 401 ou 403, ou código declarado;
+    - indeterminada: o resto;
+  - **retentativa:** uma, só para a transitória com o disjuntor fechado. É o mesmo `maxRetries` e a mesma espera da
+    `ProactiveRecovery`, agora exportada como função;
+  - **disjuntor por fonte:** usa o `CircuitBreaker`, com a API manual. O estado é salvo em `vigia_fontes` e restaurado a
+    cada rodada e no reinício. O `CircuitBreaker` ganha só `exportarEstado` e `restaurarEstado`;
+  - **credencial:** para na primeira falha. A fonte pausa e só volta quando o dono libera (`liberarCredencialDaFonte`,
+    auditado; o pedido pela conversa é da RD-5);
+  - **"cega desde"** em cada responsabilidade da fonte, a partir da primeira falha;
+  - **ocorrência de falha:** uma por responsabilidade, quando o disjuntor abre ou a credencial falha. A prioridade é a
+    maior das regras daquela fonte (ADR seção 7);
+  - **ocorrência de volta:** quando o disjuntor fecha. A entrega das duas é da RD-4;
+  - **recuperação:** compara com o último sucesso, que a falha nunca altera;
+  - **prazo nas ferramentas:**
+    - `api_request` ganha o parâmetro opcional `timeout`, com `prazoEsgotado` e `erroDeRede` no resultado;
+    - `exec_command` marca `prazoEsgotado` quando o teto dele estoura.
+- **Fora da RD-3:**
+  - suspensão por cegueira (falta valor);
+  - `perdida_por_falha` (janela com hora é da RD-9);
+  - entrega dos avisos (RD-4).
+- **Arquivos:**
+  - `src/services/VigiaDasFontes.ts` e `src/services/ResponsabilidadesStore.ts`;
+  - `src/core/CircuitBreaker.ts` e `src/loop/ProactiveRecovery.ts`;
+  - `src/tools/api_request.ts`, `src/tools/exec_command.ts` e `src/loop/agentLoopTypes.ts`;
+  - novo teste S522.
+- **Critérios de aceite:**
+  - **A1:** uma ou duas falhas seguidas não abrem o disjuntor e não criam ocorrência. A terceira abre o disjuntor e cria
+    uma ocorrência de falha por responsabilidade, com a maior prioridade.
+  - **A2:** a rodada com falha não altera o último visto, não avalia regra e não encerra ocorrência.
+  - **A3:** depois de aberto:
+    - um sucesso não declara a volta;
+    - dois sucessos declaram a volta: a ocorrência de falha é encerrada, a de volta é criada e o "cega desde" é limpo;
+    - uma falha no meio volta a abrir o disjuntor sem nova ocorrência.
+  - **A4:** o que mudou durante a falha aparece na volta como novo ou mudado, comparado com o último sucesso.
+  - **A5:** HTTP 401 cria a ocorrência de falha na primeira vez e pausa a fonte, que não é consultada até o dono liberar.
+  - **A6:** a transitória tenta mais uma vez dentro da rodada. A credencial e a indeterminada não tentam.
+  - **A7:** o estado do disjuntor, as falhas seguidas e o "cega desde" sobrevivem ao reinício.
+  - **A8:** um resultado declarado como observação vira item e regra, e não conta como falha.
+  - **A9:** o prazo esgotado de HTTP e de comando é transitório, por sinal estruturado, não por texto.
+  - **A10:** sem mudança no comportamento do `CircuitBreaker` dos provedores, nem da `api_request` e do
+    `exec_command` sem `timeout`.
+  - **A11:** a trava do modo continua valendo. "Bloqueada pelo modo" não conta como falha da fonte.
+- **Testes:**
+  - S522, com unidade, integração em SQLite real com o agendador real e falhas provocadas, e de ponta a ponta com a
+    `api_request` e o `exec_command` reais;
+  - as quebras propositais;
+  - `--afetados`;
+  - a instância isolada.
+- **Riscos:**
+  - o `CircuitBreaker` é usado pelos provedores: a extensão só acrescenta métodos;
+  - a `api_request` sem `timeout` continua sem teto.
 
 ### RD-4 — Nível 2 e entrega imediata
 
@@ -414,6 +463,110 @@ mesma fonte.
 - o cron de 1 hora saía `m 0/1 * * *`; corrigido para `m * * * *`;
 - um teste esperava errado no caso do `_fonte.statusHttp` e foi corrigido;
 
+### RD-3 — Falha da fonte: classificação, disjuntor e cegueira (13/12/2026)
+
+Ramo `feat/adr-056-responsabilidades-delegadas`, commit `PENDENTE`. Valores da D4 dados pela operadora no mesmo dia.
+
+**Arquivos:**
+- `src/services/VigiaDasFontes.ts`:
+  - `LIMITES_D4`;
+  - `classificarFalha`, `observacaoDeclarada` e `maiorPrioridadeDaFonte`;
+  - retentativa só da transitória;
+  - disjuntor restaurado do banco a cada rodada;
+  - `registrarFalha` e `registrarSucesso`, com as ocorrências de falha e de volta;
+  - a fonte parada por credencial fica pausada no agendador, inclusive depois do reinício.
+- `src/services/ResponsabilidadesStore.ts`:
+  - definição da fonte com `camposFixos`, `observacao` e `credencial`, que entram na chave; fontes antigas mantêm a
+    chave;
+  - colunas `sucessos_seguidos`, `falha_atual` e `vigia_ocorrencias.tipo`, com migração de banco antigo;
+  - `gravarDisjuntor`, `marcarCegueira`, `liberarCredencialDaFonte` (auditado) e `ocorrenciasAbertasDaFonte`.
+- `src/core/CircuitBreaker.ts`: só `exportarEstado` e `restaurarEstado`.
+- `src/loop/ProactiveRecovery.ts`: a espera virou a função exportada `esperaDeRetentativaMs`, com a mesma fórmula.
+- `src/tools/api_request.ts`: `timeout` opcional, `prazoEsgotado` e `erroDeRede` (código do sistema, como
+  `ECONNREFUSED`).
+- `src/tools/exec_command.ts`: `prazoEsgotado` quando o teto pedido estoura.
+- `src/loop/agentLoopTypes.ts`: os dois campos novos do `ToolResult`.
+- Testes:
+  - novo: `S522_FalhaDaFonte.test.ts`;
+  - `S520` ajustado: com a `regra` podendo ser `null`, o teste a lê com `?.` e confere o `tipo`.
+
+**Testes e evidências:**
+- **S522:** 92 verificações verdes, cobrindo os critérios A1–A11 da seção 3.
+  - Unidade: classificação, observação, chave, validação e `CircuitBreaker`.
+  - Integração: SQLite real em arquivo e o agendador real.
+  - Ponta a ponta: `api_request` real contra um servidor HTTP local, com prazo, 401 e conexão recusada; `exec_command`
+    real com prazo; a rodada real com retentativa e espera reais.
+- **S520 e S521:** continuam verdes.
+- **O teste reprova código errado.** Dez versões quebradas de propósito; cada uma reprovou entre 1 e 31 verificações:
+  - falha que abre ocorrência sem o disjuntor abrir: 4;
+  - falha tratada como lista vazia: 31;
+  - credencial tratada como transitória: 11;
+  - disjuntor que não restaura o estado salvo: 15;
+  - toda classe tentando de novo: 3;
+  - volta com um sucesso: 10;
+  - observação ignorada: 4;
+  - sem `semResposta=false`: 1;
+  - bloqueio do modo contado como falha: 2;
+  - falha sem marcar a cegueira: 4.
+- `npx tsc --noEmit`: sem erro.
+- `--afetados`: 364 selecionados, porque a mudança alcança `ToolResult`, `CircuitBreaker` e `exec_command`. 361
+  passaram, 0 falharam e 3 foram ignorados por dependência opcional ausente: S167 e S168 (`newclaw-kernel-adapter`) e
+  S501 (`puppeteer-core`). Depois do último ajuste (rótulo das voltas), S520, S521 e S522 rodaram de novo e passaram.
+- **Execução real**, numa instância isolada, sem modelo, sobre **uma cópia do banco real da RD-2**. A fonte HTTP era um
+  servidor de teste cujo status e atraso eu controlava:
+  - **migração:** as colunas foram criadas no banco existente; as chaves das duas fontes continuaram iguais; as
+    ocorrências antigas viraram `condicao`;
+  - **disjuntor:**
+    - três rodadas com 503, com duas requisições cada (retentativa de 400 ms), deixaram o disjuntor fechado, fechado e
+      aberto;
+    - na terceira, as ocorrências de falha #4 e #5, `ALTO`, uma por responsabilidade;
+    - "cega desde" na primeira falha;
+  - **reinício com o disjuntor aberto:** banco com `OPEN`, 3 falhas e a cegueira. Depois de subir, a falha seguinte
+    contou como a 4ª, sem retentativa e sem ocorrência nova;
+  - **rede real:** servidor derrubado → `ECONNREFUSED`, transitória;
+  - **prazo real de 15 s:** servidor com 20 s de atraso. Requisição às :12:00, falha "prazo esgotado" às :12:15;
+  - **volta:**
+    - o primeiro sucesso deixou o disjuntor meio-aberto e já mostrou o que mudou durante a queda: `web` em 500 abriu as
+      ocorrências #6 e #7, e o `cache` apareceu como novo;
+    - o segundo sucesso fechou o disjuntor, encerrou as falhas #4 e #5 e registrou as voltas #8 e #9;
+  - **credencial (401):**
+    - uma requisição só, com as ocorrências #10 e #11 abertas na hora e a tarefa da fonte pausada;
+    - nenhuma requisição nos minutos seguintes, **nem depois de reiniciar a instância**;
+  - **modo:** a fonte de comando, bloqueada no SAFE, ficou com o disjuntor fechado e 0 falhas;
+  - **sem erro e sem modelo:** nenhuma linha de erro nos três logs de subida, nenhuma chamada a modelo, painel em
+    HTTP 200.
+
+**Decisões técnicas:**
+- **Observação × falha na definição da fonte.** A ADR diz que "a responsabilidade declara" quais resultados são
+  observação. A declaração fica na definição da fonte que a responsabilidade cria, com os `camposFixos` que identificam
+  o item observado. Como entra na chave, duas responsabilidades que leem o mesmo 503 de jeitos diferentes não dividem a
+  fonte.
+- **Sinal estruturado antes do texto.** `prazoEsgotado` e `erroDeRede` viraram campos do `ToolResult`, como o
+  `exitCode` e o `statusHttp`. O texto só é usado no comando, pelos padrões compartilhados que a ADR cita.
+- **Disjuntor.** É o `CircuitBreaker` existente, recriado a partir do banco a cada rodada, e o banco é a única fonte de
+  verdade. Os disjuntores da vigia não entram no `circuitRegistry`, então o painel dos provedores não muda.
+- **Retentativa.** Uma, a mesma quantidade (`maxRetries`) que a `ProactiveRecovery` usa para ferramentas de rede, e só
+  com o disjuntor fechado. Aberto, cada rodada agendada é o teste.
+- **Rodada meio-aberta.** O sucesso nessa rodada é dado real: atualiza o último visto e avalia as regras. A volta só
+  vem no segundo sucesso seguido (D4).
+- **A volta é um fato, não um episódio.** A ocorrência de volta nasce encerrada, `pendente` de entrega na RD-4.
+- **Bloqueio pelo modo** é política do dono, não falha da fonte: não conta no disjuntor nem marca cegueira.
+
+**Limites conhecidos:**
+- **Mensagens do ssh.** "Connection timed out" e "Connection refused" do ssh não casam os padrões compartilhados e
+  ficam indeterminadas. Contam no disjuntor do mesmo jeito, mas sem retentativa. Ampliar a lista é decisão de projeto
+  (`transientErrorPatterns` é compartilhado com `GoalEvaluator` e `ProactiveRecovery`).
+- **Liberar a credencial** existe no repositório e está testado, mas não tem caminho pela conversa nem pelo painel. Isso
+  vem na RD-5, quando a responsabilidade nasce pela conversa.
+- **Fora desta sprint:**
+  - suspensão por cegueira longa: sem o valor de horas, não há suspensão (ADR seção 8, item 7);
+  - `perdida_por_falha`: janela com hora é da RD-9.
+
+**Problemas encontrados e resolvidos:**
+- **Rótulo errado no log.** Na instância real, as ocorrências de volta apareciam como "abertas", embora nasçam
+  encerradas. Ganharam campo (`voltas`) e rótulo próprios, e o S522 agora verifica isso.
+- **Teste esperava o valor errado.** O agendador devolve `active` como 0/1, não como `false`.
+
 ## 5. Decisões técnicas e desvios
 
 | Data | Sprint | Decisão ou desvio | Motivo |
@@ -424,18 +577,53 @@ mesma fonte.
 | 13/12 | RD-2 | Intervalos restritos aos que o cron representa exatamente (60 s a 86400 s) | Reusar o agendador sem relógio próprio; sem arredondar o pedido |
 | 13/12 | RD-2 | Aprovação do dono por versão da especificação (`aprovada_na_versao`) e trava do modo antes de cada consulta | D1 e ADR seção 10: "se o modo cair, o gate volta a pedir aprovação" |
 | 13/12 | RD-2 | `ToolResult.statusHttp` na `api_request` | Status HTTP como fato estruturado, não como texto do erro |
-| 13/12 | RD-2 | **Desvio (P6):** toda rodada avalia todas as responsabilidades da fonte; o "a cada k rodadas" da ADR, seção 4, ficou de fora | Pular rodadas perde item novo ou mudado, porque o último visto é compartilhado |
+| 13/12 | RD-2 | **Desvio (P6):** toda rodada avalia todas as responsabilidades da fonte; o "a cada k rodadas" da ADR, seção 4, ficou de fora | Pular rodadas perde item novo ou mudado, porque o último visto é compartilhado. **Aceito pela operadora em 13/12; ADR corrigida (seção 4)** |
+| 13/12 | RD-3 | D4: 3 falhas abrem, 2 sucessos fecham, HTTP 15 s, comando 30 s, espera = intervalo do agendador | Valores da operadora; sem valor para a suspensão por cegueira, não há suspensão |
+| 13/12 | RD-3 | Observação × falha declarada na definição da fonte (`observacao` + `camposFixos`), dentro da chave | A mesma leitura é a mesma fonte; leitura diferente é outra fonte |
+| 13/12 | RD-3 | `ToolResult.prazoEsgotado` e `ToolResult.erroDeRede` | Classificação por sinal estruturado, não pelo texto |
+| 13/12 | RD-3 | Disjuntor da vigia = `CircuitBreaker` restaurado do banco a cada rodada, fora do `circuitRegistry` | Reuso sem mudar os provedores; o banco é a única fonte de verdade |
+| 13/12 | RD-3 | Credencial pausa a tarefa da fonte até `liberarCredencialDaFonte` | Repetir bloquearia a conta (ADR seção 8, item 6) |
+| 13/12 | RD-3 | P7, P8 e P9 decididos pela operadora: item ausente não encerra; indeterminado só no log; aviso de volta na RD-4 | Registrado na ADR, seção 4 |
+
+## 5.1 Matriz de requisitos
+
+Cada requisito da ADR já implementado, com o lugar onde vive e o teste que o cobra. Um requisito sem teste não conta
+como pronto.
+
+| Requisito (ADR) | Seção | Sprint | Onde | Teste |
+|---|---|---|---|---|
+| Responsabilidade, fonte e ocorrência no banco, com a máquina de estados | 3, 5 | RD-1 | `ResponsabilidadesStore` | S520 |
+| Ativação no SAFE só com aprovação do dono (D1) | 10 | RD-1/RD-2 | `decidirTransicao`, `aprovada_na_versao` | S520, S521 |
+| Avaliador puro de condição, com veredito de três valores | 4 | RD-1 | `avaliadorDaCondicao` | S520 |
+| Uma consulta por fonte compartilhada, com relógio no agendador | 4 | RD-2 | `VigiaDasFontes.sincronizarFonte` | S521 |
+| Primeira rodada só grava | 4 | RD-2 | `executarRodada` | S521 |
+| Toda rodada avalia todas as responsabilidades (P6) | 4 | RD-2 | `executarRodada` | S521 |
+| Trava do modo antes de cada consulta; bloqueio não é falha | 10 | RD-2/RD-3 | `consultar` | S521, S522.7 |
+| Falha nunca é "nada aconteceu" | 8.1 | RD-2/RD-3 | `registrarFalha` | S521, S522.4 |
+| Observação × falha declarada | 8.2 | RD-3 | `observacaoDeclarada`, `camposFixos` | S522.8 |
+| Classificação por sinal estruturado | 8.3 | RD-3 | `classificarFalha` | S522.1, S522.11 |
+| Retentativa só da transitória, com a espera da `ProactiveRecovery` | 8.4 | RD-3 | `consultar` | S522.4 |
+| Disjuntor por fonte salvo e restaurado (D4) | 8.5 | RD-3 | `disjuntorDe`, `gravarDisjuntor` | S522.4, S522.6 |
+| Credencial para na primeira; só o dono libera | 8.6 | RD-3 | `registrarFalha`, `liberarCredencialDaFonte` | S522.5 |
+| Ocorrência de falha e de volta (entrega na RD-4) | 8.7 | RD-3 | `registrarFalha`, `registrarSucesso` | S522.4 |
+| Recuperação contra o último sucesso | 8.8 | RD-3 | `diferencaContraVistos` | S522.4 (A4) |
+| Teto da D4: HTTP 15 s, comando 30 s | 8.5 | RD-3 | `chamadaDaFonte` | S522.2, S522.11 |
+| Suspensão por cegueira longa | 8.7 | — | sem valor (P10) | — |
+| `perdida_por_falha` | 8.8 | RD-9 | — | — |
 
 ## 6. Pendências e riscos
 
 | # | Pendência ou risco | Dono | Situação |
 |---|---|---|---|
 | P1 | **A2 muda o uso da previsão.** Medido: quase toda cidade grande tem homônima exata. Sem estado, a ferramenta devolve as candidatas, e o modelo precisa de mais uma chamada (ou pergunta). A instrução da ferramenta pede o estado. Alternativa: devolver a primeira e listar as outras como fato. Decisão da operadora antes do merge do A2 | Operadora | Aberta |
-| P2 | Valores D4, D5, D11, D12, D14, D16 e D18 (ADR, seção 13) | Operadora | Abertas; cada sprint só começa com os seus |
+| P2 | Valores D5, D11, D12, D14, D16 e D18 (ADR, seção 13). D4 dado em 13/12, menos as horas de cegueira até suspender | Operadora | Abertas; cada sprint só começa com os seus |
 | P3 | Ramos locais sem push: `feat/adr-056-responsabilidades-delegadas`, `fix/a1-token-fora-da-url`, `fix/a2-cidade-homonima` | Operadora | Aguarda autorização |
 | P4 | Testes de ponta a ponta com modelo real (RD-4 em diante) gastam cota de nuvem | Operadora | Pedir antes |
 | P5 | Volume do "último visto" em JSON numa fonte com milhares de itens | RD-2 | **Fechada:** medido na RD-2 (5000 itens ≈ 100 ms e 1,1 MiB por rodada). Fica em JSON; volta a ser aberta se uma fonte real passar de ~5000 itens no horizonte |
-| P6 | Desvio da RD-2: avaliar toda rodada em vez de "a cada k rodadas" (ADR seção 4) | Operadora | Aberta: aceitar o desvio, e a ADR ganha a correção, ou pedir outra saída |
-| P7 | Item que some da observação deixa o episódio aberto (nada o avalia). Precisa de regra para "sumiu" | RD-3 ou RD-4 | Aberta |
-| P8 | Veredito indeterminado (campo ausente) só vai para o log; o aviso de "indeterminado" é da RD-3 e da RD-4 | RD-3/RD-4 | Aberta |
-| P9 | A volta ao normal só encerra o episódio; o aviso de volta (D15) é da RD-4 | RD-4 | Aberta |
+| P6 | Desvio da RD-2: avaliar toda rodada em vez de "a cada k rodadas" (ADR seção 4) | Operadora | **Fechada 13/12:** desvio aceito; ADR corrigida |
+| P7 | Item que some da observação deixa o episódio aberto | Operadora | **Fechada 13/12:** fica assim (sem encerramento automático) |
+| P8 | Veredito indeterminado só vai para o log | Operadora | **Fechada 13/12:** fica assim |
+| P9 | Aviso de volta ao normal (D15) | RD-4 | Decidido 13/12: entra na RD-4 |
+| P10 | Horas de cegueira até suspender a responsabilidade (D4). Sem valor, não há suspensão | Operadora | Aberta |
+| P11 | Mensagens do ssh ("Connection timed out/refused") ficam indeterminadas: os padrões compartilhados não as casam. Ampliar `transientErrorPatterns` afeta `GoalEvaluator` e `ProactiveRecovery` | Operadora | Aberta: decidir se amplia |
+| P12 | Liberar a fonte parada por credencial só pelo repositório; o caminho pela conversa é da RD-5 | RD-5 | Aberta |

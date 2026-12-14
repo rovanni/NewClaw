@@ -31,6 +31,16 @@ export interface ToolResult {
      */
     statusHttp?: number;
     /**
+     * A chamada passou do teto pedido (`timeout` da `api_request` ou do `exec_command`) e foi interrompida sem resposta.
+     * Dado estruturado, como `exitCode`: quem classifica a falha (ADR-056, seção 8) lê daqui, nunca do texto do erro.
+     */
+    prazoEsgotado?: true;
+    /**
+     * Código do erro de rede quando a requisição não recebeu resposta (`ECONNREFUSED`, `ENOTFOUND`, `ECONNRESET`...).
+     * Hoje só a `api_request`. Ausente quando houve resposta (veja `statusHttp`) ou quando o erro não trouxe código.
+     */
+    erroDeRede?: string;
+    /**
      * ADR-047: o despacho recusou os argumentos pelo esquema (`validateToolArgs`) e `tool.execute()` NÃO foi chamado.
      * Fato estruturado do despacho, como `exitCode`: quem lê decide por ele, nunca pela frase "Nada foi feito" do texto.
      * Uma recusa não é evidência sobre a ferramenta — não conta como falha dela (`ReflectionMemory`, `StrategyDiversityGuard`).
