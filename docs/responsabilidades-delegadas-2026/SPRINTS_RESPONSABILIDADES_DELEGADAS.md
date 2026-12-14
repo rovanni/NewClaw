@@ -764,7 +764,7 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
   - o texto acima de 4096 caracteres vai em partes; o reenvio repete as que já saíram;
   - o turno de nível 2 é um turno inteiro do `AgentLoop`, com roteador, classificadores e juízes (P14);
   - o juiz de groundedness pode barrar o texto do modelo, e então o aviso sai só com o cabeçalho.
-- **Commit:** ver o histórico do ramo.
+- **Commit:** a051b4b (local, sem push).
 
 ## 5. Decisões técnicas e desvios
 
