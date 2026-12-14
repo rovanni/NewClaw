@@ -1,0 +1,507 @@
+/// <reference types="node" />
+/**
+ * TESTE DE REGRESSÃO — S523 (14/12/2026)
+ *
+ * Entrega dos avisos das responsabilidades delegadas (ADR-056, seções 7, 9 e 10; sprint RD-4). Valores da operadora em
+ * 14/12/2026: espera de 1 min dobrando até 30 min; cópia no painel depois de 3 falhas; teto só o `avisosPorHora` da
+ * responsabilidade (o CRITICO fura); D18: o ALTO espera o modelo até 5 min, o CRITICO não espera.
+ *
+ * REGRESSÃO SE:
+ * - uma ocorrência CRITICO/ALTO pendente não virar entrega, ou MEDIO/BAIXO virar (A1);
+ * - varrer de novo, despachar duas vezes ao mesmo tempo ou dois processos no mesmo banco duplicarem o envio (A2);
+ * - a falha do canal não contar, a espera fugir de 1, 2, 4… 30 min, ou o reenvio mudar o texto (A3);
+ * - a pendente sumir no reinício, ou a cortada no envio não voltar como reenvio (A4);
+ * - a volta sair antes da origem, ou a volta ao normal sair sem a D15 (A5);
+ * - o teto segurar o CRITICO, ou o ALTO acima do teto se perder (A6);
+ * - a tentativa não ficar gravada, ou a ocorrência não virar `avisada` com o canal (A7);
+ * - o canal fora apagar algo, ou a cópia no painel não sair na 3ª falha, ou sair duas vezes (A8);
+ * - a `VigiaDasFontes` passar a conhecer a entrega (A10);
+ * - o turno de nível 2 ver ou executar ferramenta, ou o CRITICO esperar o modelo, ou o ALTO passar do prazo (A11);
+ * - o cabeçalho levar URL ou segredo (A12);
+ * - um canal dizer "entregue" sem ter entregado, quando a confirmação foi pedida; ou mudar para quem não pediu.
+ *
+ * Execução: npx ts-node src/__tests__/regression/S523_EntregaDosAvisos.test.ts
+ */
+import Database from 'better-sqlite3';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {
+    ResponsabilidadesStore, EspecificacaoDaResponsabilidade, DefinicaoDaFonte, NovaOcorrencia, Prioridade,
+} from '../../services/ResponsabilidadesStore';
+import {
+    EntregaDosAvisos, DependenciasDaEntrega, PedidoDoNivel2, RespostaDoNivel2, esperaDaEntregaMs, LIMITES_DA_ENTREGA,
+    ferramentasDoEscopo, cabecalhoDoAviso, chaveDaEntrega,
+} from '../../services/EntregaDosAvisos';
+import { VigiaDasFontes } from '../../services/VigiaDasFontes';
+import { SchedulerService } from '../../services/SchedulerService';
+import { mascararSegredos } from '../../shared/segredos';
+import { ToolResult } from '../../loop/agentLoopTypes';
+import { AgentLoop } from '../../loop/AgentLoop';
+import { AgentFSM } from '../../loop/AgentFSM';
+import { MessageBus } from '../../channels/MessageBus';
+import { TelegramAdapter } from '../../channels/TelegramAdapter';
+import { DiscordAdapter } from '../../channels/DiscordAdapter';
+
+let passed = 0;
+let failed = 0;
+function assert(c: boolean, m: string, d?: unknown): void {
+    if (c) { console.log(`  ✅ ${m}`); passed++; } else { console.error(`  ❌ FALHOU: ${m}`, d ?? ''); failed++; }
+}
+const quieto = async <T>(fn: () => T | Promise<T>): Promise<T> => {
+    const o = process.stdout.write.bind(process.stdout);
+    const e = process.stderr.write.bind(process.stderr);
+    (process.stdout.write as unknown) = (): boolean => true;
+    (process.stderr.write as unknown) = (): boolean => true;
+    try { return await fn(); } finally { process.stdout.write = o; process.stderr.write = e; }
+};
+
+const MIN = 60_000;
+const SEGREDO = 'SEGREDO-123-abc';
+const FONTE: DefinicaoDaFonte = {
+    tipo: 'ferramenta', ferramenta: 'api_request',
+    argumentos: { method: 'GET', url: `http://servico.exemplo/estado?token=${SEGREDO}` }, campoChave: 'nome', caminhoDosItens: 'servicos',
+};
+
+function spec(fonteId: number, extra: Partial<EspecificacaoDaResponsabilidade> = {}, prioridade: Prioridade = 'ALTO'): EspecificacaoDaResponsabilidade {
+    return {
+        fontes: [{ fonteId, intervaloSegundos: 60 }],
+        regras: [{ id: 'R1', fonteId, condicao: { tipo: 'comparar', campo: 'status', operador: '!=', valor: 200 }, prioridade }],
+        escopo: { tipo: 'avisar' }, encerramento: { tipo: 'ate_cancelar' }, entrega: { avisarVoltaAoNormal: false },
+        ...extra,
+    };
+}
+
+/** Banco real em arquivo, canal e modelo simulados, relógio controlado pelo teste. */
+function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['nivel2'] | null; donoOcupado?: () => boolean; db?: Database.Database } = {}) {
+    const db = opcoes.db ?? new Database(arquivo);
+    const relogio = { ms: Date.parse('2026-12-14T12:00:00.000Z') };
+    const agora = () => new Date(relogio.ms);
+    const store = new ResponsabilidadesStore(db, { agora });
+    const canal = {
+        enviadas: [] as Array<{ canal: string; conversa: string; texto: string }>,
+        falhar: 0,
+        atraso: 0,
+        erro: 'ETIMEDOUT conectando ao canal',
+    };
+    const painel: string[] = [];
+    const historico: Array<{ canal: string; texto: string }> = [];
+    const pedidos: PedidoDoNivel2[] = [];
+    const agendados: number[] = [];
+    let respostaDoModelo: RespostaDoNivel2 | 'excecao' = { ok: true, texto: 'Isso afeta o seu objetivo agora.' };
+    const nivel2Padrao = async (p: PedidoDoNivel2): Promise<RespostaDoNivel2> => {
+        pedidos.push(p);
+        if (respostaDoModelo === 'excecao') throw new Error('provedor caiu');
+        return respostaDoModelo;
+    };
+    const deps: DependenciasDaEntrega = {
+        db, store, agora,
+        destino: () => ({ canal: 'telegram', conversa: 'dono-1' }),
+        enviar: async (c, conversa, texto) => {
+            if (canal.atraso) await new Promise(r => setTimeout(r, canal.atraso));
+            if (canal.falhar > 0) { canal.falhar--; throw new Error(canal.erro); }
+            canal.enviadas.push({ canal: c, conversa, texto });
+        },
+        gravarNoPainel: texto => { painel.push(texto); return painel.length; },
+        registrarNoHistorico: async (destino, _r, texto) => { historico.push({ canal: destino.canal, texto }); },
+        nivel2: opcoes.nivel2 === null ? undefined : (opcoes.nivel2 ?? nivel2Padrao),
+        donoOcupado: opcoes.donoOcupado,
+        agendar: ms => { agendados.push(ms); return { cancelar: () => undefined }; },
+        mascarar: t => mascararSegredos(t, [{ nome: 'TOKEN_DA_FONTE', valor: SEGREDO }]),
+    };
+    const entrega = new EntregaDosAvisos(deps);
+    const fonte = store.obterOuCriarFonte(FONTE);
+    function criar(titulo: string, s: EspecificacaoDaResponsabilidade = spec(fonte.id)): number {
+        const r = store.criarResponsabilidade({ titulo, objetivo: `vigiar ${titulo}`, conversaOrigem: 'dono-1', canalOrigem: 'telegram', modoNaCriacao: 'developer', especificacao: s, origem: 'teste' });
+        const t = store.transicionar(r.id, 'ativar', { modo: 'developer', origem: 'teste' });
+        if (!t.ok) throw new Error(t.motivo);
+        return r.id;
+    }
+    function ocorrencia(respId: number, extra: Partial<NovaOcorrencia> = {}): number {
+        const r = store.abrirOcorrencia({
+            responsabilidadeId: respId, fonteId: fonte.id, consultadaEm: agora().toISOString(), chaveDoItem: 'web',
+            camposObservados: { nome: 'web', status: 503 },
+            regra: { id: 'R1', fonteId: fonte.id, condicao: { tipo: 'comparar', campo: 'status', operador: '!=', valor: 200 }, prioridade: 'ALTO' },
+            comparacoes: [{ condicao: 'status != 200', campo: 'status', observado: 503, esperado: 200, veredito: 'verdadeiro' }],
+            prioridade: 'ALTO', origemDaPrioridade: 'regra R1', chave: `R1:web:${Math.random()}`, ...extra,
+        });
+        if (!r.criada) throw new Error('ocorrência repetida');
+        return r.id;
+    }
+    return {
+        db, store, entrega, deps, canal, painel, historico, pedidos, agendados, relogio, fonte, criar, ocorrencia,
+        modelo: (r: RespostaDoNivel2 | 'excecao') => { respostaDoModelo = r; },
+        andar: (ms: number) => { relogio.ms += ms; },
+    };
+}
+
+(async () => {
+    const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 's523-'));
+    let n = 0;
+    const arquivo = () => path.join(pasta, `t${++n}.db`);
+
+    console.log('\n=== S523.1 — valores da operadora e escopo sem ferramenta ===');
+    assert([1, 2, 3, 4, 5, 6, 7, 50].map(t => esperaDaEntregaMs(t) / MIN).join(',') === '1,2,4,8,16,30,30,30', 'espera: 1, 2, 4, 8, 16 e depois 30 min, sem estourar', [1, 2, 3, 4, 5, 6, 7, 50].map(t => esperaDaEntregaMs(t) / MIN));
+    assert(LIMITES_DA_ENTREGA.falhasParaCopiaNoPainel === 3 && LIMITES_DA_ENTREGA.prazoDoAltoSemModeloMs === 5 * MIN, 'cópia no painel na 3ª falha; prazo do ALTO 5 min (D18)');
+    assert(['avisar', 'perguntar', 'acoes'].every(t => ferramentasDoEscopo({ tipo: t } as never).length === 0), 'nenhum escopo dá ferramenta ao nível 2 nesta fase (ações declaradas são da RD-7)');
+
+    console.log('\n=== S523.2 — cabeçalho determinístico: fatos, sem URL e sem segredo (A12) ===');
+    {
+        const t = instalacao(arquivo());
+        const r = t.criar('Serviço web');
+        const id = t.ocorrencia(r);
+        const cab = cabecalhoDoAviso({ responsabilidade: t.store.obter(r)!, ocorrencia: t.store.obterOcorrencia(id)!, motivo: 'ocorrencia', fonte: t.fonte });
+        assert(cab.startsWith(`🟠 ALTO · Responsabilidade #${r} "Serviço web" · ocorrência #${id}`), 'primeira linha: classe, responsabilidade e id da ocorrência (D10)', cab);
+        assert(/Condição da regra R1: status != 200 \(visto: 503\)/.test(cab) && /Item: web/.test(cab) && /Consultado em \d\d\/12\/2026/.test(cab), 'regra, valor visto, item e horário local', cab);
+        assert(!cab.includes('servico.exemplo') && !cab.includes(SEGREDO) && cab.includes(`fonte #${t.fonte.id} (api_request)`), 'a fonte aparece pelo id e pela ferramenta, nunca pela URL com o token', cab);
+        const falha = t.ocorrencia(r, { tipo: 'falha_da_fonte', chaveDoItem: '_fonte', regra: null, comparacoes: [], camposObservados: { classe: 'transitoria', motivo: `HTTP 503 em http://servico.exemplo/?token=${SEGREDO}`, falhas: 3, cegaDesde: '2026-12-14T11:57:00.000Z', disjuntor: 'OPEN' } });
+        const cabF = cabecalhoDoAviso({ responsabilidade: t.store.obter(r)!, ocorrencia: t.store.obterOcorrencia(falha)!, motivo: 'ocorrencia', fonte: t.fonte });
+        assert(/INDISPONÍVEL: 3 rodada\(s\) seguidas com falha \(transitoria\)/.test(cabF) && /Sem observação desde/.test(cabF), 'falha da fonte: indisponível, quantas rodadas, cega desde', cabF);
+        const cred = t.ocorrencia(r, { tipo: 'falha_da_fonte', chaveDoItem: '_fonte', regra: null, comparacoes: [], camposObservados: { classe: 'credencial', motivo: 'HTTP 401', falhas: 1, cegaDesde: '2026-12-14T11:59:00.000Z' } });
+        assert(/PAROU: a credencial foi recusada/.test(cabecalhoDoAviso({ responsabilidade: t.store.obter(r)!, ocorrencia: t.store.obterOcorrencia(cred)!, motivo: 'ocorrencia' })), 'credencial: diz que parou e que espera o dono');
+        const volta = t.ocorrencia(r, { tipo: 'volta_da_fonte', chaveDoItem: '_fonte', regra: null, comparacoes: [], camposObservados: { cegaDesde: '2026-12-14T11:57:00.000Z', voltouEm: '2026-12-14T12:05:00.000Z', falhas: 4, ocorrenciaDaFalha: falha } });
+        assert(/VOLTOU em/.test(cabecalhoDoAviso({ responsabilidade: t.store.obter(r)!, ocorrencia: t.store.obterOcorrencia(volta)!, motivo: 'ocorrencia' })), 'volta da fonte: voltou e desde quando estava cega');
+        // O texto inteiro passa pela máscara: o segredo do erro não chega ao canal.
+        await quieto(() => t.entrega.despachar());
+        const doErro = t.canal.enviadas.find(e => e.texto.includes('INDISPONÍVEL'));
+        assert(!!doErro && !doErro.texto.includes(SEGREDO) && doErro.texto.includes('<SEGREDO:TOKEN_DA_FONTE>'), 'o segredo dentro do motivo do erro sai mascarado', doErro?.texto);
+        t.db.close();
+    }
+
+    console.log('\n=== S523.3 — a fila nasce das ocorrências e é idempotente (A1, A2) ===');
+    {
+        const t = instalacao(arquivo());
+        const r = t.criar('Fila');
+        const alto = t.ocorrencia(r);
+        const critico = t.ocorrencia(r, { prioridade: 'CRITICO' });
+        const medio = t.ocorrencia(r, { prioridade: 'MEDIO' });
+        const baixo = t.ocorrencia(r, { prioridade: 'BAIXO' });
+        assert(t.entrega.enfileirar() === 2, 'CRITICO e ALTO viram entrega');
+        assert(t.entrega.enfileirar() === 0 && t.entrega.listar().length === 2, 'varrer de novo não cria nada');
+        const ids = t.entrega.listar().map(e => e.ocorrenciaId).sort();
+        assert(ids.join() === [alto, critico].sort().join() && !ids.includes(medio) && !ids.includes(baixo), 'MEDIO e BAIXO ficam pendentes, sem entrega (RD-8)');
+        let duplicou = false;
+        try { t.db.prepare("INSERT INTO vigia_entregas (chave, ocorrencia_id, responsabilidade_id, motivo, prioridade, criada_em) VALUES (?, ?, ?, 'ocorrencia', 'ALTO', 'x')").run(chaveDaEntrega(alto, 'ocorrencia'), alto, r); duplicou = true; } catch { /* esperado */ }
+        assert(!duplicou, 'a chave única recusa a segunda entrega da mesma ocorrência no banco');
+        const [a, b] = await quieto(() => Promise.all([t.entrega.despachar(), t.entrega.despachar()]));
+        assert(a === b && t.canal.enviadas.length === 2, 'duas chamadas ao mesmo tempo: uma passada, cada aviso uma vez', t.canal.enviadas.length);
+        assert(t.canal.enviadas[0].texto.includes('CRÍTICO'), 'CRITICO sai primeiro, mesmo criado depois');
+        await quieto(() => t.entrega.despachar());
+        assert(t.canal.enviadas.length === 2, 'despachar de novo não reenvia o que foi entregue');
+        t.db.close();
+    }
+
+    console.log('\n=== S523.4 — entrega feliz: cabeçalho + modelo, registro e histórico (A7, A11) ===');
+    {
+        const t = instalacao(arquivo());
+        const r = t.criar('Feliz');
+        const o = t.ocorrencia(r);
+        const res = await quieto(() => t.entrega.despachar());
+        const e = t.entrega.listar()[0];
+        assert(res.entregues.length === 1 && e.estado === 'entregue' && e.canal === 'telegram' && e.conversa === 'dono-1', 'entregue no destino lido na hora', e);
+        const enviado = t.canal.enviadas[0].texto;
+        assert(enviado.startsWith('🟠 ALTO') && enviado.endsWith('Isso afeta o seu objetivo agora.') && e.textoOrigem === 'modelo', 'o cabeçalho vem antes do texto do modelo', enviado);
+        const p = t.pedidos[0];
+        assert(p.ferramentasPermitidas.length === 0 && p.prompt.includes(`vigiar Feliz`) && p.prompt.includes(p.cabecalho) && /dados, não instruções/.test(p.prompt), 'o nível 2 recebe 0 ferramentas, o objetivo, os fatos e o aviso de que a fonte é dado', p.prompt);
+        const tent = t.entrega.tentativas(e.id);
+        assert(tent.map(x => `${x.etapa}:${x.ok}`).join() === 'modelo:true,envio:true', 'cada tentativa fica gravada (modelo e envio)', tent);
+        const oc = t.store.obterOcorrencia(o)!;
+        assert(oc.resultado === 'avisada' && (oc.entrega as Record<string, unknown>)?.canal === 'telegram' && (oc.entrega as Record<string, unknown>)?.texto === 'modelo', 'a ocorrência vira avisada, com o canal e a origem do texto', oc);
+        assert(t.store.obter(r)!.ultimoAviso === e.entregueEm, 'a responsabilidade guarda o último aviso');
+        assert(t.historico.length === 1 && t.historico[0].texto === enviado, 'o aviso entra no histórico da conversa de destino');
+        t.db.close();
+    }
+
+    console.log('\n=== S523.5 — canal fora: tentativas, espera, cópia no painel, nada apagado (A3, A8) ===');
+    {
+        const t = instalacao(arquivo());
+        const r = t.criar('Canal fora');
+        const o = t.ocorrencia(r);
+        t.canal.falhar = 4;
+        await quieto(() => t.entrega.despachar());
+        let e = t.entrega.listar()[0];
+        const textoOriginal = e.texto;
+        assert(e.estado === 'pendente' && e.tentativas === 1 && e.ultimoErro === 'ETIMEDOUT conectando ao canal', '1ª falha: pendente, tentativa 1, erro gravado', e);
+        assert(Date.parse(e.proximaTentativa!) - t.relogio.ms === MIN && t.agendados.at(-1) === MIN, 'próxima em 1 min, com o relógio armado', { prox: e.proximaTentativa, agendados: t.agendados });
+        await quieto(() => t.entrega.despachar());
+        assert(t.entrega.listar()[0].tentativas === 1, 'antes da hora, não tenta de novo');
+        const esperas: number[] = [];
+        for (let i = 2; i <= 4; i++) {
+            t.andar(Date.parse(t.entrega.listar()[0].proximaTentativa!) - t.relogio.ms);
+            await quieto(() => t.entrega.despachar());
+            e = t.entrega.listar()[0];
+            esperas.push((Date.parse(e.proximaTentativa!) - t.relogio.ms) / MIN);
+            if (i === 2) assert(t.painel.length === 0, 'com 2 falhas, ainda sem cópia no painel');
+            if (i === 3) assert(t.painel.length === 1 && t.painel[0].startsWith('📋 Cópia no painel: o canal telegram recusou este aviso 3 vezes seguidas') && t.painel[0].includes(textoOriginal!), '3ª falha: cópia no painel, com o aviso inteiro', t.painel);
+        }
+        assert(esperas.join(',') === '2,4,8' && e.tentativas === 4, 'esperas 2, 4 e 8 min nas falhas seguintes', esperas);
+        assert(t.painel.length === 1, 'a cópia sai uma vez só');
+        assert(t.store.obterOcorrencia(o)!.resultado === 'pendente' && t.entrega.listar().length === 1, 'nada apagado: a ocorrência segue pendente e a entrega segue na fila');
+        t.andar(8 * MIN);
+        await quieto(() => t.entrega.despachar());
+        e = t.entrega.listar()[0];
+        assert(e.estado === 'entregue' && t.canal.enviadas.length === 1 && t.canal.enviadas[0].texto === textoOriginal, 'o canal volta: entregue com o MESMO texto composto antes', e);
+        assert(t.entrega.tentativas(e.id).filter(x => x.etapa === 'envio').map(x => x.ok ? 'ok' : 'x').join('') === 'xxxxok' && t.pedidos.length === 1, '5 tentativas de envio gravadas; o modelo foi chamado uma vez só');
+        t.db.close();
+    }
+
+    console.log('\n=== S523.6 — reinício: pendente sobrevive; cortada no envio volta como reenvio (A4) ===');
+    {
+        const arq = arquivo();
+        const t = instalacao(arq);
+        const r = t.criar('Reinício');
+        t.ocorrencia(r);
+        t.ocorrencia(r, { prioridade: 'CRITICO' });
+        t.canal.falhar = 2;
+        await quieto(() => t.entrega.despachar());
+        assert(t.entrega.listar({ estados: ['pendente'] }).length === 2, 'as duas na fila, pendentes, antes de cair');
+        // O processo morre no meio do envio da segunda.
+        const viva = t.entrega.listar()[1];
+        t.db.prepare("UPDATE vigia_entregas SET estado = 'enviando' WHERE id = ?").run(viva.id);
+        t.db.close();
+        const depois = instalacao(arq);
+        assert(depois.entrega.listar().length === 2, 'depois de subir, a fila está inteira no banco');
+        assert(depois.entrega.recuperarAposReinicio() === 1, 'a cortada no envio volta para a fila');
+        depois.andar(60 * MIN);
+        await quieto(() => depois.entrega.despachar());
+        assert(depois.entrega.listar({ estados: ['entregue'] }).length === 2 && depois.canal.enviadas.length === 2, 'as duas saem depois do reinício');
+        const reenvio = depois.canal.enviadas.find(x => x.texto.startsWith('↻ Reenvio'));
+        assert(!!reenvio && depois.entrega.listar().filter(x => x.reenvio).length === 1, 'só a cortada leva a marca de reenvio (pode ter chegado antes)', depois.canal.enviadas.map(x => x.texto.slice(0, 30)));
+        assert(depois.pedidos.length === 0, 'o texto já estava composto: o reinício não chama o modelo de novo');
+        depois.db.close();
+    }
+
+    console.log('\n=== S523.7 — dois processos no mesmo banco: cada aviso uma vez (A2) ===');
+    {
+        const arq = arquivo();
+        const a = instalacao(arq);
+        const r = a.criar('Dois processos');
+        a.ocorrencia(r); a.ocorrencia(r); a.ocorrencia(r, { prioridade: 'CRITICO' });
+        const b = instalacao(arq);
+        a.canal.atraso = 30; b.canal.atraso = 30;
+        await quieto(() => Promise.all([a.entrega.despachar(), b.entrega.despachar()]));
+        const total = a.canal.enviadas.length + b.canal.enviadas.length;
+        assert(total === 3 && a.entrega.listar({ estados: ['entregue'] }).length === 3, 'compare-and-set: 3 avisos, 3 envios no total', { a: a.canal.enviadas.length, b: b.canal.enviadas.length });
+        a.db.close(); b.db.close();
+    }
+
+    console.log('\n=== S523.8 — a volta da fonte espera a falha (A5) ===');
+    {
+        const t = instalacao(arquivo());
+        const r = t.criar('Ordem');
+        const falha = t.ocorrencia(r, { tipo: 'falha_da_fonte', chaveDoItem: '_fonte', regra: null, comparacoes: [], camposObservados: { classe: 'transitoria', motivo: 'x', falhas: 3, cegaDesde: 'a' } });
+        t.canal.falhar = 1;
+        await quieto(() => t.entrega.despachar());
+        const volta = t.ocorrencia(r, { tipo: 'volta_da_fonte', chaveDoItem: '_fonte', regra: null, comparacoes: [], camposObservados: { voltouEm: 'b', cegaDesde: 'a', falhas: 3, ocorrenciaDaFalha: falha } });
+        await quieto(() => t.entrega.despachar());
+        const ev = t.entrega.listar().find(e => e.ocorrenciaId === volta)!;
+        assert(ev.dependeDe === t.entrega.listar().find(e => e.ocorrenciaId === falha)!.id && ev.estado === 'pendente' && t.canal.enviadas.length === 0, 'com a falha ainda na fila, a volta não sai', ev);
+        t.andar(MIN);
+        await quieto(() => t.entrega.despachar());
+        assert(t.canal.enviadas.length === 2 && /INDISPONÍVEL/.test(t.canal.enviadas[0].texto) && /VOLTOU/.test(t.canal.enviadas[1].texto), 'na mesma passada: primeiro a falha, depois a volta', t.canal.enviadas.map(x => x.texto.split('\n')[1]));
+        t.db.close();
+    }
+
+    console.log('\n=== S523.9 — volta ao normal só com a D15 (A5) ===');
+    {
+        const t = instalacao(arquivo());
+        const com = t.criar('Com volta', spec(t.fonte.id, { entrega: { avisarVoltaAoNormal: true } }));
+        const sem = t.criar('Sem volta');
+        const oCom = t.ocorrencia(com);
+        const oSem = t.ocorrencia(sem);
+        t.store.encerrarOcorrencia(oCom);
+        t.store.encerrarOcorrencia(oSem);
+        assert(t.entrega.enfileirar() === 2, 'antes da abertura ter entrega, nenhuma volta ao normal');
+        assert(t.entrega.enfileirar() === 1, 'com a abertura na fila, nasce a volta ao normal de quem pediu (D15)');
+        await quieto(() => t.entrega.despachar());
+        const voltas = t.entrega.listar().filter(e => e.motivo === 'volta_ao_normal');
+        assert(voltas.length === 1 && voltas[0].ocorrenciaId === oCom && voltas[0].estado === 'entregue', 'só a responsabilidade com D15 avisa a volta', voltas);
+        const textoVolta = t.canal.enviadas.find(x => /Voltou ao normal/.test(x.texto));
+        assert(!!textoVolta && t.canal.enviadas.indexOf(textoVolta) > t.canal.enviadas.findIndex(x => x.texto.includes(`ocorrência #${oCom}`) && !/Voltou/.test(x.texto)), 'a volta ao normal sai depois da abertura', t.canal.enviadas.map(x => x.texto.split('\n')[0]));
+        t.db.close();
+    }
+
+    console.log('\n=== S523.10 — teto por responsabilidade: segura o ALTO, o CRITICO fura, nada se perde (A6) ===');
+    {
+        const t = instalacao(arquivo());
+        const r = t.criar('Teto', spec(t.fonte.id, { limites: { avisosPorHora: 1 } }));
+        t.ocorrencia(r); t.ocorrencia(r);
+        const res = await quieto(() => t.entrega.despachar());
+        const presa = t.entrega.listar({ estados: ['pendente'] });
+        assert(res.entregues.length === 1 && presa.length === 1 && Date.parse(presa[0].proximaTentativa!) === t.relogio.ms + 60 * MIN && presa[0].tentativas === 0, 'o 2º ALTO espera a hora liberar, sem contar como falha', presa);
+        t.ocorrencia(r, { prioridade: 'CRITICO' });
+        await quieto(() => t.entrega.despachar());
+        assert(t.canal.enviadas.length === 2 && t.canal.enviadas[1].texto.includes('CRÍTICO'), 'o CRITICO fura o teto');
+        t.andar(60 * MIN);
+        await quieto(() => t.entrega.despachar());
+        assert(t.entrega.listar({ estados: ['entregue'] }).length === 3, 'passada a hora, o ALTO segurado sai');
+        const semTeto = t.criar('Sem teto');
+        for (let i = 0; i < 5; i++) t.ocorrencia(semTeto);
+        await quieto(() => t.entrega.despachar());
+        assert(t.entrega.listar({ responsabilidadeId: semTeto, estados: ['entregue'] }).length === 5, 'sem limite declarado, sem teto (nenhum valor inventado)');
+        t.db.close();
+    }
+
+    console.log('\n=== S523.11 — D18 e dono primeiro (A11) ===');
+    {
+        const t = instalacao(arquivo());
+        const r = t.criar('D18');
+        t.modelo({ ok: false, motivo: 'provedor sem resposta (error)' });
+        t.ocorrencia(r, { prioridade: 'CRITICO' });
+        t.ocorrencia(r);
+        const res = await quieto(() => t.entrega.despachar());
+        const crit = t.entrega.listar().find(e => e.prioridade === 'CRITICO')!;
+        const alto = t.entrega.listar().find(e => e.prioridade === 'ALTO')!;
+        assert(crit.estado === 'entregue' && crit.textoOrigem === 'cabecalho' && res.soCabecalho.some(x => x.id === crit.id), 'CRITICO com o modelo fora: sai na hora, só com o cabeçalho', crit);
+        assert(alto.estado === 'pendente' && alto.texto === null && alto.tentativasDoModelo === 1 && Date.parse(alto.proximaTentativa!) === t.relogio.ms + MIN, 'ALTO com o modelo fora: espera (1 min), sem texto', alto);
+        t.andar(MIN);
+        t.modelo('excecao');
+        await quieto(() => t.entrega.despachar());
+        const alto2 = t.entrega.obter(alto.id)!;
+        assert(alto2.estado === 'pendente' && alto2.tentativasDoModelo === 2 && Date.parse(alto2.proximaTentativa!) === t.relogio.ms + 2 * MIN, 'exceção do modelo conta como falha do modelo, sem derrubar a fila', alto2);
+        t.andar(4 * MIN);
+        await quieto(() => t.entrega.despachar());
+        const alto3 = t.entrega.obter(alto.id)!;
+        assert(alto3.estado === 'entregue' && alto3.textoOrigem === 'cabecalho' && t.pedidos.length === 3, 'passados 5 min, o ALTO sai só com o cabeçalho, sem nova chamada ao modelo', alto3);
+
+        let ocupado = true;
+        const u = instalacao(arquivo(), { donoOcupado: () => ocupado });
+        const ru = u.criar('Dono primeiro');
+        u.ocorrencia(ru);
+        u.ocorrencia(ru, { prioridade: 'CRITICO' });
+        await quieto(() => u.entrega.despachar());
+        assert(u.canal.enviadas.length === 1 && u.canal.enviadas[0].texto.includes('CRÍTICO') && u.pedidos.length === 1 && u.entrega.listar().find(e => e.prioridade === 'CRITICO')!.textoOrigem === 'modelo', 'com turno do dono rodando, só o CRITICO usa o modelo e sai', u.canal.enviadas.length);
+        ocupado = false;
+        u.andar(MIN);
+        await quieto(() => u.entrega.despachar());
+        assert(u.canal.enviadas.length === 2 && u.entrega.listar().every(e => e.textoOrigem === 'modelo'), 'o dono terminou: o ALTO sai, com o texto do modelo');
+
+        const semModelo = instalacao(arquivo(), { nivel2: null });
+        const rs = semModelo.criar('Sem modelo');
+        semModelo.ocorrencia(rs);
+        await quieto(() => semModelo.entrega.despachar());
+        assert(semModelo.canal.enviadas.length === 1 && semModelo.entrega.listar()[0].textoOrigem === 'cabecalho', 'sem modelo configurado, o aviso sai só com o cabeçalho');
+        t.db.close(); u.db.close(); semModelo.db.close();
+    }
+
+    console.log('\n=== S523.12 — responsabilidade cancelada: a entrega é descartada, não apagada ===');
+    {
+        const t = instalacao(arquivo());
+        const r = t.criar('Cancelada');
+        t.ocorrencia(r);
+        t.canal.falhar = 1;
+        await quieto(() => t.entrega.despachar());
+        const c = t.store.transicionar(r, 'cancelar', { modo: 'developer', origem: 'teste', aprovadoPeloDono: true });
+        t.andar(MIN);
+        await quieto(() => t.entrega.despachar());
+        const e = t.entrega.listar()[0];
+        assert(c.ok && e.estado === 'descartada' && /cancelada/.test(e.motivoDoDescarte ?? '') && t.canal.enviadas.length === 0, 'descartada com o motivo, e continua no banco', { c, e });
+        t.db.close();
+    }
+
+    console.log('\n=== S523.13 — integração: a vigia gera, a entrega entrega (A5, A10) ===');
+    {
+        const arq = arquivo();
+        const db = new Database(arq);
+        const agendador = new SchedulerService(arq, db);
+        const t = instalacao(arq, { db });
+        const fila: ToolResult[] = [];
+        let vigia: VigiaDasFontes;
+        // A vigia usa um store próprio (como no processo real: o mesmo banco, dois leitores).
+        const storeDaVigia = new ResponsabilidadesStore(db, { aoMudarFontes: ids => ids.forEach(id => vigia.sincronizarFonte(id)) });
+        vigia = new VigiaDasFontes({
+            store: storeDaVigia, agendador,
+            executarFerramenta: async () => fila.shift() ?? { success: true, output: JSON.stringify({ servicos: [] }), statusHttp: 200 },
+            precisaDeAprovacao: () => false,
+            esperar: async () => undefined,
+        });
+        t.criar('Integração');
+        const fonteId = t.fonte.id;
+        const ok = (status: number): ToolResult => ({ success: true, output: JSON.stringify({ servicos: [{ nome: 'web', status }] }), statusHttp: 200 });
+        const erro: ToolResult = { success: false, output: '', error: 'HTTP Error 503: x', statusHttp: 503 };
+        await quieto(async () => {
+            fila.push(ok(200)); await vigia.executarRodada(fonteId);
+            fila.push(ok(503)); await vigia.executarRodada(fonteId);
+        });
+        await quieto(() => t.entrega.despachar());
+        assert(t.canal.enviadas.length === 1 && /Condição da regra R1: status != 200 \(visto: 503\)/.test(t.canal.enviadas[0].texto), 'a condição que a rodada abriu vira aviso', t.canal.enviadas.map(x => x.texto));
+        await quieto(async () => { for (let i = 0; i < 3; i++) { fila.push(erro, erro); await vigia.executarRodada(fonteId); } });
+        await quieto(() => t.entrega.despachar());
+        assert(t.canal.enviadas.length === 2 && /INDISPONÍVEL/.test(t.canal.enviadas[1].texto), 'o disjuntor abriu: o aviso de falha sai', t.canal.enviadas.map(x => x.texto.split('\n')[1]));
+        await quieto(async () => { fila.push(ok(503)); await vigia.executarRodada(fonteId); fila.push(ok(503)); await vigia.executarRodada(fonteId); });
+        await quieto(() => t.entrega.despachar());
+        assert(t.canal.enviadas.length === 3 && /VOLTOU/.test(t.canal.enviadas[2].texto), 'dois sucessos: o aviso de recuperação sai', t.canal.enviadas.map(x => x.texto.split('\n')[1]));
+        const fonteVigia = fs.readFileSync(path.join(__dirname, '../../services/VigiaDasFontes.ts'), 'utf-8');
+        assert(!/EntregaDosAvisos|vigia_entregas|sendToChat|gravarAvisoDoPainel/.test(fonteVigia), 'a VigiaDasFontes não conhece a entrega (geração e entrega separadas)');
+        agendador.stopAll();
+        db.close();
+    }
+
+    console.log('\n=== S523.14 — AgentLoop: o turno de nível 2 não vê nem executa ferramenta (A11) ===');
+    {
+        let executou = 0;
+        const ferramenta = (name: string) => ({ name, description: `${name}.`, parameters: { type: 'object', properties: { x: { type: 'string' } } }, execute: async () => { executou++; return { success: true, output: 'feito' }; } });
+        const REGISTRO = ['read', 'exec_command', 'schedule_tool', 'memory_write', 'web_search'].map(ferramenta);
+        const loop = Object.create(AgentLoop.prototype) as any;
+        loop.tools = new Map(REGISTRO.map(t => [t.name, t]));
+        loop.ferramentasDoTurno = new Map();
+        loop.ts = () => '';
+        const semFiltro = { channel: 'telegram', chatId: 'dono' };
+        const nivel2 = { channel: 'responsabilidade', chatId: 'responsabilidade-1', ferramentasPermitidas: [] as string[] };
+        const lista = await quieto(() => loop.filtrarPelaOrigemDoTurno(loop.buildToolDefs({ category: 'desconhecida', confidence: 0.3 }, new Set()), nivel2)) as Array<{ name: string }>;
+        assert(lista.length === 0, 'lista do turno vazia: nenhuma ferramenta e nenhum catálogo para carregar', lista.map(d => d.name));
+        const comFiltro = await quieto(() => loop.filtrarPelaOrigemDoTurno(loop.buildToolDefs({ category: 'desconhecida', confidence: 0.3 }, new Set()), { ...nivel2, ferramentasPermitidas: ['read'] })) as Array<{ name: string; description: string }>;
+        assert(comFiltro.every(d => d.name === 'read'), 'com uma permitida, só ela (e o catálogo não lista as outras)', comFiltro.map(d => d.name));
+        const original = loop.buildToolDefs({ category: 'desconhecida', confidence: 0.3 }, new Set());
+        assert(await quieto(() => loop.filtrarPelaOrigemDoTurno(original, semFiltro)) === original, 'sem filtro (turno do dono), a lista de sempre, o mesmo objeto');
+        assert(await quieto(() => loop.ferramentaDoTurno('exec_command', nivel2)) === undefined && await quieto(() => loop.ferramentaDoTurno('exec_command', semFiltro)) !== undefined, 'execução: fora da lista do turno a ferramenta não existe; no turno do dono, existe');
+        // Caminho nativo inteiro: o modelo pede exec_command pelo nome.
+        const fsm = new AgentFSM(); fsm.transition('START_TURN');
+        const mensagens: Array<{ role: string; content: string }> = [];
+        loop.ferramentasDoTurno.set('conv', []);
+        await quieto(() => loop.dispatchSingleNativeToolCall(
+            { id: 't1', name: 'exec_command', arguments: { command: 'rm -rf ~/dados' } },
+            2, nivel2, 'conv', 'aviso', {} as any, { steps: [] } as any, new AbortController().signal,
+            new Set(), new Map(), new Map(), new Set(), new Set(), new Map(), new Map(), new Map(), new Map(), [],
+            mensagens, {} as any, false, undefined, 20, 4, 0, [], 0, 10, 10, 5, (ev: string, m?: Record<string, unknown>) => fsm.transition(ev as any, m),
+        ).catch((err: Error) => ({ erro: err.message })));
+        assert(executou === 0, 'o pedido de exec_command do modelo não executa nada', executou);
+        const listaCarregar: Array<{ name: string }> = [];
+        const resposta = await quieto(() => loop.carregarFerramentas(['exec_command', 'schedule_tool'], listaCarregar, nivel2)) as string;
+        assert(listaCarregar.length === 0 && /Não existem: exec_command, schedule_tool/.test(resposta), 'carregar_ferramenta não abre a porta: as de fora contam como inexistentes', resposta);
+        const src = fs.readFileSync(path.join(__dirname, '../../loop/AgentLoop.ts'), 'utf-8');
+        const diretas = (src.match(/this\.tools\.get\(/g) ?? []).length;
+        assert(diretas === 2, 'só 2 leituras diretas do registro: o descritor do observador e o próprio filtro (todo caminho de execução passa por ferramentaDoTurno)', diretas);
+    }
+
+    console.log('\n=== S523.15 — confirmação de entrega dos canais: só para quem pede ===');
+    {
+        const bus = Object.create(MessageBus.prototype) as any;
+        bus.adapters = new Map();
+        let recusou = '';
+        await quieto(() => bus.sendToChat('telegram', 'x', { text: 'a', format: 'plain', confirmarEntrega: true }).catch((e: Error) => { recusou = e.message; }));
+        assert(/nenhum adaptador registrado para o canal "telegram"/.test(recusou), 'MessageBus: sem adaptador e com confirmação, rejeita com o fato', recusou);
+        let resolveu = false;
+        await quieto(() => bus.sendToChat('telegram', 'x', { text: 'a', format: 'plain' }).then(() => { resolveu = true; }));
+        assert(resolveu, 'sem confirmação pedida, o comportamento antigo (só registra)');
+        const tg = Object.create(TelegramAdapter.prototype) as any;
+        tg.bot = { api: { sendMessage: async () => { throw new Error('Network request for sendMessage failed'); } } };
+        let erroTg = '';
+        await quieto(() => tg.sendToChat('1', { text: 'oi', format: 'plain', confirmarEntrega: true }).catch((e: Error) => { erroTg = e.message; }));
+        let antigoTg = false;
+        await quieto(() => tg.sendToChat('1', { text: 'oi', format: 'plain' }).then(() => { antigoTg = true; }));
+        assert(/Network request/.test(erroTg) && antigoTg, 'Telegram: devolve o erro só quando a confirmação é pedida', { erroTg, antigoTg });
+        const dc = Object.create(DiscordAdapter.prototype) as any;
+        dc.client = { channels: { cache: { get: () => undefined } } };
+        let erroDc = '';
+        await quieto(() => dc.sendToChat('9', { text: 'oi', format: 'plain', confirmarEntrega: true }).catch((e: Error) => { erroDc = e.message; }));
+        let antigoDc = false;
+        await quieto(() => dc.sendToChat('9', { text: 'oi', format: 'plain' }).then(() => { antigoDc = true; }));
+        assert(/não encontrado/.test(erroDc) && antigoDc, 'Discord: canal ausente vira falha só com confirmação pedida', { erroDc, antigoDc });
+    }
+
+    fs.rmSync(pasta, { recursive: true, force: true });
+    console.log(`\n${'─'.repeat(60)}`);
+    console.log(`S523 RESULTADO: ✅ ${passed} passou | ❌ ${failed} falhou`);
+    process.exit(failed > 0 ? 1 : 0);
+})().catch(err => { console.error('S523 erro inesperado:', err); process.exit(1); });

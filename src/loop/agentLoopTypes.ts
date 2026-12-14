@@ -227,6 +227,13 @@ export interface ChannelContext {
      */
     ferramentasCarregadas?: Set<string>;
     /**
+     * ADR-056, RD-4 (seção 10, itens 3 e 4): as únicas ferramentas que ESTE turno vê e executa. Ausente = sem filtro (o turno do
+     * dono, como sempre). Lista vazia = nenhuma: o turno de nível 2 de uma responsabilidade com escopo "avisar". O filtro vale
+     * na lista do turno, no catálogo da ADR-021, no `carregar_ferramenta` e em todo caminho de execução (nativo, protocolo
+     * JSON, entrega, atalho do roteador e retentativa): o modelo que pede uma ferramenta de fora recebe a recusa, nunca o efeito.
+     */
+    ferramentasPermitidas?: readonly string[];
+    /**
      * Só observabilidade (`[GROUNDING-TRACE]`, S-E/issue 048): a qual goal/step este turno pertence.
      * Nenhuma decisão lê isto — existe para o log do juiz de grounding poder dizer QUAL passo do
      * plano produziu o texto avaliado, sem o AgentLoop precisar conhecer a semântica de goals.

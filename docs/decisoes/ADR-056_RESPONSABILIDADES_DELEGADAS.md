@@ -4,8 +4,9 @@ Data: 13/12/2026. Status: **aceita** (13/12/2026).
 - A operadora aprovou a direção arquitetural e pediu a implementação em sprints:
   `docs/responsabilidades-delegadas-2026/SPRINTS_RESPONSABILIDADES_DELEGADAS.md`.
 - As escolhas da seção 13 valem como aprovadas com a ADR.
-- Continuam pendentes os **valores** de D4, D5 (qual serviço), D6 (lugares e tempos), D11, D12, D14, D16 e D18. Cada
-  sprint só começa com os valores de que precisa.
+- Continuam pendentes os **valores** de D5 (qual serviço), D6 (lugares e tempos), D11, D12, D14 e parte da D16
+  (horário silencioso, horários do resumo, janela do `MEDIO`, repetição do `CRITICO`). Cada sprint só começa com os
+  valores de que precisa. D4 foi dada em 13/12; D18 e o teto da D16, em 14/12 (seção 7).
 
 Histórico deste arquivo:
 - v1, "loop disparado por evento externo" (462e208);
@@ -236,6 +237,30 @@ Duplicidade, em três camadas:
 - a chave do fato entre responsabilidades (um aviso só, citando as duas);
 - o agrupamento no envio.
 
+Entrega garantida (RD-4, pedido e valores da operadora em 14/12/2026):
+- **Fila persistente.** `vigia_entregas` guarda uma entrega por ocorrência e motivo, e `vigia_entregas_tentativas`
+  guarda cada tentativa do modelo e do envio. A fila é lida do banco (seção 9). É o padrão Outbox na forma de leitor
+  do banco: a ocorrência já é o registro durável do evento. A geração (`VigiaDasFontes`) não conhece a entrega.
+- **Idempotência.**
+  - a chave única `ocorrencia:<id>:<motivo>`;
+  - a tomada para envio por compare-and-set;
+  - o texto composto uma vez e gravado, para o reenvio repetir o mesmo texto.
+- **Pelo menos uma vez.**
+  - só conta como entregue o envio que o canal confirma (`NormalizedResponse.confirmarEntrega`);
+  - um envio cortado por reinício volta como reenvio, e o texto diz que pode ter chegado antes;
+  - "exatamente uma vez" não é possível: a API do Telegram não tem chave de idempotência.
+- **Canal fora.**
+  - a espera é de 1 min, dobrando até 30 min, sem limite de tentativas;
+  - depois de 3 falhas seguidas, vai também uma cópia para os avisos do painel;
+  - nada é apagado.
+- **Teto (D16).** Só o `limites.avisosPorHora` da responsabilidade. O `CRITICO` fura; o resto espera a hora liberar.
+  Sem valor declarado, não há teto.
+- **D18.** O `ALTO` espera o texto do modelo até 5 min e depois sai só com o cabeçalho. O `CRITICO` não espera.
+- **Volta ao normal (D15, P9).**
+  - só para a responsabilidade que pediu na criação;
+  - a volta da fonte sempre sai, porque fecha uma falha avisada;
+  - toda volta espera a entrega da sua origem.
+
 Todo aviso começa por um cabeçalho determinístico com os fatos do nível 0 (responsabilidade, fonte, valores,
 horário). Depois vem o texto do modelo.
 
@@ -292,6 +317,17 @@ horário). Depois vem o texto do modelo.
 - Turnos do dono não entram na fila. Enquanto um turno do dono roda, a fila só despacha `CRITICO`.
 - Implementação: estender o `ConversationQueueManager`, se couber sem distorcer o papel dele. Senão, uma fila pequena
   lendo do banco. A escolha sai do gate "Extensão antes de Criação", refeito na fase 1 com o código aberto.
+- Gate refeito na RD-4 (14/12/2026): fila pequena lendo do banco, no `EntregaDosAvisos`.
+  - O `ConversationQueueManager` serializa mensagens por conversa, em memória, e não persiste nada.
+  - Estendê-lo para guardar entregas, tentativas e esperas mudaria o papel dele e o deixaria com estado durável.
+  - A fila nova não duplica nenhum mecanismo existente:
+    - o destino é o `AvisosDoDono`;
+    - o envio é o `MessageBus`;
+    - o painel é o `avisos_do_painel`;
+    - o texto do modelo é o `AgentLoop`;
+    - a máscara é `mascararSegredos`.
+  - Turno do dono em andamento = linha em `turnos_em_andamento` (ADR-050), que o `MessageBus` registra para toda
+    mensagem recebida.
 
 ## 10. Segurança
 
@@ -364,9 +400,9 @@ Só turnos com origem no dono (conversa ou painel) veem essas ações.
 | D13 | Ferramenta | Estender `schedule_tool` | **Aprovada** 13/12 | — |
 | D14 | Retenção | Em dias | **Aprovada** 13/12 | Dias, ou "guardar tudo" |
 | D15 | Volta ao normal | Por responsabilidade, na criação | **Aprovada** 13/12 | Nenhum global |
-| D16 | Entrega por prioridade | Seção 7 | **Aprovada** com a ADR 13/12 | Horário silencioso; horários do resumo; janela do `MEDIO`; teto por hora; repetição do `CRITICO` |
+| D16 | Entrega por prioridade | Seção 7 | **Aprovada** com a ADR 13/12 | Teto dado 14/12: só o `avisosPorHora` da responsabilidade. **Falta:** horário silencioso; horários do resumo; janela do `MEDIO`; repetição do `CRITICO` |
 | D17 | Quem muda a prioridade | Regra gravada; nível 1 só dentro da faixa, nunca para `CRITICO` | **Aprovada** com a ADR 13/12 | — |
-| D18 | Aviso sem modelo | `CRITICO` na hora; `ALTO` depois de um prazo | **Aprovada** com a ADR 13/12 | Prazo do `ALTO` |
+| D18 | Aviso sem modelo | `CRITICO` na hora; `ALTO` depois de um prazo | **Aprovada**; valor dado 14/12 | 5 min |
 
 Nenhum valor tem padrão no código. Sem o valor, a fase que depende dele não começa.
 
@@ -393,12 +429,14 @@ Nenhum valor tem padrão no código. Sem o valor, a fase que depende dele não c
 - `CircuitBreaker`: salvar e restaurar o estado;
 - `OwnerProfileService`: lugares;
 - `weather`: previsão por hora, e candidatos em vez do primeiro resultado (A2);
-- `ConversationQueueManager`: prioridade e semáforo, se couber (seção 9).
+- `ConversationQueueManager`: prioridade e semáforo, se couber (seção 9);
+- `MessageBus.sendToChat`, `TelegramAdapter` e `DiscordAdapter`: confirmação de entrega quando pedida (RD-4).
 
 **Novos:**
 - as tabelas `responsabilidades`, `vigia_fontes` e `vigia_ocorrencias`;
 - o avaliador da condição e da junção (função pura);
-- o despachante de entrega por prioridade (janela, teto, resumo, horário silencioso);
+- o despachante de entrega por prioridade: `EntregaDosAvisos` (RD-4: fila, idempotência, tentativas, teto e D18;
+  janela, resumo e horário silencioso na RD-8);
 - a fila global, se a extensão do `ConversationQueueManager` não couber.
 
 **Descartados**, com o porquê na análise (seção 6.8):

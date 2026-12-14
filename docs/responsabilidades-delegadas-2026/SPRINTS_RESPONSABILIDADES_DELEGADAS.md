@@ -46,7 +46,7 @@ conferido no navegador da instância isolada.
 | RD-1 | Fundação: dados, estados e avaliador | 1 | RD-0 | — | **Concluída** (local, 13/12) |
 | RD-2 | Nível 0: fonte compartilhada no agendador | 1 | RD-1 | — | **Concluída** (local, 13/12) |
 | RD-3 | Falha da fonte: classificação, disjuntor e cegueira | 1 | RD-2 | D4 (dado 13/12) | **Concluída** (local, 13/12) |
-| RD-4 | Nível 2 e entrega imediata (`CRITICO` e `ALTO`) | 1 | RD-2 | — | Planejada |
+| RD-4 | Nível 2 e entrega dos avisos (`CRITICO` e `ALTO`) | 1 | RD-2 | D18 e teto da D16 (dados 14/12) | **Concluída** (local, 14/12); falta a ponta a ponta com modelo real (cota) |
 | RD-5 | Gestão pela conversa e piloto | 1 | RD-3, RD-4 | D5 | Planejada; aguarda D5 |
 | RD-6 | Nível 1 e faixa de prioridade | 2 | RD-5 | — | Planejada |
 | RD-7 | Ações declaradas, silêncio por campo, orçamento e retenção | 2 | RD-6 | D12, D14 | Planejada |
@@ -199,24 +199,90 @@ RD-4 pode vir antes de RD-3.
   - o `CircuitBreaker` é usado pelos provedores: a extensão só acrescenta métodos;
   - a `api_request` sem `timeout` continua sem teto.
 
-### RD-4 — Nível 2 e entrega imediata
+### RD-4 — Nível 2 e entrega dos avisos
 
-- **Objetivo:** a ocorrência vira aviso.
-- **Funcionalidades:**
-  - fila sequencial lendo as ocorrências `pendente` do banco;
-  - turno de nível 2 pelo consumidor do agendado;
-  - filtro de ferramentas pela origem do turno: escopo "avisar" = nenhuma ferramenta; turno de responsabilidade não
-    vê `schedule_tool` nem `memory_write`;
-  - conversa da responsabilidade + aviso final na conversa do dono com o id da ocorrência (D10);
-  - cabeçalho determinístico;
-  - `CRITICO` e `ALTO` entregues na hora. `MEDIO` e `BAIXO` ficam `pendente`, visíveis, até a RD-8;
-  - dono primeiro: enquanto um turno do dono roda, a fila só despacha `CRITICO`.
-- **Arquivos:** `AgentLoop` (parâmetro de ferramentas permitidas; ADR-021), `AgentController.ts`, `AvisosDoDono`.
-- **Aceite:** aviso no canal certo com cabeçalho; nenhuma ferramenta disponível no turno "avisar" (comprovado pelo
-  registro do turno); reinício com ocorrência pendente → entregue depois de subir.
-- **Testes:** filtro de ferramentas com modelo simulado; ponta a ponta com modelo real **só com autorização de
-  cota**.
-- **Riscos:** mexe no `AgentLoop`, que é central. A mudança é um parâmetro opcional; sem ele, nada muda.
+- **Objetivo:** a ocorrência vira aviso, entregue com garantia, sem o modelo decidir o que é evento.
+- **Pedido da operadora (14/12/2026), além do plano original:**
+  - fila persistente de entrega (padrão Outbox);
+  - identificador único e idempotência;
+  - tentativas com espera crescente;
+  - pendentes sobrevivem ao reinício;
+  - avisos de abertura, de falha da fonte e de recuperação;
+  - nada de duplicação nem inundação;
+  - sucesso e falha de entrega registrados;
+  - canal fora do ar não apaga nada;
+  - canais novos entram sem mudar a fila;
+  - geração e entrega separadas.
+- **Valores dados pela operadora em 14/12/2026:**
+  - texto do aviso: cabeçalho determinístico mais o texto do modelo (nível 2), como no plano;
+  - espera entre tentativas de envio: 1 min, dobrando até 30 min, sem limite de tentativas;
+  - cópia nos avisos do painel depois de 3 falhas seguidas do canal, sem parar de tentar o canal;
+  - teto contra inundação: só o `limites.avisosPorHora` da responsabilidade; sem valor declarado, sem teto. O
+    `CRITICO` fura o teto;
+  - D18: o `ALTO` espera o texto do modelo até 5 min e depois sai só com o cabeçalho. O `CRITICO` não espera: com o
+    modelo fora, sai na hora só com o cabeçalho.
+- **Desenho:**
+  - **Geração × entrega.** A `VigiaDasFontes` só grava ocorrências. O `EntregaDosAvisos` lê as ocorrências do
+    banco e cria as entregas (ADR seção 9: a fila é uma visão do banco). É o Outbox na forma de leitor do banco
+    (*polling publisher*): a tabela de ocorrências já é o registro durável do evento.
+  - **Fila:** tabela `vigia_entregas`, com uma entrega por ocorrência e motivo, e `vigia_entregas_tentativas`, com
+    cada tentativa do modelo e do envio.
+  - **Idempotência:** a chave única `ocorrencia:<id>:<motivo>` vale contra varredura repetida. A tomada da entrega é
+    compare-and-set (`pendente` → `enviando`) e vale contra dois despachos ao mesmo tempo. O texto é composto uma vez
+    e gravado; o reenvio usa o mesmo texto.
+  - **Motivos:**
+    - `ocorrencia`: a condição, a falha da fonte ou a volta da fonte;
+    - `volta_ao_normal`: a condição deixou de valer, só com `avisarVoltaAoNormal` (D15).
+  - **Ordem:** a volta só sai depois da entrega da sua origem. Entre as prontas, `CRITICO` vem primeiro e, dentro
+    da classe, a mais antiga.
+  - **Entrega garantida pelo menos uma vez:**
+    - o envio só conta como entregue com a confirmação do canal (`NormalizedResponse.confirmarEntrega`);
+    - Telegram e Discord passam a devolver o erro quando a confirmação é pedida;
+    - os outros chamadores não mudam;
+    - um envio cortado por reinício volta para a fila marcado como reenvio, e o texto avisa que pode ter chegado
+      antes.
+  - **Destino:** o de `AvisosDoDono.destinoDoDisparo` (ADR-049), lido na hora. Um canal sem push vai para o painel.
+  - **Nível 2:**
+    - o turno do `AgentLoop` roda na conversa `responsabilidade:<id>` (D10), com `ChannelContext.ferramentasPermitidas`;
+    - com escopo `avisar` ou `perguntar`, nenhuma ferramenta. As ações declaradas (`acoes`) são da RD-7: até lá,
+      o turno também roda sem ferramenta;
+    - falha do modelo = os sinais estruturados `providerFailure`, `groundingBlock`, `concurrentTurnRejected`, exceção
+      ou texto vazio. Nunca a leitura do texto;
+    - dono primeiro: com um turno do dono em andamento (`turnos_em_andamento`, ADR-050), o `ALTO` espera; o
+      `CRITICO`, não.
+  - **Histórico:** o aviso entregue também é gravado na conversa de destino, como faz o agendador, para o dono
+    perguntar "por quê" no turno seguinte.
+- **Critérios de aceite:**
+  - **A1** cada ocorrência `CRITICO` ou `ALTO` pendente vira uma entrega; `MEDIO` e `BAIXO`, não (RD-8);
+  - **A2** varrer de novo e despachar ao mesmo tempo nunca duplicam a entrega nem o envio;
+  - **A3** canal com erro: a tentativa conta e a próxima sai em 1, 2, 4, 8, 16 e depois 30 min, com o mesmo texto;
+  - **A4** reinício: a pendente sai depois de subir; a cortada no envio sai como reenvio;
+  - **A5** abertura, falha da fonte e volta da fonte são entregues; a volta ao normal só com D15; a volta nunca sai
+    antes da origem;
+  - **A6** o `limites.avisosPorHora` segura o `ALTO` sem perder nada; o `CRITICO` fura;
+  - **A7** cada tentativa fica gravada; a ocorrência vira `avisada`, com o canal e a hora;
+  - **A8** canal fora: nada é apagado; depois de 3 falhas seguidas, cópia no painel, e o canal continua sendo
+    tentado;
+  - **A9** a fila não conhece canal: o destino vem do `AvisosDoDono` e o envio do `MessageBus`;
+  - **A10** a `VigiaDasFontes` não ganha código de entrega;
+  - **A11** nível 2:
+    - o cabeçalho sempre vem antes do texto do modelo;
+    - o turno roda com 0 ferramentas, e a execução de uma ferramenta pedida pelo modelo é recusada;
+    - `CRITICO` sem modelo sai na hora;
+    - `ALTO` espera até 5 min;
+    - o dono tem a vez;
+  - **A12** o cabeçalho não leva URL, comando nem segredo; o texto inteiro passa por `mascararSegredos`.
+- **Arquivos:** `AgentLoop` (parâmetro de ferramentas permitidas; ADR-021), `agentLoopTypes.ts`, `ChannelAdapter.ts`,
+  `MessageBus.ts`, `TelegramAdapter.ts`, `DiscordAdapter.ts`, `AgentController.ts`, `ResponsabilidadesStore.ts`
+  (marcar o resultado), novo `EntregaDosAvisos.ts`.
+- **Testes:**
+  - unitários, negativos e de integração com modelo e canal simulados;
+  - instância isolada sem modelo;
+  - ponta a ponta com modelo real **só com autorização de cota**, pedida com a estimativa de chamadas e tokens.
+- **Riscos:**
+  - mexe no `AgentLoop`, que é central. A mudança é um parâmetro opcional; sem ele, nada muda;
+  - o Telegram divide texto acima de 4096 caracteres: se a 2ª parte falhar, o reenvio repete a 1ª. Não há chave de
+    idempotência na API do Telegram.
 
 ### RD-5 — Gestão pela conversa e piloto
 
@@ -567,6 +633,139 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
   encerradas. Ganharam campo (`voltas`) e rótulo próprios, e o S522 agora verifica isso.
 - **Teste esperava o valor errado.** O agendador devolve `active` como 0/1, não como `false`.
 
+### RD-4 — Nível 2 e entrega dos avisos (14/12/2026)
+
+- **Implementado:**
+  - fila persistente `vigia_entregas` + `vigia_entregas_tentativas` no novo `src/services/EntregaDosAvisos.ts`;
+  - a fila lê as ocorrências do banco; a `VigiaDasFontes` não mudou;
+  - idempotência pela chave única `ocorrencia:<id>:<motivo>`, mais a tomada por compare-and-set e o texto composto
+    uma vez;
+  - espera de 1 min dobrando até 30 min, sem limite de tentativas;
+  - cópia no painel na 3ª falha seguida do canal;
+  - teto pelo `limites.avisosPorHora`, que o CRITICO fura;
+  - ordem: a volta só sai depois da origem, e o CRITICO vem primeiro;
+  - volta ao normal (D15) e volta da fonte (P9);
+  - D18: CRITICO na hora, ALTO até 5 min;
+  - dono primeiro;
+  - descarte (sem apagar) da entrega de responsabilidade cancelada.
+  - **Cabeçalho determinístico:**
+    - classe, responsabilidade, id da ocorrência, regra, valor visto, item, campos, horário local;
+    - a fonte só por id e ferramenta, nunca URL ou comando;
+    - o texto inteiro passa por `mascararSegredos`.
+  - **Nível 2:**
+    - `AgentLoop.process` na conversa `responsabilidade-<id>` (D10), com `ChannelContext.ferramentasPermitidas = []`;
+    - falha do modelo por sinal estruturado (`providerFailure`, `groundingBlock`, `concurrentTurnRejected`, exceção,
+      texto vazio).
+  - **Filtro de ferramentas no `AgentLoop`:**
+    - `registroDoTurno`, `ferramentaDoTurno` e `filtrarPelaOrigemDoTurno`;
+    - aplicado na lista do turno, no catálogo da ADR-021, no `carregar_ferramenta` e em todos os caminhos de execução
+      (nativo, protocolo JSON, entrega, atalho do roteador, retentativas e retomada de autorização);
+    - sem o parâmetro, nada muda.
+  - **Confirmação de entrega:**
+    - `NormalizedResponse.confirmarEntrega`;
+    - o `MessageBus` recusa canal sem adaptador ou sem `sendToChat`;
+    - Telegram e Discord devolvem o erro em vez de só registrá-lo;
+    - só quem pede a confirmação vê a diferença.
+  - **Integração no `AgentController`:**
+    - despacho depois de cada rodada da vigia;
+    - no boot, recupera os envios cortados e despacha;
+    - `parar()` no desligamento;
+    - o aviso também entra no histórico da conversa.
+  - **`ResponsabilidadesStore`:** `marcarResultadoDaOcorrencia` e `registrarUltimoAviso`.
+- **Arquivos:**
+  - `src/services/EntregaDosAvisos.ts` (novo), `src/services/ResponsabilidadesStore.ts`, `src/loop/AgentLoop.ts`,
+    `src/loop/agentLoopTypes.ts`;
+  - `src/channels/ChannelAdapter.ts`, `src/channels/MessageBus.ts`, `src/channels/TelegramAdapter.ts`,
+    `src/channels/DiscordAdapter.ts`, `src/core/AgentController.ts`;
+  - `src/__tests__/regression/S523_EntregaDosAvisos.test.ts` (novo), `S71_UnifiedIntentRouter_ContextualClassification.test.ts` (recenseamento);
+  - ADR-056 (seções 1, 7, 9, 13 e 14) e este plano.
+- **Decisões técnicas:**
+  - Outbox como leitor do banco, sem escrever na transação da geração. A ocorrência já é o evento durável, e assim
+    geração e entrega ficam separadas;
+  - pelo menos uma vez, com o reenvio marcado no texto;
+  - o prazo da D18 conta da entrada na fila. Uma volta que esperou a origem por mais de 5 min já sai só com o
+    cabeçalho;
+  - sem o modelo configurado (dependência ausente), o aviso sai só com o cabeçalho, sem esperar;
+  - "dono ocupado" = qualquer linha em `turnos_em_andamento`. Numa instalação de um dono só, é o turno dele;
+  - o escopo `acoes` também roda sem ferramenta até a RD-7.
+- **Testes:**
+  - **S523:** 74 verificações em 15 seções, todas passando, também pelo executor com checagem de tipos;
+  - **S413** (catálogo da ADR-021): passa;
+  - `npx tsc --noEmit`: limpo;
+  - `--afetados`: 387 de 511 selecionados; 383 passaram, 3 ignorados por dependência opcional ausente (S167, S168,
+    S501) e 1 falhou;
+  - a falha foi do S71, o recenseamento de `recordAssistantMessage`:
+    - o aviso entra no histórico por um 5º ponto do `AgentController`, e a entrega acontece no serviço, fora da janela
+      que o teste lê;
+    - a garantia vale, mas não estava provada;
+    - o S71 agora conta 5 e prova a ordem dentro de `EntregaDosAvisos.enviar`: envio aguardado → falha com `return`
+      → `entregue` → histórico;
+    - a mutação "grava antes de enviar" reprova;
+  - S71 e S523 passam pelo executor.
+- **Quebras propositais:** 15 mutações, todas pegas (exit 1). Arquivos restaurados idênticos (`cmp`).
+  - M1: MEDIO entra na fila;
+  - M2: sem compare-and-set;
+  - M3: espera linear;
+  - M4: reinício sem a marca de reenvio;
+  - M5: volta sem dependência;
+  - M6: teto aplicado ao CRITICO;
+  - M7: CRITICO espera o modelo;
+  - M8: cópia no painel tardia;
+  - M9: URL no cabeçalho;
+  - M10: execução sem filtro;
+  - M11: lista sem filtro;
+  - M12: o Telegram engole o erro;
+  - M13: dono ignorado;
+  - M14: recompõe o texto a cada tentativa;
+  - M15: a ocorrência não vira `avisada`.
+- **Instância isolada, sem modelo:**
+  - cópia do banco da RD-3, com 11 ocorrências reais pendentes; porta própria; `OLLAMA_URL` numa porta morta e sem
+    modelo escolhido;
+  - nenhuma chamada a provedor saiu (`attempts=0` em todas);
+  - **Boot 1:**
+    - a migração criou as tabelas e 11 entregas;
+    - na passada seguinte, as 2 voltas ao normal (D15);
+    - o CRITICO #3 saiu na hora, só com o cabeçalho, para o painel (as responsabilidades vieram do canal web, que não
+      tem push);
+    - os ALTO foram adiados pelo modelo fora;
+    - cada turno de nível 2 registrou "0 ferramenta(s) na lista; permitidas: nenhuma".
+  - **Processo morto no meio da espera.**
+  - **Boot 2:**
+    - a fila estava inteira no banco;
+    - aos 5 min da entrada na fila, os 8 ALTO saíram só com o cabeçalho;
+    - as voltas da fonte (#8, #9) saíram depois das falhas (#4, #5);
+    - as voltas ao normal saíram depois das aberturas.
+  - **Resultado:**
+    - 13 de 13 entregues; 11 de 11 ocorrências `avisada`, com o canal;
+    - 13 envios e 27 tentativas do modelo gravados;
+    - `ultimo_aviso` preenchido;
+    - 13 avisos no histórico da conversa de origem;
+    - nenhuma URL nem comando nos textos do painel;
+    - os únicos erros do log são "nenhum modelo escolhido";
+  - a instância foi parada.
+- **Auditoria de segurança e concorrência:**
+  - o turno de nível 2 não executa ferramenta, provado no caminho nativo com `exec_command`; o `carregar_ferramenta`
+    recusa;
+  - nenhum comando novo é executado pela entrega;
+  - nenhum dado da fonte vira argumento;
+  - segredos conhecidos mascarados; a URL e o comando da fonte nunca entram no aviso;
+  - uma passada por vez dentro do processo; compare-and-set entre processos (S523.7 com duas instâncias no mesmo
+    banco: 3 avisos, 3 envios);
+  - o erro de envio é gravado com no máximo 300 caracteres, mascarado.
+- **Problemas resolvidos no caminho:**
+  - Telegram e Discord engoliam o erro do `sendToChat`, e o `MessageBus` respondia em silêncio a um canal sem
+    adaptador. Nenhum envio era confirmável;
+  - variável sem uso no teste (o executor reprovou; corrigido).
+- **Limitações e pendências:**
+  - a ponta a ponta com modelo real não foi feita: gasta cota;
+  - o envio real por Telegram não foi exercitado na instância (sem bot). O caminho de falha do canal está coberto
+    com o adaptador do Telegram e um envio que falha (S523.15) e com o canal simulado (S523.5);
+  - um envio que trava sem nunca responder segura a fila: não há teto de envio, e esse valor não foi dado (P13);
+  - o texto acima de 4096 caracteres vai em partes; o reenvio repete as que já saíram;
+  - o turno de nível 2 é um turno inteiro do `AgentLoop`, com roteador, classificadores e juízes (P14);
+  - o juiz de groundedness pode barrar o texto do modelo, e então o aviso sai só com o cabeçalho.
+- **Commit:** ver o histórico do ramo.
+
 ## 5. Decisões técnicas e desvios
 
 | Data | Sprint | Decisão ou desvio | Motivo |
@@ -584,6 +783,11 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
 | 13/12 | RD-3 | Disjuntor da vigia = `CircuitBreaker` restaurado do banco a cada rodada, fora do `circuitRegistry` | Reuso sem mudar os provedores; o banco é a única fonte de verdade |
 | 13/12 | RD-3 | Credencial pausa a tarefa da fonte até `liberarCredencialDaFonte` | Repetir bloquearia a conta (ADR seção 8, item 6) |
 | 13/12 | RD-3 | P7, P8 e P9 decididos pela operadora: item ausente não encerra; indeterminado só no log; aviso de volta na RD-4 | Registrado na ADR, seção 4 |
+| 14/12 | RD-4 | Valores da operadora: texto = cabeçalho + modelo; espera 1 min dobrando até 30 min; cópia no painel na 3ª falha; teto só o da responsabilidade; D18 = 5 min | Perguntados antes do código; nenhum padrão inventado |
+| 14/12 | RD-4 | Outbox como leitor do banco (`EntregaDosAvisos`), não escrita na transação da geração | A ocorrência já é o evento durável; mantém geração e entrega separadas (pedido 10) |
+| 14/12 | RD-4 | Pelo menos uma vez, com reenvio marcado no texto | "Exatamente uma vez" não existe na API do Telegram |
+| 14/12 | RD-4 | `confirmarEntrega` opcional no `NormalizedResponse` | Os canais engoliam o erro; mudar para todos quebraria o progresso e o aviso de skill |
+| 14/12 | RD-4 | Fila nova em vez de estender o `ConversationQueueManager` (gate da ADR seção 9) | Ele é serial e em memória; virar fila durável mudaria o papel dele |
 
 ## 5.1 Matriz de requisitos
 
@@ -609,6 +813,16 @@ como pronto.
 | Recuperação contra o último sucesso | 8.8 | RD-3 | `diferencaContraVistos` | S522.4 (A4) |
 | Teto da D4: HTTP 15 s, comando 30 s | 8.5 | RD-3 | `chamadaDaFonte` | S522.2, S522.11 |
 | Suspensão por cegueira longa | 8.7 | — | sem valor (P10) | — |
+| Fila de entrega persistente, lida do banco | 9 | RD-4 | `EntregaDosAvisos.enfileirar` | S523.3, S523.6 |
+| Idempotência (chave única, compare-and-set, texto único) | 7 | RD-4 | `vigia_entregas.chave`, `enviar` | S523.3, S523.7, S523.5 |
+| Tentativas com espera crescente; cópia no painel | 7 | RD-4 | `registrarFalhaDeEnvio` | S523.5 |
+| Pendente sobrevive ao reinício; reenvio marcado | 9 | RD-4 | `recuperarAposReinicio` | S523.6 |
+| Abertura, falha, volta da fonte, volta ao normal (D15) em ordem | 7, 8.7 | RD-4 | `enfileirar`, `prontas` | S523.8, S523.9, S523.13 |
+| Teto por responsabilidade; o CRITICO fura | 7 | RD-4 | `processar` | S523.10 |
+| D18 e dono primeiro | 7, 9 | RD-4 | `compor` | S523.11 |
+| Cabeçalho determinístico, sem URL nem segredo | 7, 10.6 | RD-4 | `cabecalhoDoAviso`, `mascarar` | S523.2 |
+| Turno de nível 2 sem ferramenta | 10.3, 10.4 | RD-4 | `AgentLoop.ferramentaDoTurno` | S523.14 |
+| Canal confirma a entrega quando pedido | 7 | RD-4 | `confirmarEntrega` | S523.15 |
 | `perdida_por_falha` | 8.8 | RD-9 | — | — |
 
 ## 6. Pendências e riscos
@@ -616,14 +830,17 @@ como pronto.
 | # | Pendência ou risco | Dono | Situação |
 |---|---|---|---|
 | P1 | **A2 muda o uso da previsão.** Medido: quase toda cidade grande tem homônima exata. Sem estado, a ferramenta devolve as candidatas, e o modelo precisa de mais uma chamada (ou pergunta). A instrução da ferramenta pede o estado. Alternativa: devolver a primeira e listar as outras como fato. Decisão da operadora antes do merge do A2 | Operadora | Aberta |
-| P2 | Valores D5, D11, D12, D14, D16 e D18 (ADR, seção 13). D4 dado em 13/12, menos as horas de cegueira até suspender | Operadora | Abertas; cada sprint só começa com os seus |
+| P2 | Valores D5, D11, D12, D14 e o resto da D16 (ADR, seção 13). D4 dado em 13/12, menos as horas de cegueira até suspender; D18 e o teto da D16 dados em 14/12 | Operadora | Abertas; cada sprint só começa com os seus |
 | P3 | Ramos locais sem push: `feat/adr-056-responsabilidades-delegadas`, `fix/a1-token-fora-da-url`, `fix/a2-cidade-homonima` | Operadora | Aguarda autorização |
 | P4 | Testes de ponta a ponta com modelo real (RD-4 em diante) gastam cota de nuvem | Operadora | Pedir antes |
 | P5 | Volume do "último visto" em JSON numa fonte com milhares de itens | RD-2 | **Fechada:** medido na RD-2 (5000 itens ≈ 100 ms e 1,1 MiB por rodada). Fica em JSON; volta a ser aberta se uma fonte real passar de ~5000 itens no horizonte |
 | P6 | Desvio da RD-2: avaliar toda rodada em vez de "a cada k rodadas" (ADR seção 4) | Operadora | **Fechada 13/12:** desvio aceito; ADR corrigida |
 | P7 | Item que some da observação deixa o episódio aberto | Operadora | **Fechada 13/12:** fica assim (sem encerramento automático) |
 | P8 | Veredito indeterminado só vai para o log | Operadora | **Fechada 13/12:** fica assim |
-| P9 | Aviso de volta ao normal (D15) | RD-4 | Decidido 13/12: entra na RD-4 |
+| P9 | Aviso de volta ao normal (D15) | RD-4 | **Fechada 14/12:** feito na RD-4 |
 | P10 | Horas de cegueira até suspender a responsabilidade (D4). Sem valor, não há suspensão | Operadora | Aberta |
 | P11 | Mensagens do ssh ("Connection timed out/refused") ficam indeterminadas: os padrões compartilhados não as casam. Ampliar `transientErrorPatterns` afeta `GoalEvaluator` e `ProactiveRecovery` | Operadora | Aberta: decidir se amplia |
 | P12 | Liberar a fonte parada por credencial só pelo repositório; o caminho pela conversa é da RD-5 | RD-5 | Aberta |
+| P13 | Envio que trava sem responder segura a fila de entrega: não há teto do envio. Precisa de um valor (segundos) ou da decisão "sem teto" | Operadora | Aberta |
+| P14 | Custo e latência do nível 2: cada aviso é um turno inteiro do `AgentLoop`. Medido na instância: roteador, classificador de domínio, classificador de perfil e a chamada principal, cerca de 3,3 mil tokens de entrada antes dos juízes. Alternativa mais barata: uma chamada só, sem ferramenta, pelo motor de juízes. Mudaria a ADR seção 10 ("extensão do `AgentLoop.process`") | Operadora | Aberta: decidir depois da ponta a ponta com modelo |
+| P15 | Ponta a ponta com modelo real da RD-4 | Operadora | Aguarda autorização de cota (estimativa no relatório) |

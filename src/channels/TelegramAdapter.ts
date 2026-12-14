@@ -366,6 +366,8 @@ export class TelegramAdapter implements ChannelAdapter {
             }
         } catch (e) {
             log.error('send_to_chat_failed', e);
+            // ADR-056, RD-4: a fila de entrega precisa saber que não saiu; os outros chamadores seguem sem a exceção.
+            if (response.confirmarEntrega) throw e;
         }
     }
 

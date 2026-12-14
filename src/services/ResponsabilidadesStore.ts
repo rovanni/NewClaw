@@ -743,6 +743,20 @@ export class ResponsabilidadesStore {
             .run(this.iso(), id).changes > 0;
     }
 
+    /**
+     * RD-4: o desfecho da entrega na própria ocorrência (`resultado` e "como chegou", ADR seção 3). Só a entrega escreve aqui;
+     * a geração nunca lê estes campos para decidir nada.
+     */
+    marcarResultadoDaOcorrencia(id: number, resultado: ResultadoDaOcorrencia, entrega: unknown): boolean {
+        return this.db.prepare('UPDATE vigia_ocorrencias SET resultado = ?, entrega = ? WHERE id = ?')
+            .run(resultado, JSON.stringify(entrega ?? null), id).changes > 0;
+    }
+
+    /** RD-4: a hora do último aviso entregue da responsabilidade (contadores da ADR, seção 3). */
+    registrarUltimoAviso(id: number, quando: string): void {
+        this.db.prepare('UPDATE responsabilidades SET ultimo_aviso = ? WHERE id = ?').run(quando, id);
+    }
+
     /** Ocorrências abertas de uma responsabilidade (para encerrar quando a condição deixa de valer). */
     ocorrenciasAbertas(responsabilidadeId: number): Ocorrencia[] {
         const linhas = this.db.prepare(`SELECT * FROM vigia_ocorrencias WHERE responsabilidade_id = ? AND encerrada_em IS NULL

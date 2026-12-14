@@ -1951,6 +1951,43 @@ export class AgentLoop {
         return comCatalogo(filtered);
     }
 
+    /**
+     * ADR-056, RD-4 (seção 10, itens 3 e 4): o registro que ESTE turno enxerga. Sem `ferramentasPermitidas`, o registro inteiro
+     * (todo turno do dono, como antes). Com a lista, só as ferramentas dela — o catálogo da ADR-021 e o `carregar_ferramenta`
+     * também só mostram e carregam essas.
+     */
+    private registroDoTurno(ctx?: ChannelContext): ReadonlyMap<string, ToolExecutor> {
+        const permitidas = ctx?.ferramentasPermitidas;
+        if (!permitidas) return this.tools;
+        const nomes = new Set(permitidas);
+        return new Map([...this.tools].filter(([nome]) => nomes.has(nome)));
+    }
+
+    /**
+     * ADR-056, RD-4: a ferramenta que este turno pode EXECUTAR. Todo caminho de execução (nativo, protocolo JSON, entrega,
+     * atalho do roteador, retentativa) passa por aqui: uma ferramenta fora da lista do turno não existe para ele, mesmo que o
+     * modelo a peça pelo nome (o conteúdo da fonte chega ao prompt e pode tentar isso).
+     */
+    private ferramentaDoTurno(nome: string, ctx?: ChannelContext): ToolExecutor | undefined {
+        const ferramenta = this.tools.get(nome);
+        const permitidas = ctx?.ferramentasPermitidas;
+        if (!ferramenta || !permitidas || permitidas.includes(nome)) return ferramenta;
+        log.warn(`[${this.ts()}] [TOOLS] "${nome}" recusada: fora das ferramentas permitidas deste turno (${permitidas.join(', ') || 'nenhuma'}; conversa ${ctx?.channel}:${ctx?.chatId})`);
+        return undefined;
+    }
+
+    /** ADR-056, RD-4: a lista do turno depois do filtro da origem. Sem filtro, a lista de sempre, sem cópia. */
+    private filtrarPelaOrigemDoTurno(defs: ToolDefinition[], ctx?: ChannelContext): ToolDefinition[] {
+        const permitidas = ctx?.ferramentasPermitidas;
+        if (!permitidas) return defs;
+        const registro = this.registroDoTurno(ctx);
+        const ficam = defs.filter(d => d.name !== AgentLoop.CARREGAR_FERRAMENTA && registro.has(d.name));
+        const catalogo = AgentLoop.definicaoDoCatalogo(registro, new Set(ficam.map(d => d.name)));
+        const lista = catalogo ? [...ficam, catalogo] : ficam;
+        log.info(`[${this.ts()}] [TOOLS] filtro da origem do turno (${ctx?.channel}:${ctx?.chatId}): ${lista.length} ferramenta(s) na lista${lista.length ? ` (${lista.map(d => d.name).join(', ')})` : ''}; permitidas: ${permitidas.join(', ') || 'nenhuma'}`);
+        return lista;
+    }
+
     /** ADR-021: nome da meta-ferramenta. Não é um ToolExecutor registrado — o AgentLoop a monta e a intercepta. */
     static readonly CARREGAR_FERRAMENTA = 'carregar_ferramenta';
 
@@ -1992,8 +2029,10 @@ export class AgentLoop {
         const carregadas: string[] = [];
         const jaTinha: string[] = [];
         const inexistentes: string[] = [];
+        // ADR-056, RD-4: com filtro da origem do turno, só se carrega o que o turno pode ver; o resto conta como inexistente.
+        const registro = this.registroDoTurno(channelContext);
         for (const nome of nomes) {
-            const t = this.tools.get(nome);
+            const t = registro.get(nome);
             if (!t || nome === AgentLoop.CARREGAR_FERRAMENTA) { inexistentes.push(nome); continue; }
             if (naLista.has(nome)) { jaTinha.push(nome); continue; }
             toolDefs.push({ name: t.name, description: t.description, parameters: t.parameters });
@@ -2004,7 +2043,7 @@ export class AgentLoop {
         const i = toolDefs.findIndex(d => d.name === AgentLoop.CARREGAR_FERRAMENTA);
         if (i >= 0) {
             naLista.delete(AgentLoop.CARREGAR_FERRAMENTA);
-            const novo = AgentLoop.definicaoDoCatalogo(this.tools, naLista);
+            const novo = AgentLoop.definicaoDoCatalogo(registro, naLista);
             if (novo) toolDefs[i] = novo; else toolDefs.splice(i, 1);
         }
         log.info(`[${this.ts()}] [TOOLS] carregar_ferramenta pedidas=${nomes.join(',') || '-'} carregadas=${carregadas.join(',') || '-'} ja_tinha=${jaTinha.join(',') || '-'} inexistentes=${inexistentes.join(',') || '-'}`);
@@ -2201,7 +2240,7 @@ export class AgentLoop {
             return null;
         }
 
-        const tool = this.tools.get(toolName);
+        const tool = this.ferramentaDoTurno(toolName, channelContext);
 
         if (!tool) {
             log.warn(`[FAST-PATH] Tool "${toolName}" not registered — falling back`);
@@ -2559,13 +2598,13 @@ export class AgentLoop {
 
                 if (deliveryResponse.toolCalls && deliveryResponse.toolCalls.length > 0) {
                     for (const toolCall of deliveryResponse.toolCalls) {
-                        const tool = this.tools.get(toolCall.name);
+                        const tool = this.ferramentaDoTurno(toolCall.name, channelContext);
                         if (!tool) continue;
                         if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
                             (tool as unknown as ContextAwareTool).setContext(channelContext.chatId || '', channelContext.channel, channelContext.userId);
                         }
                         move('TOOL_REQUESTED', { step: stepCount, tool: toolCall.name, mode: 'delivery' });
-                        const result = await this.proactiveRecovery.execute(toolCall.name, toolCall.arguments, (n) => this.tools.get(n) as import('./ProactiveRecovery').ToolExecutorLike | undefined, usedToolInputs, turnSignal);
+                        const result = await this.proactiveRecovery.execute(toolCall.name, toolCall.arguments, (n) => this.ferramentaDoTurno(n, channelContext) as import('./ProactiveRecovery').ToolExecutorLike | undefined, usedToolInputs, turnSignal);
                         if (result.recovered && result.recoveryNote) {
                             const kind = result.mutationKind ?? 'arg_mutation';
                             log.info(`[MUTATION] tool_mutation:\n  tool: ${result.originalToolName ?? toolCall.name}\n  kind: ${kind}\n  original: ${JSON.stringify(result.originalArgs ?? {})}\n  modified: ${JSON.stringify(result.finalArgs)}`);
@@ -2964,7 +3003,7 @@ export class AgentLoop {
                 return { action: 'continueLoop', dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount };
             }
 
-            const tool = this.tools.get(toolName);
+            const tool = this.ferramentaDoTurno(toolName, channelContext);
             if (tool) {
                 move('TOOL_REQUESTED', { step: stepCount, tool: toolName, mode: 'json_action' });
                 if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
@@ -3017,7 +3056,7 @@ export class AgentLoop {
                 const toolStartTime = Date.now();
                 const atomicRecovery = await this.proactiveRecovery.execute(
                     toolName, atomicData.action.input || {},
-                    (n) => this.tools.get(n) as import('./ProactiveRecovery').ToolExecutorLike | undefined,
+                    (n) => this.ferramentaDoTurno(n, channelContext) as import('./ProactiveRecovery').ToolExecutorLike | undefined,
                     usedToolInputs,
                     turnSignal,
                 );
@@ -3378,7 +3417,7 @@ export class AgentLoop {
         const toolStartTime = Date.now();
         const recovery = await this.proactiveRecovery.execute(
             toolName, toolCall.arguments,
-            (n) => this.tools.get(n) as import('./ProactiveRecovery').ToolExecutorLike | undefined,
+            (n) => this.ferramentaDoTurno(n, channelContext) as import('./ProactiveRecovery').ToolExecutorLike | undefined,
             usedToolInputs,
             turnSignal,
         );
@@ -3843,7 +3882,7 @@ export class AgentLoop {
             return passthrough();
         }
 
-        const tool = this.tools.get(toolName);
+        const tool = this.ferramentaDoTurno(toolName, channelContext);
         if (!tool) {
             return passthrough();
         }
@@ -3949,7 +3988,7 @@ export class AgentLoop {
                     const wfResult = await this.workflowEngine.resume(
                         pending.txnId,
                         decision,
-                        (name) => this.tools.get(name)
+                        (name) => this.ferramentaDoTurno(name, channelContext)
                     );
                     if (wfResult) {
                         move('FINAL_READY', { decision, txnId: pending.txnId });
@@ -4061,7 +4100,7 @@ export class AgentLoop {
             log.info(`[SKILL] Injetando ${matchedManual.length} skill(s) manual(ais): ${matchedManual.map(s => s.name).join(', ')}`);
         }
 
-        const toolDefs: ToolDefinition[] = this.buildToolDefs(intentDecision, channelContext?.ferramentasCarregadas);
+        const toolDefs: ToolDefinition[] = this.filtrarPelaOrigemDoTurno(this.buildToolDefs(intentDecision, channelContext?.ferramentasCarregadas), channelContext);
         // ADR-021: a lista do turno, para `carregar_ferramenta` poder acrescentar ferramentas no meio do turno.
         this.ferramentasDoTurno.set(conversationId, toolDefs);
 
@@ -4069,7 +4108,8 @@ export class AgentLoop {
         // levavam o turno de 7 para ~14 definições, em toda volta do laço). Ficam no catálogo da ADR-021; o fato vai no topo do
         // bloco de skills (o topo nunca é cortado), para o agente saber que existem e carregar as que usar.
         const naLista = new Set(toolDefs.map(d => d.name));
-        const ferramentasDasSkills = [...new Set(matchedManual.flatMap(s => s.tools ?? []))].filter(t => this.tools.has(t) && !naLista.has(t));
+        const registroDoTurno = this.registroDoTurno(channelContext);
+        const ferramentasDasSkills = [...new Set(matchedManual.flatMap(s => s.tools ?? []))].filter(t => registroDoTurno.has(t) && !naLista.has(t));
         if (ferramentasDasSkills.length > 0) {
             const aviso = `[Ferramentas citadas pelas skills deste turno que não vieram completas: ${ferramentasDasSkills.join(', ')} — ` +
                 `carregue com ${AgentLoop.CARREGAR_FERRAMENTA} as que for usar.]`;

@@ -87,6 +87,12 @@ export interface NormalizedResponse {
     resultado?: import('../shared/contratoDoTurno').ResultadoDaTarefa;
     /** ADR-033: aviso que NÃO é a resposta (ex.: "sua mensagem entrou na fila"); a resposta final ainda vem. */
     provisoria?: boolean;
+    /**
+     * ADR-056, RD-4: quem envia precisa saber se a mensagem saiu (a fila de entrega dos avisos). Com `true`, o `sendToChat`
+     * do canal devolve o erro em vez de só registrá-lo, e o `MessageBus` recusa canal sem adaptador ou sem `sendToChat`.
+     * Ausente, nada muda para os outros chamadores (progresso, aviso de skill, agendador).
+     */
+    confirmarEntrega?: boolean;
 }
 
 export interface ResponseOption {

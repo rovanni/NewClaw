@@ -49,6 +49,7 @@ import { DecisionMemory } from '../memory/DecisionMemory';
 import { SchedulerService, textoDoLembreteNoHorario } from '../services/SchedulerService';
 import { ResponsabilidadesStore } from '../services/ResponsabilidadesStore';
 import { VigiaDasFontes } from '../services/VigiaDasFontes';
+import { EntregaDosAvisos } from '../services/EntregaDosAvisos';
 import { ScheduleTool } from '../tools/schedule_tool';
 import { SessionLearner } from '../session/SessionLearner';
 import { MemoryGovernor } from '../memory/MemoryGovernor';
@@ -119,6 +120,8 @@ export class AgentController {
     private responsabilidades!: ResponsabilidadesStore;
     /** ADR-056, RD-2: nível 0 — relógio por fonte no agendador, consulta sem modelo, ocorrências no banco. */
     private vigia!: VigiaDasFontes;
+    /** ADR-056, RD-4: a fila de entrega dos avisos das responsabilidades. */
+    private entregas!: EntregaDosAvisos;
     private messageBus: MessageBus;
     private _eventBus = eventBus;
     private circuitBreakers = circuitRegistry;
@@ -160,6 +163,7 @@ export class AgentController {
     public getMemoryCurator(): MemoryCurator { return this.memoryCurator; }
     public getOwnerProfileService(): OwnerProfileService { return this.ownerProfileService; }
     public getResponsabilidades(): ResponsabilidadesStore { return this.responsabilidades; }
+    public getEntregaDosAvisos(): EntregaDosAvisos { return this.entregas; }
     public getAvisosDoDono(): AvisosDoDono { return this.avisosDoDono; }
     public getCircuitBreakerStates() { return circuitRegistry.getAllMetrics(); }
     public getPromptRegistry() { return promptRegistry; }
@@ -570,6 +574,41 @@ export class AgentController {
             },
         });
 
+        // ADR-056, RD-4: a entrega dos avisos lê as ocorrências do banco (a geração não sabe dela). Destino pelo ADR-049, lido
+        // na hora; envio com confirmação do canal; texto = cabeçalho de fatos + turno de nível 2 sem ferramenta (D10, seção 10).
+        this.entregas = new EntregaDosAvisos({
+            db: this.db,
+            store: this.responsabilidades,
+            destino: (resp) => {
+                const e = resp.especificacao?.entrega;
+                return this.avisosDoDono.destinoDoDisparo(e?.canal
+                    ? { channel: e.canal, chat_id: e.conversa ?? '', segue_aviso_do_dono: 0 }
+                    : { channel: resp.canalOrigem, chat_id: resp.conversaOrigem, segue_aviso_do_dono: 1 });
+            },
+            enviar: (canal, conversa, texto) => this.messageBus.sendToChat(canal as ChannelType, conversa, { text: texto, format: 'markdown', confirmarEntrega: true }),
+            gravarNoPainel: (texto) => this.avisosDoDono.gravarAvisoDoPainel(texto),
+            // O aviso entra no histórico da conversa onde chegou (no painel, na conversa de origem), como o lembrete do agendador.
+            registrarNoHistorico: async (destino, resp, texto) => {
+                const alvo = destino.canal === PAINEL ? { channel: resp.canalOrigem, userId: resp.conversaOrigem } : { channel: destino.canal, userId: destino.conversa };
+                await this.sessionManager.recordAssistantMessage(alvo as { channel: ChannelType; userId: string }, texto, { model: 'responsabilidade' });
+            },
+            nivel2: async (pedido) => {
+                const conversa = `responsabilidade-${pedido.responsabilidade.id}`;
+                const contexto: ChannelContext = {
+                    channel: 'responsabilidade', chatId: conversa, userId: conversa,
+                    correlationId: `${conversa}-ocorrencia-${pedido.ocorrencia.id}`,
+                    ferramentasPermitidas: pedido.ferramentasPermitidas,
+                };
+                const r = await this.agentLoop.process(conversa, pedido.prompt, conversa, contexto);
+                if (typeof r === 'string') return r.trim() ? { ok: true, texto: r } : { ok: false, motivo: 'texto vazio' };
+                if (r.providerFailure) return { ok: false, motivo: `provedor sem resposta (${r.providerFailure.status})` };
+                if (r.groundingBlock) return { ok: false, motivo: 'a barreira de groundedness não autorizou o texto' };
+                if (r.concurrentTurnRejected) return { ok: false, motivo: 'turno concorrente na conversa da responsabilidade' };
+                return r.text.trim() ? { ok: true, texto: r.text } : { ok: false, motivo: 'texto vazio' };
+            },
+            donoOcupado: () => this.reinicio.emAndamento().length > 0,
+        });
+
         // ADR-049, D1: o juiz de suficiência pergunta o canal no primeiro agendamento do dono, como pergunta a hora.
         this.goalOrchestrator.setPreferenciaDosAvisos((origem) => {
             if (!this.avisosDoDono.ehDoDono({ canal: origem.canal, conversa: origem.conversa, usuario: origem.usuario })) return undefined;
@@ -582,7 +621,11 @@ export class AgentController {
 
         this.scheduler.setTriggerHandler(async (task, info) => {
             // ADR-056, RD-2: relógio de fonte não é aviso nem turno; roda o nível 0, sem modelo.
-            if (await this.vigia.tratarDisparo(task)) return;
+            if (await this.vigia.tratarDisparo(task)) {
+                // RD-4: o que a rodada gerou entra na fila de entrega (a passada é única; chamada em curso só marca para repetir).
+                void this.entregas.despachar();
+                return;
+            }
             try {
                 // ADR-049, T7: o destino é lido agora, não na criação (D3).
                 const destino = this.avisosDoDono.destinoDoDisparo(task);
@@ -693,12 +736,16 @@ export class AgentController {
             // ADR-056: o relógio das fontes é conferido antes de armar os timers (cria, troca ou pausa as tarefas de fonte).
             this.vigia.sincronizarTodas();
             this.scheduler.startAll();
+            // RD-4: o envio cortado pelo fim do processo volta como reenvio; o que estava pendente sai agora.
+            this.entregas.recuperarAposReinicio();
+            void this.entregas.despachar();
         }, 5000);
         this.lifecycle.registerService('memory', () => this.memory.close());
         this.lifecycle.registerService('memoryCurator', () => this.memoryCurator.stopAutoCurate());
         this.lifecycle.registerService('sessions', () => this.sessionManager.closeAll());
         this.lifecycle.registerService('sessionAutoCleaner', () => this.sessionAutoCleaner.stop());
         this.lifecycle.registerService('scheduler', () => this.scheduler.stopAll());
+        this.lifecycle.registerService('entregaDosAvisos', () => this.entregas.parar());
         this.lifecycle.registerService('messageBus', () => this.messageBus.stopAll());
         this.lifecycle.registerService('eventLoopMonitor', () => getEventLoopMonitor().stop());
 
