@@ -222,7 +222,7 @@ Entrega (D16):
 
 | Classe | Quando sai | Agrupa | Teto por hora | Horário silencioso | Sem modelo (D18) |
 |---|---|---|---|---|---|
-| `CRITICO` | Na hora | Não | Não | Fura | Aviso determinístico na hora |
+| `CRITICO` | Na hora, só com o cabeçalho; o texto do modelo vem depois (P16) | Não | Não | Fura | Aviso determinístico na hora, sem complemento |
 | `ALTO` | Na hora | Não | Sim | Fura | Aviso determinístico depois de um prazo |
 | `MEDIO` | Depois de uma janela curta | Sim, por canal | Sim; o excesso vai para o resumo | Espera o fim | Espera; fica pendente no banco |
 | `BAIXO` | No resumo, nos horários dela | Sempre | — | Espera o fim | Resumo como lista determinística |
@@ -256,6 +256,18 @@ Entrega garantida (RD-4, pedido e valores da operadora em 14/12/2026):
 - **Teto (D16).** Só o `limites.avisosPorHora` da responsabilidade. O `CRITICO` fura; o resto espera a hora liberar.
   Sem valor declarado, não há teto.
 - **D18.** O `ALTO` espera o texto do modelo até 5 min e depois sai só com o cabeçalho. O `CRITICO` não espera.
+- **O `CRITICO` não espera nem o modelo que responde (P16, decisão da operadora em 14/12/2026).**
+  - O cabeçalho sai na hora, sem chamar o modelo.
+  - O texto do modelo vem depois, numa segunda mensagem: o `complemento`. Ela abre com a 1ª linha do cabeçalho e termina
+    com "continuação".
+  - O complemento é uma entrega própria, criada na mesma transação que marca o cabeçalho como entregue. A chave é
+    `entrega:<id>:complemento`, e o reenvio do cabeçalho não o duplica.
+  - Ele espera o modelo pelo mesmo prazo da D18. Vencido o prazo, é descartado (fica no banco), porque o cabeçalho com os
+    fatos já saiu.
+  - Ele vai atrás de qualquer cabeçalho de `CRITICO` na fila e não ocupa vaga do teto.
+  - Sem modelo configurado, não há complemento.
+  - Motivo: na ponta a ponta com o Qwen4 local, o turno de nível 2 segurava o `CRITICO` por 3 min. Com o complemento,
+    o cabeçalho saiu 4 ms depois de entrar na fila.
 - **Volta ao normal (D15, P9).**
   - só para a responsabilidade que pediu na criação;
   - a volta da fonte sempre sai, porque fecha uma falha avisada;
@@ -402,7 +414,7 @@ Só turnos com origem no dono (conversa ou painel) veem essas ações.
 | D15 | Volta ao normal | Por responsabilidade, na criação | **Aprovada** 13/12 | Nenhum global |
 | D16 | Entrega por prioridade | Seção 7 | **Aprovada** com a ADR 13/12 | Teto dado 14/12: só o `avisosPorHora` da responsabilidade. **Falta:** horário silencioso; horários do resumo; janela do `MEDIO`; repetição do `CRITICO` |
 | D17 | Quem muda a prioridade | Regra gravada; nível 1 só dentro da faixa, nunca para `CRITICO` | **Aprovada** com a ADR 13/12 | — |
-| D18 | Aviso sem modelo | `CRITICO` na hora; `ALTO` depois de um prazo | **Aprovada**; valor dado 14/12 | 5 min |
+| D18 | Aviso sem modelo | `CRITICO` na hora; `ALTO` depois de um prazo | **Aprovada**; valor dado 14/12; P16 (14/12): o `CRITICO` também não espera o modelo que responde, e o texto vem como complemento | 5 min |
 
 Nenhum valor tem padrão no código. Sem o valor, a fase que depende dele não começa.
 

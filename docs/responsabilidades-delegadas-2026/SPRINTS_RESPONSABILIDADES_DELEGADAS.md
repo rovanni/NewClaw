@@ -789,6 +789,36 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
     - na nova rodada, nada de contagem nem conta.
   - **Ainda sobram afirmações sem base**, como "única violação registrada" e "não há outros discos nessa condição".
     O cabeçalho determinístico segue correto, e é o que tem os fatos (P17).
+- **P16, opção (a) da operadora (14/12):**
+  - O CRITICO sai na hora só com o cabeçalho, e o texto do modelo vem depois como entrega `complemento`.
+  - O complemento é criado na mesma transação que marca o cabeçalho como entregue, com chave
+    `entrega:<id>:complemento`. Reenvio do cabeçalho não o duplica.
+  - Ele espera o modelo pelo prazo da D18 (5 min); vencido, é descartado, porque o cabeçalho já saiu.
+  - Na fila, vai atrás dos cabeçalhos de CRITICO e não ocupa vaga do teto.
+  - **Valor reaproveitado, sem pergunta:** o prazo do complemento é o mesmo da D18. É o mesmo conceito: quanto vale
+    esperar o texto do modelo.
+  - **S523.16:**
+    - cabeçalho sem o modelo;
+    - continuação sem repetir os fatos;
+    - chave e dependência;
+    - reenvio sem duplicar;
+    - o 2º CRITICO antes do complemento pendente;
+    - o teto.
+  - As seções S523.3, .6, .7, .10 e .11 foram ajustadas ao novo número de mensagens. S523: 85 verificações.
+  - **8 quebras propositais, todas pegas:**
+    - o CRITICO chama o modelo;
+    - o complemento passa na frente;
+    - o teto conta o complemento;
+    - o `INSERT` sem `OR IGNORE`: o teste antigo deixava passar o cabeçalho preso em `enviando`, e agora reprova;
+    - o complemento no prazo repete o cabeçalho;
+    - não há complemento;
+    - o prompt não sabe que é continuação;
+    - a continuação repete os fatos.
+  - **Instância isolada com o Qwen4:**
+    - o cabeçalho do CRITICO saiu 4 ms depois de entrar na fila (antes, 3 min);
+    - a continuação saiu 4 min depois, atrás do ALTO mais antigo;
+    - 4 de 4 entregues;
+    - zero erros no log.
 - **Commit:** a051b4b (local, sem push).
 
 ## 5. Decisões técnicas e desvios
@@ -869,5 +899,5 @@ como pronto.
 | P13 | Envio que trava sem responder segura a fila de entrega: não há teto do envio. Precisa de um valor (segundos) ou da decisão "sem teto" | Operadora | Aberta |
 | P14 | Custo e latência do nível 2: cada aviso é um turno inteiro do `AgentLoop`. Medido na instância: roteador, classificador de domínio, classificador de perfil e a chamada principal, cerca de 3,3 mil tokens de entrada antes dos juízes; medido com o Qwen4 em 14/12: 4 chamadas, ~5,2 mil de entrada e ~2,2 mil de saída por aviso. Alternativa mais barata: uma chamada só, sem ferramenta, pelo motor de juízes. Mudaria a ADR seção 10 ("extensão do `AgentLoop.process`") | Operadora | Aberta: decidir depois da ponta a ponta com modelo |
 | P15 | Ponta a ponta com modelo real da RD-4 | Operadora | **Fechada 14/12:** feita no Qwen4 local, escolhido por ela |
-| P16 | O CRITICO espera o turno do modelo antes de sair: 3 min no Qwen4 local. A ADR diz "na hora" e "o CRITICO não espera" (D18), e a implementação só não espera quando o modelo falha. Alternativas: (a) o CRITICO sai na hora só com o cabeçalho, e o texto do modelo vem depois como segunda mensagem; (b) um prazo curto para o modelo; (c) fica como está. A fila é serial, então um CRITICO que chega durante o turno de um ALTO também espera esse turno | Operadora | Aberta |
+| P16 | O CRITICO esperava o turno do modelo antes de sair (3 min no Qwen4 local) | Operadora | **Fechada 14/12:** opção (a). O CRITICO sai na hora só com o cabeçalho, e o texto do modelo vem como complemento (ver o histórico da RD-4) |
 | P17 | O texto do modelo ainda afirma coisas que o cabeçalho não traz ("única violação", "nenhum outro disco"), e o juiz de qualidade não barra | Operadora | Aberta: medir com o modelo da produção antes de mexer no juiz |

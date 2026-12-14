@@ -17,6 +17,7 @@
  * - o canal fora apagar algo, ou a cópia no painel não sair na 3ª falha, ou sair duas vezes (A8);
  * - a `VigiaDasFontes` passar a conhecer a entrega (A10);
  * - o turno de nível 2 ver ou executar ferramenta, ou o CRITICO esperar o modelo, ou o ALTO passar do prazo (A11);
+ * - o CRITICO chamar o modelo antes de sair, o complemento segurar outro CRITICO, contar no teto ou se duplicar (P16);
  * - o cabeçalho levar URL ou segredo (A12);
  * - um canal dizer "entregue" sem ter entregado, quando a confirmação foi pedida; ou mudar para quem não pediu.
  *
@@ -189,10 +190,11 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         try { t.db.prepare("INSERT INTO vigia_entregas (chave, ocorrencia_id, responsabilidade_id, motivo, prioridade, criada_em) VALUES (?, ?, ?, 'ocorrencia', 'ALTO', 'x')").run(chaveDaEntrega(alto, 'ocorrencia'), alto, r); duplicou = true; } catch { /* esperado */ }
         assert(!duplicou, 'a chave única recusa a segunda entrega da mesma ocorrência no banco');
         const [a, b] = await quieto(() => Promise.all([t.entrega.despachar(), t.entrega.despachar()]));
-        assert(a === b && t.canal.enviadas.length === 2, 'duas chamadas ao mesmo tempo: uma passada, cada aviso uma vez', t.canal.enviadas.length);
+        // P16: o CRITICO gera duas mensagens (cabeçalho na hora, texto do modelo depois).
+        assert(a === b && t.canal.enviadas.length === 3, 'duas chamadas ao mesmo tempo: uma passada, cada aviso uma vez (o CRITICO com o complemento)', t.canal.enviadas.length);
         assert(t.canal.enviadas[0].texto.includes('CRÍTICO'), 'CRITICO sai primeiro, mesmo criado depois');
         await quieto(() => t.entrega.despachar());
-        assert(t.canal.enviadas.length === 2, 'despachar de novo não reenvia o que foi entregue');
+        assert(t.canal.enviadas.length === 3, 'despachar de novo não reenvia o que foi entregue');
         t.db.close();
     }
 
@@ -269,10 +271,10 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         assert(depois.entrega.recuperarAposReinicio() === 1, 'a cortada no envio volta para a fila');
         depois.andar(60 * MIN);
         await quieto(() => depois.entrega.despachar());
-        assert(depois.entrega.listar({ estados: ['entregue'] }).length === 2 && depois.canal.enviadas.length === 2, 'as duas saem depois do reinício');
+        assert(depois.entrega.listar({ estados: ['entregue'] }).length === 3 && depois.canal.enviadas.length === 3, 'as duas saem depois do reinício (e o complemento do CRITICO)');
         const reenvio = depois.canal.enviadas.find(x => x.texto.startsWith('↻ Reenvio'));
         assert(!!reenvio && depois.entrega.listar().filter(x => x.reenvio).length === 1, 'só a cortada leva a marca de reenvio (pode ter chegado antes)', depois.canal.enviadas.map(x => x.texto.slice(0, 30)));
-        assert(depois.pedidos.length === 0, 'o texto já estava composto: o reinício não chama o modelo de novo');
+        assert(depois.pedidos.length === 1 && depois.pedidos[0].complemento, 'o texto já estava composto: o reinício só chama o modelo para o complemento do CRITICO', depois.pedidos.length);
         depois.db.close();
     }
 
@@ -286,7 +288,7 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         a.canal.atraso = 30; b.canal.atraso = 30;
         await quieto(() => Promise.all([a.entrega.despachar(), b.entrega.despachar()]));
         const total = a.canal.enviadas.length + b.canal.enviadas.length;
-        assert(total === 3 && a.entrega.listar({ estados: ['entregue'] }).length === 3, 'compare-and-set: 3 avisos, 3 envios no total', { a: a.canal.enviadas.length, b: b.canal.enviadas.length });
+        assert(total === 4 && a.entrega.listar({ estados: ['entregue'] }).length === 4, 'compare-and-set: 3 avisos e 1 complemento, 4 envios no total', { a: a.canal.enviadas.length, b: b.canal.enviadas.length });
         a.db.close(); b.db.close();
     }
 
@@ -336,10 +338,10 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         assert(res.entregues.length === 1 && presa.length === 1 && Date.parse(presa[0].proximaTentativa!) === t.relogio.ms + 60 * MIN && presa[0].tentativas === 0, 'o 2º ALTO espera a hora liberar, sem contar como falha', presa);
         t.ocorrencia(r, { prioridade: 'CRITICO' });
         await quieto(() => t.entrega.despachar());
-        assert(t.canal.enviadas.length === 2 && t.canal.enviadas[1].texto.includes('CRÍTICO'), 'o CRITICO fura o teto');
+        assert(t.canal.enviadas.length === 3 && t.canal.enviadas[1].texto.includes('CRÍTICO') && t.canal.enviadas[2].texto.includes('· continuação'), 'o CRITICO fura o teto, com o complemento', t.canal.enviadas.length);
         t.andar(60 * MIN);
         await quieto(() => t.entrega.despachar());
-        assert(t.entrega.listar({ estados: ['entregue'] }).length === 3, 'passada a hora, o ALTO segurado sai');
+        assert(t.entrega.listar({ estados: ['entregue'] }).length === 4, 'passada a hora, o ALTO segurado sai');
         const semTeto = t.criar('Sem teto');
         for (let i = 0; i < 5; i++) t.ocorrencia(semTeto);
         await quieto(() => t.entrega.despachar());
@@ -367,7 +369,9 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         t.andar(4 * MIN);
         await quieto(() => t.entrega.despachar());
         const alto3 = t.entrega.obter(alto.id)!;
-        assert(alto3.estado === 'entregue' && alto3.textoOrigem === 'cabecalho' && t.pedidos.length === 3, 'passados 5 min, o ALTO sai só com o cabeçalho, sem nova chamada ao modelo', alto3);
+        assert(alto3.estado === 'entregue' && alto3.textoOrigem === 'cabecalho' && t.pedidos.length === 4, 'passados 5 min, o ALTO sai só com o cabeçalho, sem nova chamada ao modelo', { alto3, pedidos: t.pedidos.length });
+        const comp = t.entrega.listar().find(e => e.motivo === 'complemento')!;
+        assert(comp.estado === 'descartada' && /prazo de 5 min/.test(comp.motivoDoDescarte ?? '') && t.canal.enviadas.length === 2, 'o complemento sem texto no prazo é descartado (o cabeçalho já saiu); nada repete o cabeçalho', comp);
 
         let ocupado = true;
         const u = instalacao(arquivo(), { donoOcupado: () => ocupado });
@@ -375,17 +379,22 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         u.ocorrencia(ru);
         u.ocorrencia(ru, { prioridade: 'CRITICO' });
         await quieto(() => u.entrega.despachar());
-        assert(u.canal.enviadas.length === 1 && u.canal.enviadas[0].texto.includes('CRÍTICO') && u.pedidos.length === 1 && u.entrega.listar().find(e => e.prioridade === 'CRITICO')!.textoOrigem === 'modelo', 'com turno do dono rodando, só o CRITICO usa o modelo e sai', u.canal.enviadas.length);
+        assert(u.canal.enviadas.length === 1 && u.canal.enviadas[0].texto.includes('CRÍTICO') && u.pedidos.length === 0
+            && u.entrega.listar().find(e => e.prioridade === 'CRITICO' && e.motivo !== 'complemento')!.textoOrigem === 'cabecalho',
+            'com turno do dono rodando, só o cabeçalho do CRITICO sai; ninguém usa o modelo', u.canal.enviadas.length);
         ocupado = false;
         u.andar(MIN);
         await quieto(() => u.entrega.despachar());
-        assert(u.canal.enviadas.length === 2 && u.entrega.listar().every(e => e.textoOrigem === 'modelo'), 'o dono terminou: o ALTO sai, com o texto do modelo');
+        assert(u.canal.enviadas.length === 3 && u.entrega.listar().filter(e => e.prioridade === 'ALTO' || e.motivo === 'complemento').every(e => e.textoOrigem === 'modelo'),
+            'o dono terminou: o ALTO e o complemento saem, com o texto do modelo', u.canal.enviadas.length);
 
         const semModelo = instalacao(arquivo(), { nivel2: null });
         const rs = semModelo.criar('Sem modelo');
         semModelo.ocorrencia(rs);
+        semModelo.ocorrencia(rs, { prioridade: 'CRITICO' });
         await quieto(() => semModelo.entrega.despachar());
-        assert(semModelo.canal.enviadas.length === 1 && semModelo.entrega.listar()[0].textoOrigem === 'cabecalho', 'sem modelo configurado, o aviso sai só com o cabeçalho');
+        assert(semModelo.canal.enviadas.length === 2 && semModelo.entrega.listar().every(e => e.textoOrigem === 'cabecalho' && e.motivo !== 'complemento'),
+            'sem modelo configurado, o aviso sai só com o cabeçalho, e o CRITICO não ganha complemento', semModelo.entrega.listar());
         t.db.close(); u.db.close(); semModelo.db.close();
     }
 
@@ -503,6 +512,60 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         let antigoDc = false;
         await quieto(() => dc.sendToChat('9', { text: 'oi', format: 'plain' }).then(() => { antigoDc = true; }));
         assert(/não encontrado/.test(erroDc) && antigoDc, 'Discord: canal ausente vira falha só com confirmação pedida', { erroDc, antigoDc });
+    }
+
+    console.log('\n=== S523.16 — P16: o CRITICO sai na hora; o texto do modelo vem depois, como complemento ===');
+    {
+        const t = instalacao(arquivo());
+        const r = t.criar('Complemento');
+        const o = t.ocorrencia(r, { prioridade: 'CRITICO' });
+        await quieto(() => t.entrega.despachar());
+        const [cab, cont] = t.canal.enviadas;
+        assert(t.canal.enviadas.length === 2 && cab.texto.startsWith('🔴 CRÍTICO') && !cab.texto.includes('Isso afeta'), '1ª mensagem: só o cabeçalho, sem esperar o modelo', t.canal.enviadas);
+        assert(cont.texto.startsWith(`🔴 CRÍTICO · Responsabilidade #${r} "Complemento" · ocorrência #${o} · continuação`) && cont.texto.endsWith('Isso afeta o seu objetivo agora.')
+            && !cont.texto.includes('Condição da regra'), '2ª mensagem: a 1ª linha do cabeçalho e o texto do modelo, sem repetir os fatos', cont.texto);
+        const [eCab, eComp] = t.entrega.listar();
+        assert(eComp.motivo === 'complemento' && eComp.dependeDe === eCab.id && eComp.chave === `entrega:${eCab.id}:complemento` && eCab.textoOrigem === 'cabecalho' && eComp.textoOrigem === 'modelo', 'o complemento depende do cabeçalho e tem chave própria', t.entrega.listar());
+        assert(t.pedidos.length === 1 && t.pedidos[0].complemento && /já foi enviado numa mensagem anterior/.test(t.pedidos[0].prompt) && t.pedidos[0].ferramentasPermitidas.length === 0,
+            'o modelo é chamado uma vez, sabendo que o cabeçalho já saiu, e sem ferramenta', t.pedidos[0]?.prompt);
+        assert((t.store.obterOcorrencia(o)!.entrega as Record<string, unknown>)?.texto === 'cabecalho' && t.historico.length === 2, 'a ocorrência é avisada pelo cabeçalho; as duas mensagens entram no histórico');
+
+        // Reenvio do cabeçalho (reinício no meio): o complemento não se duplica.
+        t.db.prepare("UPDATE vigia_entregas SET estado = 'enviando' WHERE id = ?").run(eCab.id);
+        t.entrega.recuperarAposReinicio();
+        await quieto(() => t.entrega.despachar());
+        assert(t.entrega.listar().filter(e => e.motivo === 'complemento').length === 1 && t.canal.enviadas.length === 3 && t.canal.enviadas[2].texto.startsWith('↻ Reenvio')
+            && t.entrega.obter(eCab.id)!.estado === 'entregue',
+            'o cabeçalho reenviado não cria outro complemento', t.entrega.listar().map(e => `${e.id}:${e.motivo}:${e.estado}`));
+        t.db.close();
+
+        // O complemento esperando o modelo não segura o cabeçalho de outro CRITICO.
+        const f = instalacao(arquivo());
+        const rf = f.criar('Fila do complemento');
+        f.modelo({ ok: false, motivo: 'provedor sem resposta (error)' });
+        f.ocorrencia(rf, { prioridade: 'CRITICO' });
+        await quieto(() => f.entrega.despachar());
+        const comp1 = f.entrega.listar().find(e => e.motivo === 'complemento')!;
+        assert(comp1.estado === 'pendente' && comp1.tentativasDoModelo === 1, 'modelo fora: o complemento espera', comp1);
+        const o2 = f.ocorrencia(rf, { prioridade: 'CRITICO' });
+        f.modelo({ ok: true, texto: 'Texto do modelo.' });
+        f.andar(MIN);
+        await quieto(() => f.entrega.despachar());
+        const ordem = f.canal.enviadas.map(x => x.texto.split('\n')[0]);
+        const iCab2 = ordem.findIndex(x => x.includes(`ocorrência #${o2}`) && !x.includes('continuação'));
+        const iComp1 = ordem.findIndex(x => x.includes('continuação'));
+        assert(iCab2 === 1 && iComp1 > iCab2 && f.canal.enviadas.length === 4, 'o cabeçalho do 2º CRITICO sai antes do complemento pendente do 1º', ordem);
+        f.db.close();
+
+        // O complemento não ocupa vaga do teto: com 2 por hora, CRITICO + complemento ainda deixam o ALTO passar.
+        const g = instalacao(arquivo());
+        const rg = g.criar('Teto e complemento', spec(g.fonte.id, { limites: { avisosPorHora: 2 } }));
+        g.ocorrencia(rg, { prioridade: 'CRITICO' });
+        await quieto(() => g.entrega.despachar());
+        g.ocorrencia(rg);
+        await quieto(() => g.entrega.despachar());
+        assert(g.canal.enviadas.length === 3 && g.entrega.listar({ estados: ['entregue'] }).length === 3, 'o complemento não conta no teto', g.entrega.listar().map(e => `${e.motivo}:${e.estado}`));
+        g.db.close();
     }
 
     fs.rmSync(pasta, { recursive: true, force: true });

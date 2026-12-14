@@ -17,6 +17,11 @@
  * Valores dados pela operadora em 14/12/2026 (nenhum é padrão inventado): espera de 1 min dobrando até 30 min; cópia no
  * painel depois de 3 falhas; teto só o `limites.avisosPorHora` da responsabilidade (o CRITICO fura); D18: o ALTO espera o
  * texto do modelo até 5 min, o CRITICO não espera.
+ *
+ * O CRITICO não espera nem o modelo que responde (P16, decisão da operadora em 14/12/2026, opção a): sai na hora só com o
+ * cabeçalho, e o texto do modelo vem depois como uma segunda entrega (`complemento`), criada na mesma transação que marca o
+ * cabeçalho como entregue. O complemento espera o modelo pelo mesmo prazo da D18; vencido, é descartado (o cabeçalho, que
+ * leva os fatos, já saiu). Medido antes da decisão: o turno de nível 2 no Qwen4 local segurava o CRITICO por 3 min.
  */
 import type Database from 'better-sqlite3';
 import { createLogger } from '../shared/AppLogger';
@@ -53,7 +58,10 @@ export function esperaDaEntregaMs(tentativas: number, l: Pick<LimitesDaEntrega, 
     return Math.min(l.esperaInicialMs * 2 ** (t - 1), l.esperaMaximaMs);
 }
 
-export type MotivoDaEntrega = 'ocorrencia' | 'volta_ao_normal';
+/** O aviso que a ocorrência pede: a abertura (ou a falha/volta da fonte) e a volta ao normal da condição (D15). */
+export type MotivoDoAviso = 'ocorrencia' | 'volta_ao_normal';
+/** `complemento`: o texto do modelo que segue o cabeçalho de um CRITICO já entregue (P16). */
+export type MotivoDaEntrega = MotivoDoAviso | 'complemento';
 export type EstadoDaEntrega = 'pendente' | 'enviando' | 'entregue' | 'descartada';
 export type OrigemDoTexto = 'modelo' | 'cabecalho';
 
@@ -103,7 +111,9 @@ export interface DestinoDaEntrega {
 export interface PedidoDoNivel2 {
     responsabilidade: Responsabilidade;
     ocorrencia: Ocorrencia;
-    motivo: MotivoDaEntrega;
+    motivo: MotivoDoAviso;
+    /** O cabeçalho já foi entregue numa mensagem anterior (o complemento do CRITICO). */
+    complemento: boolean;
     cabecalho: string;
     prompt: string;
     /** Lista do turno (ADR seção 10). Nesta fase, sempre vazia. */
@@ -182,7 +192,7 @@ export function descreverFonte(fonte: VigiaFonte | undefined, fonteId: number): 
  * todo texto que o Core emite direto (gap conhecido em docs/ARCHITECTURE.md); o texto do modelo, logo abaixo, segue o idioma
  * configurado.
  */
-export function cabecalhoDoAviso(e: { responsabilidade: Responsabilidade; ocorrencia: Ocorrencia; motivo: MotivoDaEntrega; fonte?: VigiaFonte }): string {
+export function cabecalhoDoAviso(e: { responsabilidade: Responsabilidade; ocorrencia: Ocorrencia; motivo: MotivoDoAviso; fonte?: VigiaFonte }): string {
     const { responsabilidade: r, ocorrencia: o, motivo } = e;
     const fonte = descreverFonte(e.fonte, o.fonteId);
     const campos = (o.camposObservados ?? {}) as Record<string, unknown>;
@@ -215,11 +225,13 @@ export function cabecalhoDoAviso(e: { responsabilidade: Responsabilidade; ocorre
 }
 
 /** O pedido do turno de nível 2. O modelo escreve o texto; não decide se avisa (isso já foi decidido sem ele). */
-export function promptDoNivel2(r: Responsabilidade, o: Ocorrencia, cabecalho: string): string {
+export function promptDoNivel2(r: Responsabilidade, o: Ocorrencia, cabecalho: string, complemento = false): string {
     const perguntar = r.especificacao?.escopo?.tipo === 'perguntar';
     return [
         `[AVISO DA RESPONSABILIDADE #${r.id} — ocorrência #${o.id}]`,
-        'Você está escrevendo o texto de um aviso ao dono. O cabeçalho abaixo, com os fatos medidos pelo NewClaw, já vai no topo da mensagem: não o repita.',
+        complemento
+            ? 'Você está escrevendo a continuação de um aviso ao dono. O cabeçalho abaixo, com os fatos medidos pelo NewClaw, já foi enviado numa mensagem anterior: não o repita.'
+            : 'Você está escrevendo o texto de um aviso ao dono. O cabeçalho abaixo, com os fatos medidos pelo NewClaw, já vai no topo da mensagem: não o repita.',
         `Objetivo que o dono delegou: "${r.objetivo}"`,
         'Cabeçalho (fatos medidos, sem modelo):',
         cabecalho,
@@ -242,8 +254,13 @@ interface LinhaEntrega {
     entregue_em: string | null; motivo_do_descarte: string | null;
 }
 
-export function chaveDaEntrega(ocorrenciaId: number, motivo: MotivoDaEntrega): string {
+export function chaveDaEntrega(ocorrenciaId: number, motivo: MotivoDoAviso): string {
     return `ocorrencia:${ocorrenciaId}:${motivo}`;
+}
+
+/** Um complemento por cabeçalho de CRITICO entregue. */
+export function chaveDoComplemento(entregaDoCabecalho: number): string {
+    return `entrega:${entregaDoCabecalho}:complemento`;
 }
 
 const AVISO_DE_REENVIO = '↻ Reenvio: o NewClaw reiniciou durante o envio anterior deste aviso; ele pode ter chegado antes.';
@@ -435,13 +452,16 @@ export class EntregaDosAvisos {
         }
     }
 
-    /** Prontas: pendentes no horário, com a origem já entregue. `CRITICO` primeiro; dentro da classe, a mais antiga. */
+    /**
+     * Prontas: pendentes no horário, com a origem já entregue. O cabeçalho do `CRITICO` primeiro (não chama o modelo); depois
+     * o resto, o mais antigo antes. O complemento do CRITICO vai com o resto: esperar o modelo não segura outro cabeçalho.
+     */
     private prontas(): Entrega[] {
         const linhas = this.deps.db.prepare(`
             SELECT e.* FROM vigia_entregas e LEFT JOIN vigia_entregas d ON d.id = e.depende_de
             WHERE e.estado = 'pendente' AND (e.proxima_tentativa IS NULL OR e.proxima_tentativa <= ?)
               AND (e.depende_de IS NULL OR d.estado IN ('entregue', 'descartada'))
-            ORDER BY CASE e.prioridade WHEN 'CRITICO' THEN 0 ELSE 1 END, e.id`).all(this.iso()) as LinhaEntrega[];
+            ORDER BY CASE WHEN e.prioridade = 'CRITICO' AND e.motivo <> 'complemento' THEN 0 ELSE 1 END, e.id`).all(this.iso()) as LinhaEntrega[];
         return linhas.map(l => this.paraEntrega(l));
     }
 
@@ -472,8 +492,9 @@ export class EntregaDosAvisos {
         const limite = resp.especificacao?.limites?.avisosPorHora;
         if (e.prioridade !== 'CRITICO' && typeof limite === 'number') {
             const desde = this.iso(new Date(this.agora().getTime() - UMA_HORA_MS));
+            // O complemento do CRITICO é a continuação de um aviso já contado: não ocupa vaga do teto.
             const ultimas = this.deps.db.prepare(`SELECT entregue_em FROM vigia_entregas WHERE responsabilidade_id = ? AND estado = 'entregue'
-                AND entregue_em > ? ORDER BY entregue_em`).all(resp.id, desde) as Array<{ entregue_em: string }>;
+                AND motivo <> 'complemento' AND entregue_em > ? ORDER BY entregue_em`).all(resp.id, desde) as Array<{ entregue_em: string }>;
             if (ultimas.length >= limite) {
                 const liberaEm = ultimas.length > 0 ? new Date(new Date(ultimas[0].entregue_em).getTime() + UMA_HORA_MS) : new Date(this.agora().getTime() + UMA_HORA_MS);
                 this.adiar(e, liberaEm, `teto de ${limite} aviso(s) por hora da responsabilidade #${resp.id}`, total);
@@ -490,27 +511,44 @@ export class EntregaDosAvisos {
         await this.enviar(atual, resp, total);
     }
 
-    /** Compõe o texto uma vez: cabeçalho e, quando dá, o texto do modelo (D18). Devolve undefined quando adiou. */
+    /**
+     * Compõe o texto uma vez: cabeçalho e, quando dá, o texto do modelo (D18). O cabeçalho do CRITICO sai sem modelo (P16); o
+     * complemento leva só o texto do modelo. Devolve undefined quando adiou ou descartou.
+     */
     private async compor(e: Entrega, resp: Responsabilidade, oc: Ocorrencia, total: ResumoDoDespacho): Promise<Entrega | undefined> {
+        const complemento = e.motivo === 'complemento';
+        const cabecalhoDeOrigem = complemento && e.dependeDe !== null ? this.obter(e.dependeDe) : undefined;
+        if (complemento && (!cabecalhoDeOrigem || cabecalhoDeOrigem.motivo === 'complemento')) {
+            this.descartar(e, 'o complemento perdeu o cabeçalho de origem', total);
+            return undefined;
+        }
+        const motivoDoAviso: MotivoDoAviso = complemento ? cabecalhoDeOrigem!.motivo as MotivoDoAviso : e.motivo as MotivoDoAviso;
         const fonte = this.deps.store.obterFonte(oc.fonteId);
-        const cabecalho = cabecalhoDoAviso({ responsabilidade: resp, ocorrencia: oc, motivo: e.motivo, fonte });
+        const cabecalho = cabecalhoDoAviso({ responsabilidade: resp, ocorrencia: oc, motivo: motivoDoAviso, fonte });
         const criada = new Date(e.criadaEm).getTime();
-        const limiteDoAlto = criada + this.limites.prazoDoAltoSemModeloMs;
+        const prazoDoModelo = criada + this.limites.prazoDoAltoSemModeloMs;
+        const minutos = Math.round(this.limites.prazoDoAltoSemModeloMs / 60_000);
         const agora = this.agora().getTime();
         let textoDoModelo: string | undefined;
         let semModelo: string | undefined;
 
-        if (!this.deps.nivel2) {
+        if (e.prioridade === 'CRITICO' && !complemento) {
+            semModelo = this.deps.nivel2
+                ? 'o CRITICO sai na hora só com o cabeçalho; o texto do modelo vem depois (P16)'
+                : 'sem modelo para o nível 2';
+        } else if (!this.deps.nivel2) {
+            if (complemento) { this.descartar(e, 'sem modelo para o nível 2; o cabeçalho já saiu', total); return undefined; }
             semModelo = 'sem modelo para o nível 2';
-        } else if (e.prioridade !== 'CRITICO' && agora >= limiteDoAlto) {
-            semModelo = `prazo de ${Math.round(this.limites.prazoDoAltoSemModeloMs / 60_000)} min do ${e.prioridade} sem texto do modelo (D18)`;
-        } else if (e.prioridade !== 'CRITICO' && this.deps.donoOcupado?.()) {
-            this.adiar(e, new Date(Math.min(agora + esperaDaEntregaMs(1, this.limites), limiteDoAlto)), 'dono primeiro: há um turno do dono em andamento', total);
+        } else if (agora >= prazoDoModelo) {
+            if (complemento) { this.descartar(e, `prazo de ${minutos} min sem texto do modelo; o cabeçalho já saiu`, total); return undefined; }
+            semModelo = `prazo de ${minutos} min do ${e.prioridade} sem texto do modelo (D18)`;
+        } else if (this.deps.donoOcupado?.()) {
+            this.adiar(e, new Date(Math.min(agora + esperaDaEntregaMs(1, this.limites), prazoDoModelo)), 'dono primeiro: há um turno do dono em andamento', total);
             return undefined;
         } else {
             const pedido: PedidoDoNivel2 = {
-                responsabilidade: resp, ocorrencia: oc, motivo: e.motivo, cabecalho,
-                prompt: promptDoNivel2(resp, oc, cabecalho), ferramentasPermitidas: ferramentasDoEscopo(resp.especificacao?.escopo),
+                responsabilidade: resp, ocorrencia: oc, motivo: motivoDoAviso, complemento, cabecalho,
+                prompt: promptDoNivel2(resp, oc, cabecalho, complemento), ferramentasPermitidas: ferramentasDoEscopo(resp.especificacao?.escopo),
             };
             let r: RespostaDoNivel2;
             try {
@@ -526,23 +564,27 @@ export class EntregaDosAvisos {
                 const n = e.tentativasDoModelo + 1;
                 this.registrarTentativa(e.id, 'modelo', null, null, false, motivo);
                 this.deps.db.prepare('UPDATE vigia_entregas SET tentativas_do_modelo = ? WHERE id = ?').run(n, e.id);
-                const prazoVenceu = this.agora().getTime() >= limiteDoAlto;
-                if (e.prioridade === 'CRITICO' || prazoVenceu) {
+                if (this.agora().getTime() >= prazoDoModelo) {
+                    if (complemento) { this.descartar(e, `o modelo não deu o texto (${motivo}) no prazo de ${minutos} min; o cabeçalho já saiu`, total); return undefined; }
                     semModelo = `o modelo não deu o texto (${motivo})`;
                 } else {
-                    this.adiar(e, new Date(Math.min(this.agora().getTime() + esperaDaEntregaMs(n, this.limites), limiteDoAlto)), `o modelo não deu o texto (${motivo}); o ${e.prioridade} espera até o prazo da D18`, total);
+                    this.adiar(e, new Date(Math.min(this.agora().getTime() + esperaDaEntregaMs(n, this.limites), prazoDoModelo)), `o modelo não deu o texto (${motivo}); espera até o prazo de ${minutos} min`, total);
                     return undefined;
                 }
             }
         }
 
-        const texto = this.mascarar(textoDoModelo ? `${cabecalho}\n\n${textoDoModelo}` : cabecalho);
+        // O complemento abre com a 1ª linha do cabeçalho (classe, responsabilidade, ocorrência): quem lê liga as duas mensagens.
+        const texto = this.mascarar(complemento
+            ? `${cabecalho.split('\n')[0]} · continuação\n\n${textoDoModelo}`
+            : textoDoModelo ? `${cabecalho}\n\n${textoDoModelo}` : cabecalho);
         const origem: OrigemDoTexto = textoDoModelo ? 'modelo' : 'cabecalho';
         this.deps.db.prepare('UPDATE vigia_entregas SET texto = ?, texto_origem = ?, proxima_tentativa = NULL WHERE id = ? AND texto IS NULL')
             .run(texto, origem, e.id);
         if (semModelo) {
             total.soCabecalho.push({ id: e.id, motivo: semModelo });
-            log.warn(`[ENTREGA] #${e.id} (ocorrência #${e.ocorrenciaId}, ${e.prioridade}) sai só com o cabeçalho: ${semModelo}`);
+            const msg = `[ENTREGA] #${e.id} (ocorrência #${e.ocorrenciaId}, ${e.prioridade}) sai só com o cabeçalho: ${semModelo}`;
+            if (e.prioridade === 'CRITICO' && this.deps.nivel2) log.info(msg); else log.warn(msg);
         }
         return this.obter(e.id);
     }
@@ -574,7 +616,13 @@ export class EntregaDosAvisos {
                     tentativas: e.tentativas + 1, ...(e.reenvio ? { reenvio: true } : {}),
                 });
             }
-            store.registrarUltimoAviso(resp.id, quando);
+            if (e.motivo !== 'complemento') store.registrarUltimoAviso(resp.id, quando);
+            // P16: o cabeçalho do CRITICO saiu sem o modelo; o texto do modelo vira uma entrega própria, criada junto com a marca
+            // de entregue (sem janela em que um reinício perca o complemento). Sem modelo configurado, não há complemento.
+            if (e.prioridade === 'CRITICO' && e.motivo !== 'complemento' && e.textoOrigem === 'cabecalho' && this.deps.nivel2) {
+                db.prepare(`INSERT OR IGNORE INTO vigia_entregas (chave, ocorrencia_id, responsabilidade_id, motivo, prioridade, depende_de, criada_em)
+                    VALUES (?, ?, ?, 'complemento', 'CRITICO', ?, ?)`).run(chaveDoComplemento(e.id), e.ocorrenciaId, e.responsabilidadeId, e.id, quando);
+            }
         })();
         total.entregues.push(e.id);
         log.info(`[ENTREGA] #${e.id} ENTREGUE (ocorrência #${e.ocorrenciaId}, ${e.motivo}, ${e.prioridade}, texto ${e.textoOrigem}) → ${destino.canal}${destino.conversa ? `:${destino.conversa}` : ''} na tentativa ${e.tentativas + 1}${e.reenvio ? ' (reenvio)' : ''}`);
