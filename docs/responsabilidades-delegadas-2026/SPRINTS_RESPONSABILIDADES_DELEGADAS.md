@@ -46,7 +46,7 @@ conferido no navegador da instância isolada.
 | RD-1 | Fundação: dados, estados e avaliador | 1 | RD-0 | — | **Concluída** (local, 13/12) |
 | RD-2 | Nível 0: fonte compartilhada no agendador | 1 | RD-1 | — | **Concluída** (local, 13/12) |
 | RD-3 | Falha da fonte: classificação, disjuntor e cegueira | 1 | RD-2 | D4 (dado 13/12) | **Concluída** (local, 13/12) |
-| RD-4 | Nível 2 e entrega dos avisos (`CRITICO` e `ALTO`) | 1 | RD-2 | D18 e teto da D16 (dados 14/12) | **Concluída** (local, 14/12); falta a ponta a ponta com modelo real (cota) |
+| RD-4 | Nível 2 e entrega dos avisos (`CRITICO` e `ALTO`) | 1 | RD-2 | D18 e teto da D16 (dados 14/12) | **Concluída** (local, 14/12), com ponta a ponta no Qwen4 local |
 | RD-5 | Gestão pela conversa e piloto | 1 | RD-3, RD-4 | D5 | Planejada; aguarda D5 |
 | RD-6 | Nível 1 e faixa de prioridade | 2 | RD-5 | — | Planejada |
 | RD-7 | Ações declaradas, silêncio por campo, orçamento e retenção | 2 | RD-6 | D12, D14 | Planejada |
@@ -764,6 +764,31 @@ Ramo `feat/adr-056-responsabilidades-delegadas`, commit `67c0f74`. Valores da D4
   - o texto acima de 4096 caracteres vai em partes; o reenvio repete as que já saíram;
   - o turno de nível 2 é um turno inteiro do `AgentLoop`, com roteador, classificadores e juízes (P14);
   - o juiz de groundedness pode barrar o texto do modelo, e então o aviso sai só com o cabeçalho.
+- **Ponta a ponta com modelo real (14/12):**
+  - modelo escolhido pela operadora: Qwen4 local (`llama-server` direto, sem fechar o Ollama da produção), o mesmo em
+    todos os `MODEL_*`;
+  - zero cota de nuvem;
+  - cópia nova do banco da RD-3 com 3 avisos: 1 CRITICO, 1 ALTO e a volta ao normal dele;
+  - 3 de 3 entregues com texto do modelo, na ordem certa (CRITICO, ALTO, volta);
+  - cada turno de nível 2 registrou "0 ferramenta(s)";
+  - zero erros no log.
+  - **Custo medido por aviso:** 4 chamadas, cerca de 5,2 mil tokens de entrada e 2,2 mil de saída. Os maiores são o juiz
+    de qualidade da resposta, com 1,6 mil de entrada e 1,5 mil de saída, e o turno principal, com 2,2 mil de entrada.
+    As chamadas são:
+    - roteador;
+    - classificador de domínio;
+    - turno principal;
+    - juiz de qualidade da resposta.
+  - **Tempo medido:** de 1 min 40 s a 3 min por aviso no Qwen4. O CRITICO saiu 3 min depois de entrar na fila (P16).
+  - **Achado no 1º turno, corrigido no mesmo trabalho:**
+    - o modelo leu "ocorrência #3" como "terceira vez que o alerta dispara" e escreveu "três pontos acima" para 95
+      contra 90;
+    - o juiz de qualidade deixou passar;
+    - o pedido ao nível 2 agora diz que o número depois de "#" é identificador e proíbe conta que o cabeçalho não
+      traga (S523.2 cobra);
+    - na nova rodada, nada de contagem nem conta.
+  - **Ainda sobram afirmações sem base**, como "única violação registrada" e "não há outros discos nessa condição".
+    O cabeçalho determinístico segue correto, e é o que tem os fatos (P17).
 - **Commit:** a051b4b (local, sem push).
 
 ## 5. Decisões técnicas e desvios
@@ -842,5 +867,7 @@ como pronto.
 | P11 | Mensagens do ssh ("Connection timed out/refused") ficam indeterminadas: os padrões compartilhados não as casam. Ampliar `transientErrorPatterns` afeta `GoalEvaluator` e `ProactiveRecovery` | Operadora | Aberta: decidir se amplia |
 | P12 | Liberar a fonte parada por credencial só pelo repositório; o caminho pela conversa é da RD-5 | RD-5 | Aberta |
 | P13 | Envio que trava sem responder segura a fila de entrega: não há teto do envio. Precisa de um valor (segundos) ou da decisão "sem teto" | Operadora | Aberta |
-| P14 | Custo e latência do nível 2: cada aviso é um turno inteiro do `AgentLoop`. Medido na instância: roteador, classificador de domínio, classificador de perfil e a chamada principal, cerca de 3,3 mil tokens de entrada antes dos juízes. Alternativa mais barata: uma chamada só, sem ferramenta, pelo motor de juízes. Mudaria a ADR seção 10 ("extensão do `AgentLoop.process`") | Operadora | Aberta: decidir depois da ponta a ponta com modelo |
-| P15 | Ponta a ponta com modelo real da RD-4 | Operadora | Aguarda autorização de cota (estimativa no relatório) |
+| P14 | Custo e latência do nível 2: cada aviso é um turno inteiro do `AgentLoop`. Medido na instância: roteador, classificador de domínio, classificador de perfil e a chamada principal, cerca de 3,3 mil tokens de entrada antes dos juízes; medido com o Qwen4 em 14/12: 4 chamadas, ~5,2 mil de entrada e ~2,2 mil de saída por aviso. Alternativa mais barata: uma chamada só, sem ferramenta, pelo motor de juízes. Mudaria a ADR seção 10 ("extensão do `AgentLoop.process`") | Operadora | Aberta: decidir depois da ponta a ponta com modelo |
+| P15 | Ponta a ponta com modelo real da RD-4 | Operadora | **Fechada 14/12:** feita no Qwen4 local, escolhido por ela |
+| P16 | O CRITICO espera o turno do modelo antes de sair: 3 min no Qwen4 local. A ADR diz "na hora" e "o CRITICO não espera" (D18), e a implementação só não espera quando o modelo falha. Alternativas: (a) o CRITICO sai na hora só com o cabeçalho, e o texto do modelo vem depois como segunda mensagem; (b) um prazo curto para o modelo; (c) fica como está. A fila é serial, então um CRITICO que chega durante o turno de um ALTO também espera esse turno | Operadora | Aberta |
+| P17 | O texto do modelo ainda afirma coisas que o cabeçalho não traz ("única violação", "nenhum outro disco"), e o juiz de qualidade não barra | Operadora | Aberta: medir com o modelo da produção antes de mexer no juiz |

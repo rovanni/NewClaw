@@ -31,7 +31,7 @@ import {
 } from '../../services/ResponsabilidadesStore';
 import {
     EntregaDosAvisos, DependenciasDaEntrega, PedidoDoNivel2, RespostaDoNivel2, esperaDaEntregaMs, LIMITES_DA_ENTREGA,
-    ferramentasDoEscopo, cabecalhoDoAviso, chaveDaEntrega,
+    ferramentasDoEscopo, cabecalhoDoAviso, chaveDaEntrega, promptDoNivel2,
 } from '../../services/EntregaDosAvisos';
 import { VigiaDasFontes } from '../../services/VigiaDasFontes';
 import { SchedulerService } from '../../services/SchedulerService';
@@ -161,6 +161,11 @@ function instalacao(arquivo: string, opcoes: { nivel2?: DependenciasDaEntrega['n
         assert(/PAROU: a credencial foi recusada/.test(cabecalhoDoAviso({ responsabilidade: t.store.obter(r)!, ocorrencia: t.store.obterOcorrencia(cred)!, motivo: 'ocorrencia' })), 'credencial: diz que parou e que espera o dono');
         const volta = t.ocorrencia(r, { tipo: 'volta_da_fonte', chaveDoItem: '_fonte', regra: null, comparacoes: [], camposObservados: { cegaDesde: '2026-12-14T11:57:00.000Z', voltouEm: '2026-12-14T12:05:00.000Z', falhas: 4, ocorrenciaDaFalha: falha } });
         assert(/VOLTOU em/.test(cabecalhoDoAviso({ responsabilidade: t.store.obter(r)!, ocorrencia: t.store.obterOcorrencia(volta)!, motivo: 'ocorrencia' })), 'volta da fonte: voltou e desde quando estava cega');
+        // Medido com modelo real (14/12): "ocorrência #3" virou "terceira vez". O pedido ao nível 2 diz que "#" é identificador
+        // e proíbe conta fora do cabeçalho.
+        const pedido = promptDoNivel2(t.store.obter(r)!, t.store.obterOcorrencia(volta)!, 'CABEÇALHO');
+        assert(/identificadores, não contagens/.test(pedido) && /Não faça contas/.test(pedido) && /Você não tem ferramentas/.test(pedido),
+            'o pedido ao nível 2 diz que "#" é identificador, proíbe conta fora do cabeçalho e avisa que não há ferramenta', pedido);
         // O texto inteiro passa pela máscara: o segredo do erro não chega ao canal.
         await quieto(() => t.entrega.despachar());
         const doErro = t.canal.enviadas.find(e => e.texto.includes('INDISPONÍVEL'));
