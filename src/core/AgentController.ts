@@ -357,10 +357,18 @@ export class AgentController {
         });
         // ADR-027: relato de progresso de um objetivo longo — mesmo caminho do aviso de skill, marcado como andamento (o canal
         // web o mostra durante o trabalho em vez de juntá-lo à resposta final).
-        this.goalOrchestrator.setAvisoAoUsuario(async (sessionKey, texto) => {
+        // ADR-057: 'entrega' (o lembrete da pergunta de um goal parado) vai como mensagem e entra no histórico da conversa.
+        this.goalOrchestrator.setAvisoAoUsuario(async (sessionKey, texto, tipo = 'progresso') => {
             const { channel, userId } = parseSessionKey(sessionKey);
             if (!channel || !userId) return;
-            await this.messageBus.sendToChat(channel as import('../channels/ChannelAdapter').ChannelType, userId, { text: texto, format: 'markdown', progresso: true });
+            const tipoDoCanal = channel as import('../channels/ChannelAdapter').ChannelType;
+            if (tipo === 'progresso') {
+                await this.messageBus.sendToChat(tipoDoCanal, userId, { text: texto, format: 'markdown', progresso: true });
+                return;
+            }
+            await this.messageBus.sendToChat(tipoDoCanal, userId, { text: texto, format: 'markdown' });
+            await this.sessionManager.recordAssistantMessage({ channel: tipoDoCanal, userId }, texto, { model: 'newclaw' }).catch(err =>
+                log.warn(`[FALTA-DO-USUARIO] falha ao gravar o lembrete no histórico: ${String(err)}`));
         });
         this.messageBus.setGoalOrchestrator(this.goalOrchestrator);
         this.agentLoop.setGoalOrchestrator(this.goalOrchestrator);

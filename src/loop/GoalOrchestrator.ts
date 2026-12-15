@@ -18,7 +18,7 @@ import { createLogger } from '../shared/AppLogger';
 import { AgentLoop, ProcessedResult } from './AgentLoop';
 import { GoalStore } from './GoalStore';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
-import type { Goal } from './GoalTypes';
+import type { Goal, GoalResult } from './GoalTypes';
 import type { IntentCategory } from '../shared/domainTypes';
 import { GoalExtractor } from './GoalExtractor';
 import { GoalPlanner } from './GoalPlanner';
@@ -254,7 +254,11 @@ export class GoalOrchestrator {
         // segue (ver logo depois da classificação).
         const mensagemDoUsuario = message;
         let juntouAoEsclarecimento = false;
-        const pending = this.pendingClarifications.get(sessionKey);
+        // ADR-057: um goal parado à espera do usuário (pergunta gravada nele, sobrevive a reinício) conta como esclarecimento
+        // pendente — a mesma junção e o mesmo veredito "responde ao esclarecimento?" (S466). Se responder, o MESMO goal retoma.
+        const goalAguardando = this.pendingClarifications.has(sessionKey) ? undefined : this.goalAguardandoResposta(sessionKey);
+        const pending = this.pendingClarifications.get(sessionKey)
+            ?? (goalAguardando ? { originalMessage: goalAguardando.userIntent, timestamp: Date.now(), pergunta: goalAguardando.perguntaPendente } : undefined);
         if (pending) {
             this.pendingClarifications.delete(sessionKey);
             if (Date.now() - pending.timestamp < CLARIFICATION_TTL_MS) {
@@ -408,6 +412,12 @@ export class GoalOrchestrator {
             );
         }
         const classificationMs = Date.now() - classifyStart;
+
+        // ADR-057: a mensagem responde à pergunta do goal parado (ou não há veredito — como no esclarecimento de sempre) → o MESMO
+        // goal retoma com o histórico. Sem goal novo, sem roteador e sem suficiência: o pedido já foi aceito antes da pergunta.
+        if (goalAguardando && juntouAoEsclarecimento && classification.respondeAoEsclarecimento !== false) {
+            return this.retomarGoalComResposta(goalAguardando, mensagemDoUsuario, context ?? { channel: 'unknown', chatId: conversationId, userId }, signal);
+        }
 
         // Fase 3 da migração GoalExtractor → UnifiedIntentRouter (ver
         // docs/Auditorias/2026-07-26/REVISAO_ADVERSARIAL_GOALEXTRACTOR_2026-07-25.md, "Arquitetura Final"). Validado
@@ -738,6 +748,10 @@ export class GoalOrchestrator {
         log.info(`[GoalOrchestrator] goal=${goal.id} success=${result.success} cycles=${result.totalCycles} replans=${result.totalReplans}`);
         log.info(`[USER-MESSAGE] goal=${goal.id} session=${sessionKey} source=${result.success ? 'goal_success' : 'goal_failure'} output_len=${result.finalOutput.length}`);
 
+        // ADR-057: parou para perguntar — o goal não terminou: nem "goal concluído" para o próximo turno, nem resultado final.
+        const paradoNaPergunta = this.parouParaPerguntar(goal.id, result);
+        if (paradoNaPergunta) return paradoNaPergunta;
+
         // Registra o goal concluído para detecção de follow-up na próxima mensagem.
         // A limpeza de entradas expiradas ocorre passivamente: sobrescrita pelo próximo goal.
         this.recentCompletedGoals.set(sessionKey, {
@@ -785,6 +799,46 @@ export class GoalOrchestrator {
      * - Se a mensagem pede pdf/pptx/docx/arquivo/slide → false (GoalExecutionLoop cuida)
      * - Se contém palavras de conteúdo textual puro → true (AgentLoop inline)
      */
+    /** ADR-057: o goal desta sessão parado à espera de uma resposta do usuário, se houver. */
+    private goalAguardandoResposta(sessionKey: string): Goal | undefined {
+        const goal = this.goalStore.getActiveBySession(sessionKey);
+        return goal?.status === 'blocked' && goal.perguntaPendente && !goal.pendingTxnId ? goal : undefined;
+    }
+
+    /** ADR-057: o goal parou para perguntar — devolve só a pergunta (sem resultado final: ele não terminou). */
+    private parouParaPerguntar(goalId: string, result: GoalResult): ProcessedResult | undefined {
+        if (result.success) return undefined;
+        const atual = this.goalStore.getById(goalId);
+        if (atual?.status !== 'blocked' || !atual.perguntaPendente) return undefined;
+        log.info(`[FALTA-DO-USUARIO] goal=${goalId} aguardando a resposta do usuário — session=${atual.sessionKey}`);
+        return { text: result.finalOutput };
+    }
+
+    /**
+     * ADR-057: retoma o goal parado com a resposta do usuário. A modalidade é a do pedido original (ADR-048), gravada no goal,
+     * como na retomada depois de uma aprovação.
+     */
+    private async retomarGoalComResposta(
+        goal: Goal, resposta: string, contexto: ChannelContext, signal: AbortSignal,
+    ): Promise<string | ProcessedResult> {
+        if (signal.aborted) return MENSAGEM_PEDIDO_INTERROMPIDO;
+        const { modalidade: _daResposta, ...outros } = contexto.metadata ?? {};
+        const metadata = goal.modalidade === MODALIDADE_FALA ? { ...outros, modalidade: MODALIDADE_FALA } : outros;
+        const contextoDoGoal: ChannelContext = { ...contexto, metadata: Object.keys(metadata).length > 0 ? metadata : undefined };
+        log.info(`[FALTA-DO-USUARIO] goal=${goal.id} resposta recebida — retomando o mesmo goal`);
+        const result = await this.executionLoop.retomarComResposta(goal, contextoDoGoal, resposta, async (update) => {
+            log.debug(`[GoalOrchestrator] retomada goal=${update.goalId} cycle=${update.cycle} event=${update.event}`);
+        });
+        log.info(`[GoalOrchestrator] goal=${goal.id} retomado success=${result.success} cycles=${result.totalCycles} replans=${result.totalReplans}`);
+        const paradoDeNovo = this.parouParaPerguntar(goal.id, result);
+        if (paradoDeNovo) return paradoDeNovo;
+        this.recentCompletedGoals.set(goal.sessionKey, {
+            intent: goal.userIntent, objective: goal.objective, finalOutput: result.finalOutput.slice(0, 1000),
+            completedAt: Date.now(), success: result.success, isGoal: true,
+        });
+        return { text: result.finalOutput, resultado: resultadoDaTarefa(this.goalStore.getById(goal.id) ?? result.goal) };
+    }
+
     /**
      * ADR-015 — monta as entradas da validação `suficiencia_do_pedido` e a executa pelo motor único. Entradas inteiras
      * (princípio Informação Completa para Decidir): o pedido, TODAS as preferências (fonte única), a memória próxima do
@@ -1020,6 +1074,8 @@ export class GoalOrchestrator {
         const goal = this.goalStore.getActiveBySession(sessionKey);
         if (!goal || ['completed', 'failed', 'abandoned'].includes(goal.status)) return null;
         if (goal.status === 'blocked' && goal.pendingTxnId) return null;
+        // ADR-057: parado com pergunta pendente, ninguém consumiria o complemento — a resposta segue como turno, que retoma o goal.
+        if (goal.status === 'blocked' && goal.perguntaPendente) return null;
         this.goalStore.addSupplement(goal.id, message);
         log.info(`[GoalOrchestrator] goal=${goal.id} recebeu complemento do usuário durante execução`);
         return goal;
