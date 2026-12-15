@@ -190,9 +190,14 @@ endpoint do painel (`/api/chat/auth-decision`), só para chamadas ao servidor fa
   `pergunta_pendente` limpa. 10 chamadas ao modelo depois da resposta.
 - Corrigido com o resultado: o log `[GOAL-LIFECYCLE] state=replanning` saía antes do desvio e dizia "replanejando" num goal
   que parou; agora só sai quando há replano.
-- **Achado em aberto:** a senha da resposta (`certa456`) **não** foi para o cofre — o cofre reconheceu "senha: X" na
-  primeira mensagem, mas não "a certa é X". A senha ficou em texto no histórico da conversa e no log. O fluxo desta ADR
-  convida exatamente esse tipo de resposta curta a uma pergunta por senha; a correção fica para decisão da operadora.
+- **Achado e corrigido (decisão da operadora: neste PR):** a senha da resposta (`certa456`) **não** foi para o cofre — o
+  cofre reconheceu "senha: X" na primeira mensagem, mas não "errei a senha. A certa é X". Ela ficou em texto no histórico da
+  conversa e no log. O fluxo desta ADR convida exatamente essa resposta curta a uma pergunta por senha. Duas causas em
+  `shared/segredos.ts`, que continua determinístico (perguntar ao modelo se é senha já seria o vazamento — ADR-019): o ponto
+  logo depois do rótulo encerrava o `VALOR_ROTULADO`; e, com a senha acabada de pedir, só a resposta inteira contava. Agora a
+  pontuação depois do rótulo não o encerra, e, depois do pedido, o valor com cara de senha que vem após verbo ou sinal
+  ("a certa é X", "nova: X") vai ao cofre. Sinal colado (`:4533`, `?size=500`) e valor sem cara de senha ("o usuário é
+  teste") continuam fora. `S524-6` reprova o código anterior (4 casos) e passa agora; S395/S441/S458/S459/S460/S497 verdes.
 
 ## Achados ao lado (não entram nesta ADR)
 
