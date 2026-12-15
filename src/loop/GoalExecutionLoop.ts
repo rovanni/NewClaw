@@ -1888,7 +1888,10 @@ export class GoalExecutionLoop {
     ): Promise<ValidationPhaseResult> {
         // LLM diz que o objetivo ainda não foi atingido
         log.info(`[GoalLoop] goal=${goal.id} not yet complete: ${validation.reason}`);
-        log.info(`[GOAL-LIFECYCLE] goal=${goal.id} session=${goal.sessionKey} state=replanning reason="${(validation.reason ?? '').slice(0, 100)}" cycle=${totalCycles} timestamp=${Date.now()}`);
+        // ADR-057: com falta do usuário o goal não replaneja — o ciclo de vida dele ("blocked") é registrado em pararEPerguntar.
+        if (!validation.faltaDoUsuario) {
+            log.info(`[GOAL-LIFECYCLE] goal=${goal.id} session=${goal.sessionKey} state=replanning reason="${(validation.reason ?? '').slice(0, 100)}" cycle=${totalCycles} timestamp=${Date.now()}`);
+        }
         // FIX F: [GOAL-SATISFACTION] — registra estado de não-satisfação para diagnóstico
         const pendingSendCount = this.getPendingSteps(goal.currentPlan).length;
         log.info(
