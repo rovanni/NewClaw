@@ -33,6 +33,7 @@ import { GoalOrchestrator } from '../../loop/GoalOrchestrator';
 import type { Goal, PlanStep } from '../../loop/GoalTypes';
 import { descritorConclusaoDoObjetivo, adaptarConclusaoDoObjetivo } from '../../validation/tipos/demaisTipos';
 import { estadoDoTrabalho, projetarTrabalho } from '../../shared/contratoDoTurno';
+import { detectarSegredos } from '../../shared/segredos';
 import { tipoDaPerguntaDoMotor, orcamentoDeTeste, vereditoPasso, vereditoRisco } from './_fixtures/veredito';
 import { emptyState, channelContext } from './_fixtures/goalLoopHarness';
 
@@ -246,6 +247,24 @@ async function main(): Promise<void> {
         assert(/const paradoNaPergunta = this\.parouParaPerguntar\(goal\.id, result\);\s*if \(paradoNaPergunta\) return paradoNaPergunta;/.test(aposOGoal)
             && aposOGoal.indexOf('const paradoNaPergunta') < aposOGoal.indexOf('this.recentCompletedGoals.set(sessionKey'),
             'goal novo que parou para perguntar não é registrado como concluído');
+    }
+
+    // ── S524-6: a senha dada na RESPOSTA à pergunta vai ao cofre (etapa 4 com o Qwen4, 15/12/2026) ─────────────────────
+    // Caso real: a pergunta (e o lembrete) pediam a senha; a resposta "Desculpa, errei a senha. A certa é certa456, mesmo
+    // usuário teste." ficou em claro no histórico e no log — o ponto depois de "senha" encerrava o rótulo, e o valor não era
+    // a resposta inteira.
+    {
+        const pergunta = { ultimaFalaDoAssistente: "O Navidrome recusou o login (código 40). Você pode me enviar de novo a senha?" };
+        const real = 'Desculpa, errei a senha. A certa é certa456, mesmo usuário teste.';
+        assert(detectarSegredos(real, pergunta).includes('certa456'), 'o caso real: a senha da resposta vai ao cofre', detectarSegredos(real, pergunta));
+        assert(detectarSegredos(real).includes('certa456'), 'mesmo sem a fala anterior: "senha." não encerra o rótulo', detectarSegredos(real));
+        assert(detectarSegredos('A certa é Xk9#mP2v', pergunta).includes('Xk9#mP2v'), 'depois do pedido, o rótulo vem da pergunta ("a certa é X")');
+        assert(detectarSegredos('é Xk9#mP2v', pergunta).includes('Xk9#mP2v'), 'depois do pedido, a resposta que começa pelo verbo ("é X")');
+        assert(detectarSegredos('Nova: Pa55word!x', pergunta).includes('Pa55word!x'), 'depois do pedido, "nova: X"');
+        assert(detectarSegredos('o usuário é teste', pergunta).length === 0, 'valor sem cara de senha continua fora');
+        assert(detectarSegredos('o servidor é http://127.0.0.1:4533/rest', pergunta).length === 0, 'link depois do verbo não é senha');
+        assert(detectarSegredos('A certa é Xk9#mP2v').length === 0, 'sem pedido e sem rótulo na frase, nada vai ao cofre');
+        assert(detectarSegredos('já te mandei, é <SEGREDO:senha_1>', pergunta).length === 0, 'o marcador do cofre não é guardado de novo');
     }
 
     console.log(`\n${'─'.repeat(60)}`);
