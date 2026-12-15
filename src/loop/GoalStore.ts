@@ -56,6 +56,7 @@ interface GoalRow {
     plan_generation: number;
     delivery_tools_ever_promised: string | null;
     modalidade: string | null;
+    pergunta_pendente: string | null;
 }
 
 export class GoalStore {
@@ -139,6 +140,8 @@ export class GoalStore {
         try { this.db.exec('ALTER TABLE goals ADD COLUMN delivery_tools_ever_promised TEXT'); } catch { /* já existe */ }
         // ADR-048: pedido falado. NULL = texto (goal legado ou pedido escrito).
         try { this.db.exec('ALTER TABLE goals ADD COLUMN modalidade TEXT'); } catch { /* já existe */ }
+        // ADR-057: a pergunta de um goal parado à espera do usuário (senha recusada, autorização, uma escolha).
+        try { this.db.exec('ALTER TABLE goals ADD COLUMN pergunta_pendente TEXT'); } catch { /* já existe */ }
         log.info('[GoalStore] schema ready');
     }
 
@@ -352,6 +355,8 @@ export class GoalStore {
         // resume/abort). `in` distingue "chave ausente do patch" (não mexer) de "chave presente
         // com valor undefined" (limpar para NULL).
         if ('pendingTxnId' in patch)                { sets.push('pending_txn_id = ?');     values.push(patch.pendingTxnId ?? null); }
+        // ADR-057: mesma regra do pendingTxnId — `{ perguntaPendente: undefined }` LIMPA a pergunta.
+        if ('perguntaPendente' in patch)            { sets.push('pergunta_pendente = ?');  values.push(patch.perguntaPendente ?? null); }
         if (patch.completedAt !== undefined)       { sets.push('completed_at = ?');       values.push(patch.completedAt); }
         // ADR-024 etapa 6: prorrogação do prazo no modo experimental de aviso.
         if (patch.expiresAt !== undefined)         { sets.push('expires_at = ?');         values.push(patch.expiresAt); }
@@ -439,7 +444,7 @@ export class GoalStore {
         // Limpar aqui, incondicionalmente ao entrar em QUALQUER estado terminal, fecha a classe
         // inteira do problema numa única função — nunca faz sentido um goal terminal ainda
         // "aguardar autorização".
-        const terminalClause = isTerminal ? ', pending_txn_id = NULL, requires_auth = 0' : '';
+        const terminalClause = isTerminal ? ', pending_txn_id = NULL, requires_auth = 0, pergunta_pendente = NULL' : '';
         this.db.prepare(`UPDATE goals SET status = ?, updated_at = ?, completed_at = COALESCE(completed_at, ?)${terminalClause} WHERE id = ?`)
             .run(status, now, completedAt, id);
         log.info(`[GoalStore] goal=${id} ${prev} → ${status}`);
@@ -653,7 +658,7 @@ export class GoalStore {
         // 'blocked' com auth pendente que expira via TTL virava 'abandoned' sem nunca limpar
         // esses dois campos.
         const abandonar = this.db.prepare(`
-            UPDATE goals SET status = 'abandoned', updated_at = ?, pending_txn_id = NULL, requires_auth = 0
+            UPDATE goals SET status = 'abandoned', updated_at = ?, pending_txn_id = NULL, requires_auth = 0, pergunta_pendente = NULL
             WHERE id = ? AND expires_at < ? AND status IN ('active', 'executing', 'blocked', 'replanning')
         `);
         let changes = 0;
@@ -699,6 +704,7 @@ export class GoalStore {
             requiresAuth: row.requires_auth === 1,
             authorizationScope: this.parseJson<string[]>(row.authorization_scope, []),
             pendingTxnId: row.pending_txn_id ?? undefined,
+            ...(row.pergunta_pendente ? { perguntaPendente: row.pergunta_pendente } : {}),
             createdAt: row.created_at,
             updatedAt: row.updated_at,
             expiresAt: row.expires_at,

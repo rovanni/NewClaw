@@ -222,7 +222,9 @@ console.log('\n=== S71-10 [invariante] — role=assistant na transcript só exis
     // `await this.messageBus.sendToChat(...)` — entrega real, aceita na janela abaixo.
     // 4º call site (ADR-046, D8, 08/12/2026, revisado): o lembrete entregue como gravado pelo agendador, gravado logo depois
     // de `await this.messageBus.sendToChat(...)` — entrega real, aceita na janela abaixo.
-    assert(agentControllerCalls.length === 4, `AgentController.ts tem exatamente 4 call sites de recordAssistantMessage (encontrado: ${agentControllerCalls.length})`);
+    // 5º call site (ADR-057, 15/12/2026, revisado): o lembrete único da pergunta de um goal parado, gravado logo depois de
+    // `await this.messageBus.sendToChat(...)` — entrega real, aceita na janela abaixo.
+    assert(agentControllerCalls.length === 5, `AgentController.ts tem exatamente 5 call sites de recordAssistantMessage (encontrado: ${agentControllerCalls.length})`);
 
     // Para cada ocorrência, verifica que "adapter.send(" aparece ANTES dela dentro de uma janela
     // curta de código (mesmo bloco de função) — prova estrutural de "send antes de record".

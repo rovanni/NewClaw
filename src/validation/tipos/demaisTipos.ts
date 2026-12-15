@@ -138,6 +138,13 @@ export interface DecisaoDeConclusao {
     summary?: string;
     reason?: string;
     suggestions?: string[];
+    /**
+     * ADR-057: reprovado porque o que falta só o usuário pode dar (senha recusada, autorização, uma escolha dele) — uma nova
+     * tentativa do assistente não muda isso. Quem decide é o juiz, pela evidência; o consumidor só confere a presença.
+     */
+    faltaDoUsuario?: string;
+    /** ADR-057: a pergunta ao usuário que pede exatamente o que falta, escrita pelo juiz no idioma da instalação. */
+    perguntaAoUsuario?: string;
 }
 
 export function adaptarConclusaoDoObjetivo(v: VereditoPadrao): DecisaoDeConclusao {
@@ -149,7 +156,14 @@ export function adaptarConclusaoDoObjetivo(v: VereditoPadrao): DecisaoDeConclusa
     // ADR-032 (A): o texto aprovado é a resposta ESCRITA PARA o usuário (`resposta_ao_usuario`), não um parecer sobre o
     // sistema. `resumo` fica como leitura de compatibilidade (modelo que ainda devolva o campo antigo).
     if (v.estado === 'aprovado') return { achieved: true, summary: v.extras?.resposta_ao_usuario || v.extras?.resumo || v.motivo };
-    return { achieved: false, reason: v.motivo, suggestions: sugestoes.length ? sugestoes : undefined };
+    // ADR-057: o que falta só o usuário pode dar. Sem a pergunta escrita, o próprio "o que falta" é a pergunta (o Core não
+    // redige texto para o usuário — mesma regra do juiz de suficiência).
+    const faltaDoUsuario = (v.extras?.falta_do_usuario ?? '').trim();
+    const perguntaAoUsuario = (v.extras?.pergunta_ao_usuario ?? '').trim() || faltaDoUsuario;
+    return {
+        achieved: false, reason: v.motivo, suggestions: sugestoes.length ? sugestoes : undefined,
+        ...(faltaDoUsuario ? { faltaDoUsuario, perguntaAoUsuario } : {}),
+    };
 }
 
 /** M6 — validação de conclusão do objetivo (GoalExecutionLoop.validateGoalCompletion). */
@@ -180,6 +194,11 @@ export const descritorConclusaoDoObjetivo: DescritorDeValidacao<DecisaoDeConclus
         // classe S175 nos testes reais de 17–19/10. Agora é escrito para a pessoa, no idioma da instalação.
         { nome: 'resposta_ao_usuario', instrucao: 'Se aprovado: a resposta ao pedido, escrita PARA o usuário (fale com ele, na segunda pessoa, no idioma indicado em "Idioma" e, quando houver "Modalidade", seguindo-a): o que foi feito e o que ele recebeu, citando os arquivos entregues pelo nome. Nunca descreva o sistema, a validação ou "o usuário" em terceira pessoa. Vazio se reprovado.' },
         { nome: 'sugestoes', instrucao: 'Se reprovado: ações para concluir o que falta, separadas por " | " (e o que falta em "motivo"). Vazio se aprovado.' },
+        // ADR-057 (VPS, 14/12/2026): a senha do Navidrome foi recusada (HTTP 401, Subsonic código 40) e este juiz escreveu
+        // duas vezes "credencial rejeitada" só no motivo; sem um campo que dissesse "só o usuário resolve", cada reprovação
+        // virou replanejamento — 14 ciclos, ~85 chamadas, o planejador tentando adivinhar a senha.
+        { nome: 'falta_do_usuario', instrucao: 'Se reprovado E o que falta só o usuário pode dar — uma senha, token ou credencial recusada ou ausente, uma autorização de acesso, uma escolha pessoal dele, ou um dado que nenhuma ferramenta, memória ou cofre de segredos obtém — de modo que uma nova tentativa do assistente NÃO mudaria o resultado: o que falta, em uma frase. Vazio se aprovado, e vazio quando o próprio assistente ainda pode resolver (outro caminho, outra ferramenta, um erro dele a corrigir).' },
+        { nome: 'pergunta_ao_usuario', instrucao: 'Só quando "falta_do_usuario" estiver preenchido: a pergunta curta e cordial ao usuário, no idioma indicado em "Idioma" (e seguindo "Modalidade", quando houver), que pede exatamente o que falta e diz em uma frase o que aconteceu. Nunca repita uma senha ou credencial. Vazio nos outros casos.' },
     ],
     raciocinio: 'livre',   // respeita o provedor e o modelo: com think:false o glm-5.3 escrevia ~25 mil chars de análise no CONTEÚDO (produção 10/10)
     semVeredito: 'bloquear',   // Outcome Integrity (S5.5a): não confirmar não é sucesso
