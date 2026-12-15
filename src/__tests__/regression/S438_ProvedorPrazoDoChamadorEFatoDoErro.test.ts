@@ -73,7 +73,10 @@ async function main(): Promise<void> {
         assert(/Resposta da última tentativa: \$\{mascararSegredos\(/.test(pf), 'a última resposta do provedor entra na mensagem, com segredos mascarados');
         const op = fs.readFileSync(path.join(process.cwd(), 'src', 'core', 'OllamaProvider.ts'), 'utf-8');
         // S517 (12/12/2026): o erro passou a sair com `httpStatus` como campo (`throw Object.assign(new Error(…), …)`); a mensagem é a mesma.
-        assert(/new Error\(`Ollama API error: \$\{response\.status\}\$\{explicacao \? ` — \$\{explicacao\}` : ''\}`\)/.test(op),
+        // S518 (14/12/2026): a montagem foi para `erroHttpDoOllama(prefixo, response)`, usada pelo streaming e pela refação
+        // sem streaming; o streaming continua chamando com o prefixo "Ollama API error".
+        assert(/new Error\(`\$\{prefixo\}: \$\{response\.status\}\$\{explicacao \? ` — \$\{explicacao\}` : ''\}`\)/.test(op)
+            && /erroHttpDoOllama\('Ollama API error', response\)/.test(op),
             'o erro do Ollama mantém o prefixo "Ollama API error: <status>" e acrescenta a explicação do servidor');
     }
 

@@ -135,6 +135,11 @@ export class GracefulDeliveryOrchestrator {
         const undelivered = presentablePaths(facts.artifactPaths.filter(p => !deliveredNames.has(baseName(p))));
 
         const lines: string[] = [];
+        const lastBlocker = goal.blockers[goal.blockers.length - 1];
+
+        // 0. Manchete de atenção, quando quem registrou o último bloqueio deu uma (`GoalBlocker.alerta`, ex.: limite de uso
+        //    do provedor) — antes de tudo, para não passar despercebida.
+        if (lastBlocker?.alerta) lines.push(`⚠️ **${lastBlocker.alerta}**`, '');
 
         // 1. O que o usuário JÁ recebeu (fato mais importante — o goal pode ter entregue arquivos
         //    válidos e só depois esbarrado num step adicional; reproduzido ao vivo em 09/07/2026).
@@ -145,7 +150,6 @@ export class GracefulDeliveryOrchestrator {
             : `Não consegui completar: "${goal.userIntent.slice(0, 150)}"${entendidoComo(goal)}.`);
 
         // 2. Motivo específico do chamador.
-        const lastBlocker = goal.blockers[goal.blockers.length - 1];
         const reasonText = reason?.trim();
         if (reasonText) {
             lines.push('', `**O que aconteceu:** ${reasonText}`);

@@ -14,6 +14,28 @@ function nsParaMs(ns: unknown): number | undefined {
 }
 
 /**
+ * Erro de uma resposta HTTP não-OK do Ollama. O corpo é a explicação do servidor (no 429 da nuvem, qual limite de uso foi
+ * atingido) — antes era descartado e a usuária só via o número (produção, 18/10/2026). O status e a explicação vão também
+ * como campos: quem decide o que fazer com eles (ProviderFactory) lê o número, não o texto. A mensagem do erro mantém o
+ * prefixo "<prefixo>: <status>" de sempre. Quando o corpo é o JSON `{"error": "..."}` da API, a explicação é o texto do
+ * campo `error` inteiro (cortar o corpo antes de ler o JSON o deixava inválido); senão, o corpo como veio.
+ */
+async function erroHttpDoOllama(prefixo: string, response: Response): Promise<Error & { httpStatus: number; explicacaoDoServidor?: string }> {
+    let corpo = '';
+    try { corpo = String(await response.text()); } catch { /* sem corpo legível */ }
+    let explicacao = corpo;
+    try {
+        const json = JSON.parse(corpo) as { error?: unknown };
+        if (typeof json?.error === 'string') explicacao = json.error;
+    } catch { /* corpo não é JSON: vale como veio */ }
+    explicacao = explicacao.replace(/\s+/g, ' ').trim().slice(0, 300);
+    return Object.assign(new Error(`${prefixo}: ${response.status}${explicacao ? ` — ${explicacao}` : ''}`), {
+        httpStatus: response.status,
+        ...(explicacao ? { explicacaoDoServidor: explicacao } : {}),
+    });
+}
+
+/**
  * ADR-052: uma contagem de tokens como o servidor a informou — `undefined` quando o campo não veio (nunca 0 no lugar de
  * "não informado": o Ollama pode omitir o campo, e omitido não é o mesmo que zero).
  */
@@ -308,11 +330,9 @@ export class OllamaProvider implements ILLMProvider {
             vigia.encerrar();
             // O corpo é a explicação do servidor (no 429 da nuvem, qual limite de uso foi atingido) — antes era descartado e a
             // usuária só via o número (produção, 18/10/2026). O prefixo "Ollama API error: <status>" continua igual.
-            let explicacao = '';
-            try { explicacao = String(await response.text()).replace(/\s+/g, ' ').trim().slice(0, 200); } catch { /* sem corpo legível */ }
-            log.error(`[${streamId}] [STREAM] HTTP ${response.status}${explicacao ? ` — ${explicacao}` : ''}`);
-            // O status vai também como campo: quem decide o que fazer com ele (ProviderFactory) lê o número, não o texto.
-            throw Object.assign(new Error(`Ollama API error: ${response.status}${explicacao ? ` — ${explicacao}` : ''}`), { httpStatus: response.status });
+            const erro = await erroHttpDoOllama('Ollama API error', response);
+            log.error(`[${streamId}] [STREAM] HTTP ${response.status}${erro.explicacaoDoServidor ? ` — ${erro.explicacaoDoServidor}` : ''}`);
+            throw erro;
         }
 
         const body = response.body;
@@ -572,7 +592,7 @@ export class OllamaProvider implements ILLMProvider {
                 })
             });
 
-            if (!response.ok) throw new Error(`Ollama fallback error: ${response.status}`);
+            if (!response.ok) throw await erroHttpDoOllama('Ollama fallback error', response);
             const data = await response.json() as OpenAIChatResponse;
             const message = data.message;
             // Same fallback as streaming: some models return response in thinking field — only when the generation
