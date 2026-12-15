@@ -275,9 +275,73 @@ export class GoalExecutionLoop {
     }
 
     /** Entrega uma mensagem ao usuário no canal/conversa do pedido (ligado pelo AgentController ao MessageBus). */
-    private avisarUsuario?: (sessionKey: string, texto: string) => Promise<void>;
-    setAvisoAoUsuario(avisar: (sessionKey: string, texto: string) => Promise<void>): void {
+    private avisarUsuario?: (sessionKey: string, texto: string, tipo?: 'progresso' | 'entrega') => Promise<void>;
+    /** `tipo`: 'progresso' (padrão) é relato do trabalho em andamento; 'entrega' é mensagem de verdade (ADR-057: o lembrete). */
+    setAvisoAoUsuario(avisar: (sessionKey: string, texto: string, tipo?: 'progresso' | 'entrega') => Promise<void>): void {
         this.avisarUsuario = avisar;
+    }
+
+    /**
+     * ADR-057 (D4-b): o lembrete único de cada goal parado à espera do usuário. Em processo: um reinício perde o lembrete,
+     * nunca a espera (a pergunta fica gravada no goal).
+     */
+    private readonly lembretesDaPergunta = new Map<string, ReturnType<typeof setTimeout>>();
+
+    /**
+     * Reenvia a MESMA pergunta (escrita pelo juiz, no idioma do usuário — nenhum texto fixo do sistema) uma vez, na metade da
+     * janela de espera. A janela é a do goal parado (`LIMITE_DO_OBJETIVO_MIN`), que `runLoop` renova ao sair do laço; vencida,
+     * o `expireStale` que já existe encerra o goal.
+     */
+    private agendarLembreteDaPergunta(goalId: string, pergunta: string): void {
+        this.cancelarLembreteDaPergunta(goalId);
+        if (!this.avisarUsuario) return;
+        const timer = setTimeout(() => {
+            this.lembretesDaPergunta.delete(goalId);
+            const atual = this.goalStore.getById(goalId);
+            if (!atual || atual.status !== 'blocked' || atual.perguntaPendente !== pergunta) return;
+            log.info(`[FALTA-DO-USUARIO] goal=${goalId} lembrete único da pergunta enviado`);
+            // Entrega, não relato: nenhum trabalho está rodando, e a pergunta precisa chegar como mensagem e entrar no histórico.
+            this.avisarUsuario?.(atual.sessionKey, pergunta, 'entrega').catch(() => { /* lembrete nunca derruba nada */ });
+        }, GOAL_LIMITS.MAX_GOAL_TTL_MS / 2);
+        timer.unref?.();
+        this.lembretesDaPergunta.set(goalId, timer);
+    }
+
+    private cancelarLembreteDaPergunta(goalId: string): void {
+        const timer = this.lembretesDaPergunta.get(goalId);
+        if (timer) clearTimeout(timer);
+        this.lembretesDaPergunta.delete(goalId);
+    }
+
+    /**
+     * ADR-057: a resposta do usuário à pergunta de um goal parado (`perguntaPendente`). O MESMO goal retoma com o histórico
+     * (tentativas, artefatos, o que já funcionou): um replanejamento com a resposta como fato novo — mesmo tipo de bloqueio do
+     * complemento (`user_supplement`, não é falha) — e o laço segue. Não gasta orçamento de replanejamento: quem destravou foi o
+     * usuário.
+     */
+    async retomarComResposta(goal: Goal, channelContext: ChannelContext, resposta: string, onProgress?: ProgressCallback): Promise<GoalResult> {
+        const pergunta = goal.perguntaPendente ?? '';
+        this.cancelarLembreteDaPergunta(goal.id);
+        log.info(`[FALTA-DO-USUARIO] goal=${goal.id} retomando com a resposta do usuário (${resposta.length} chars)`);
+        // A janela de espera recomeça: o replano abaixo roda antes do laço (fora do registro de execução), e a resposta pode ter
+        // chegado no fim da janela — sem isto, o expireStale de outra mensagem abandonaria o goal no meio do replano.
+        this.goalStore.update(goal.id, { status: 'replanning', perguntaPendente: undefined, expiresAt: Date.now() + GOAL_LIMITS.MAX_GOAL_TTL_MS });
+        const blocker: GoalBlocker = {
+            kind: 'user_supplement',
+            description: `O assistente parou esta tarefa e perguntou ao usuário: "${pergunta}". O usuário respondeu: "${resposta}". Continue o objetivo a partir do que já foi feito (as tentativas anteriores continuam valendo), usando esta resposta.`,
+            suggestedActions: [],
+            detectedAt: Date.now(),
+        };
+        this.goalStore.recordBlocker(goal.id, blocker);
+        const atual = this.goalStore.getById(goal.id)!;
+        const state: GoalExecutionState = {
+            cognitiveContext: createEmptyStepCognitiveContext(),
+            progressModel: this.buildInitialProgressModel(atual),
+            canal: channelContext,
+            saidasCompletas: new Map(),
+        };
+        const replanejado = await this.planWithSpiral(atual, blocker, blocker.description, 1, state, true);
+        return this.runLoop(replanejado, channelContext, onProgress, 1, 1, blocker.description);
     }
 
     /** Goals que um laço DESTE processo está executando agora — o TTL do GoalStore nunca os abandona (ADR-027). */
@@ -1784,6 +1848,33 @@ export class GoalExecutionLoop {
      * arquivos já no workspace (deliverable_check), concede um replan bonus se há progresso
      * substancial, ou falha/replan normal via espiral. Extraído sem mudar lógica.
      */
+    /** ADR-057: goal parado à espera do usuário — ver o desvio em `runValidationNotAchievedPhase`. */
+    private async pararEPerguntar(
+        goal: Goal,
+        falta: string,
+        pergunta: string,
+        totalCycles: number,
+        totalReplans: number,
+        state: GoalExecutionState,
+        onProgress: ProgressCallback | undefined,
+    ): Promise<ValidationPhaseResult> {
+        log.info(`[FALTA-DO-USUARIO] goal=${goal.id} falta="${falta.slice(0, 160)}" — sem replanejar; pergunta ao usuário`);
+        goal = await this.entregarProntosAntesDaFalha(goal, totalCycles, state);
+        this.goalStore.recordBlocker(goal.id, {
+            kind: 'context_insufficient',
+            description: `Falta algo que só o usuário pode dar: ${falta}`,
+            userSummary: falta,
+            suggestedActions: ['Aguardar a resposta do usuário'],
+            detectedAt: Date.now(),
+        });
+        this.goalStore.update(goal.id, { status: 'blocked', perguntaPendente: pergunta });
+        goal = this.goalStore.getById(goal.id)!;
+        log.info(`[GOAL-LIFECYCLE] goal=${goal.id} session=${goal.sessionKey} state=blocked reason="falta_do_usuario" cycle=${totalCycles} timestamp=${Date.now()}`);
+        await onProgress?.({ goalId: goal.id, cycle: totalCycles, event: 'blocked', message: pergunta });
+        this.agendarLembreteDaPergunta(goal.id, pergunta);
+        return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, pergunta) };
+    }
+
     private async runValidationNotAchievedPhase(
         goal: Goal,
         validation: Awaited<ReturnType<typeof this.validateGoalCompletion>>,
@@ -1808,6 +1899,13 @@ export class GoalExecutionLoop {
             ` remaining_steps=${pendingSendCount}` +
             ` reason=${(validation.reason ?? 'unknown').slice(0, 80)}`
         );
+        // ADR-057: o que falta só o usuário pode dar (o juiz decidiu, pela evidência) — nenhum replanejamento muda isso. Para
+        // aqui: entrega o que ficou pronto (D3), grava a pergunta no goal parado (D1) e a devolve. Sem replano, sem bônus.
+        if (validation.faltaDoUsuario) {
+            return this.pararEPerguntar(goal, validation.faltaDoUsuario, validation.perguntaAoUsuario || validation.faltaDoUsuario,
+                totalCycles, totalReplans, state, onProgress);
+        }
+
         await onProgress?.({ goalId: goal.id, cycle: totalCycles, event: 'replanning', message: validation.reason });
 
         // ── Item 2: Deliverable Check ──────────────────────────────
@@ -4533,6 +4631,9 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         summary?: string;
         reason?: string;
         suggestions?: string[];
+        /** ADR-057: o juiz decidiu que o que falta só o usuário pode dar. */
+        faltaDoUsuario?: string;
+        perguntaAoUsuario?: string;
         /**
          * Caminhos (formato bruto, igual a toolArgs.file_path/sentArtifacts) de artefatos que
          * esta validação confirmou existir em disco AGORA — evidência real, não o que o plano
@@ -4814,6 +4915,8 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                 reason: parsed.reason,
                 suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions : undefined,
                 artifactPaths: existingArtifactPaths,
+                ...(!parsed.achieved && parsed.faltaDoUsuario
+                    ? { faltaDoUsuario: parsed.faltaDoUsuario, perguntaAoUsuario: parsed.perguntaAoUsuario } : {}),
             };
         } catch (err) {
             // S5.5a (Outcome Integrity): exceção técnica não tratada durante a validação (rede,

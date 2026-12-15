@@ -225,7 +225,9 @@ console.log('\n=== S71-10 [invariante] — role=assistant na transcript só exis
     // 5º call site (ADR-056, RD-4, 14/12/2026, revisado): o aviso de responsabilidade, gravado pelo `registrarNoHistorico`
     // que a `EntregaDosAvisos` só chama depois do envio confirmado. A entrega fica no serviço, fora da janela abaixo; a prova
     // estrutural desse ponto é feita no próprio serviço (logo depois do laço).
-    assert(agentControllerCalls.length === 5, `AgentController.ts tem exatamente 5 call sites de recordAssistantMessage (encontrado: ${agentControllerCalls.length})`);
+    // 6º call site (ADR-057, 15/12/2026, revisado): o lembrete único da pergunta de um goal parado, gravado logo depois de
+    // `await this.messageBus.sendToChat(...)` — entrega real, aceita na janela abaixo.
+    assert(agentControllerCalls.length === 6, `AgentController.ts tem exatamente 6 call sites de recordAssistantMessage (encontrado: ${agentControllerCalls.length})`);
 
     // Para cada ocorrência, verifica que "adapter.send(" aparece ANTES dela dentro de uma janela
     // curta de código (mesmo bloco de função) — prova estrutural de "send antes de record".

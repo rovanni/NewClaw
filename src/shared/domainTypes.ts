@@ -377,6 +377,12 @@ export interface Goal {
     requiresAuth: boolean;
     authorizationScope: string[];      // tools autorizadas para este goal
     pendingTxnId?: string;            // ID de AuthTransaction pendente
+    /**
+     * ADR-057: o goal parou porque o que falta só o usuário pode dar (senha recusada, autorização, uma escolha) — esta é a
+     * pergunta que ele recebeu, escrita pelo juiz de conclusão. Presente só com status 'blocked'; a resposta retoma este
+     * mesmo goal (GoalOrchestrator). Some ao entrar em estado terminal.
+     */
+    perguntaPendente?: string;
 
     createdAt: number;
     updatedAt: number;

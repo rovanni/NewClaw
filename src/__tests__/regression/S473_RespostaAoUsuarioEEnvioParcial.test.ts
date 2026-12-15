@@ -140,7 +140,8 @@ async function main(): Promise<void> {
     {
         const src = fs.readFileSync(path.join(process.cwd(), 'src', 'loop', 'GoalExecutionLoop.ts'), 'utf-8');
         const chamadas = (src.match(/await this\.entregarProntosAntesDaFalha\(/g) ?? []).length;
-        assert(chamadas === 4, 'quatro saídas por falha (bloqueio, falha, validação final, limite de ciclos) chamam a entrega', chamadas);
+        // 5 = as quatro saídas por falha + a parada para perguntar ao usuário (ADR-057, D3: entrega o pronto junto da pergunta).
+        assert(chamadas === 5, 'quatro saídas por falha (bloqueio, falha, validação final, limite de ciclos) e a parada para perguntar (ADR-057) chamam a entrega', chamadas);
         const cancelamento = src.slice(src.indexOf("if (noInicioDoCiclo?.status === 'abandoned')"), src.indexOf("if (noInicioDoCiclo?.status === 'abandoned')") + 600);
         assert(!cancelamento.includes('entregarProntosAntesDaFalha'), 'cancelamento pelo usuário não envia nada');
     }
