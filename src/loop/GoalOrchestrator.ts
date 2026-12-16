@@ -1076,6 +1076,10 @@ export class GoalOrchestrator {
         if (goal.status === 'blocked' && goal.pendingTxnId) return null;
         // ADR-057: parado com pergunta pendente, ninguém consumiria o complemento — a resposta segue como turno, que retoma o goal.
         if (goal.status === 'blocked' && goal.perguntaPendente) return null;
+        if (pareceNovaSolicitacao(message)) {
+            log.info(`[GoalOrchestrator] goal=${goal.id} — mensagem parece nova solicitação durante execução; enviando para a fila`);
+            return null;
+        }
         this.goalStore.addSupplement(goal.id, message);
         log.info(`[GoalOrchestrator] goal=${goal.id} recebeu complemento do usuário durante execução`);
         return goal;
@@ -1090,6 +1094,10 @@ export class GoalOrchestrator {
         const sessionKey = composeSessionKey({ channel, userId });
         const turno = this.turnosAtivos.get(sessionKey);
         if (!turno || turno.signal.aborted) return false;
+        if (pareceNovaSolicitacao(message)) {
+            log.info(`[GoalOrchestrator] sessão ${sessionKey} — mensagem parece nova solicitação durante turno ativo; enviando para a fila`);
+            return false;
+        }
         const lista = this.complementosAntesDoGoal.get(sessionKey) ?? [];
         lista.push(message);
         this.complementosAntesDoGoal.set(sessionKey, lista);
@@ -1123,4 +1131,20 @@ export class GoalOrchestrator {
     }
 
     getGoalStore(): GoalStore { return this.goalStore; }
+}
+
+/**
+ * Distingue uma nova solicitação independente de um complemento/dado para o objetivo em andamento.
+ * Quando retorna `true`, a mensagem deve ir para a fila normal em vez de ser anexada como complemento.
+ */
+export function pareceNovaSolicitacao(message: string): boolean {
+    const t = (message ?? '').trim();
+    if (!t || t.length < 10) return false;
+    if (/^(?:e\s+|tamb[eé]m\b|al[eé]m\s+disso\b|mas\s+|na\s+verdade\b|obs\b|ah[,!\s]|s[oó]\s+|esqueci\b|usa\s+|use\s+|tenta\s+|tente\s+|pronto\b|ok\b|sim\b|n[aã]o\b|certo\b)/i.test(t)) {
+        return false;
+    }
+    if (/^(?:pode\s+)?(?:mandar|enviar|salvar|gerar)\s+(?:em|como|no)\s+(?:pdf|[aá]udio|audio|markdown|md|texto|voz)\b/i.test(t)) {
+        return false;
+    }
+    return /^(?:(?:voc[eê]\s+)?consegue\s+|poderia\s+|pode\s+(?:fazer|criar|baixar|ver|verificar|checar|buscar|gerar|montar|abrir)\b|faz\s+ess[ae]\b|fa[cç]a\s+ess[ae]\b|cria\s+|crie\s+|qual\s+|quais\s+|como\s+fa[cç]o\b|o\s+que\s+(?:estava|voc[eê])\b|me\s+(?:ajuda|diz|explica|mostra)\b|preciso\s+que\s+)/i.test(t);
 }

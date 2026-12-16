@@ -147,6 +147,8 @@ export interface LoopMetrics {
 export interface DeliveryTrackingContext {
     /** FIX C: quando presente, send_document no AgentLoop é adiado (não enviado imediatamente) */
     deferSendDocument?: (args: Record<string, unknown>) => void;
+    /** UX Fase 3.2: quando presente (em goals), send_audio no AgentLoop é adiado até achieved=true */
+    deferSendAudio?: (args: Record<string, unknown>) => void;
     /** P3-DEDUP: verifica se um artefato já foi registrado para deferral nesta execução */
     isDeferredArtifact?: (filePath: string) => boolean;
     /** CORREÇÃO 1: callback acionado pelo DELIVERY-GUARD do AgentLoop quando entrega um artefato

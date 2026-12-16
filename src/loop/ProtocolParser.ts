@@ -154,6 +154,59 @@ Responda APENAS o JSON. Sem texto adicional.`;
 const MAX_RECOVERY_ATTEMPTS = 2;
 const MIN_FINAL_ANSWER_LENGTH = 10;
 
+const INTERNAL_DIRECTIVE_MARKERS = [
+    'DADOS PASSIVOS',
+    'RECUPERAÇÃO PROATIVA',
+    'Neste turno, você deve decidir',
+    'O bloco acima é o resumo de execução do objetivo anterior',
+];
+
+/**
+ * Detector conservador de degeneração/corrupção de saída de LLM.
+ * Remove blocos cercados por code fence (```...```) antes de inspecionar,
+ * evitando falsos positivos em respostas técnicas legítimas com código, JSON ou HTML.
+ * Retorna o motivo técnico (para log interno) ou `null` se o texto for normal.
+ */
+export function detectDegeneratedOutput(text: string): string | null {
+    if (!text) return null;
+    const withoutFences = text.replace(/```[\s\S]*?```/g, '');
+    if (!withoutFences.trim()) return null;
+
+    // 1. Loop consecutivo de frase curta (n-grama repetido >= 5 vezes em sequência)
+    if (/\b((?:\S+\s+){1,5}\S+)\b(?:\s+\1\b){4,}/i.test(withoutFences)) {
+        return 'consecutive_phrase_loop';
+    }
+
+    // 2. Tempestade de tags HTML vazias/quebradas em sequência (ex: <i><b></i></b><i><b></i></b>...)
+    if (/(?:<(?:b|i|code|strong|em)>(?:\s|<\/?(?:b|i|code|strong|em)>){0,8}<\/(?:b|i|code|strong|em)>){4,}/i.test(withoutFences)) {
+        return 'malformed_html_loop';
+    }
+
+    // 3. Vazamento de múltiplas diretivas internas do prompt de sistema
+    let markerHits = 0;
+    for (const marker of INTERNAL_DIRECTIVE_MARKERS) {
+        if (withoutFences.includes(marker)) markerHits++;
+    }
+    if (markerHits >= 2) {
+        return 'system_prompt_leak';
+    }
+
+    // 4. Repetição massiva da mesma linha em resposta longa
+    if (withoutFences.length > 1500) {
+        const counts = new Map<string, number>();
+        for (const rawLine of withoutFences.split(/\r?\n/)) {
+            const norm = rawLine.replace(/\s+/g, ' ').trim();
+            if (norm.length < 12) continue;
+            if (/^\|?[\s:-]+\|?$/.test(norm)) continue;
+            const next = (counts.get(norm) ?? 0) + 1;
+            if (next >= 6) return 'repeated_line_loop';
+            counts.set(norm, next);
+        }
+    }
+
+    return null;
+}
+
 export class ProtocolParser {
     private metrics = new ProtocolMetrics();
     private currentProvider = 'unknown';
@@ -464,11 +517,40 @@ export class ProtocolParser {
     private semanticRecovery(content: string, interrupted?: boolean): StructuredAgentResponse {
         const trimmed = content.trim();
 
+        // Guard 0: saída degenerada/corrompida (loops de tokens, HTML quebrado em loop,
+        // vazamento de diretivas internas). Bloqueia antes de qualquer promoção a final_answer.
+        const degenerationReason = detectDegeneratedOutput(trimmed);
+        if (degenerationReason !== null) {
+            log.warn(`[PROTOCOL] 🔄 Semantic recovery — degenerated output detected (reason=${degenerationReason}, ${trimmed.length} chars) — blocking delivery`);
+            return {
+                type: 'planning',
+                content: '',
+                isComplete: false,
+                confidence: 'low',
+                reasoningRequired: true,
+                evaluation: {
+                    is_complete: false,
+                    confidence: 'low',
+                    reason: `Protocol violation: degenerated output (${degenerationReason})`,
+                },
+                metadata: {
+                    protocolViolation: true,
+                    degenerated: true,
+                    degenerationReason,
+                    rawContentLength: trimmed.length,
+                    recoveryNeeded: true,
+                },
+            };
+        }
+
         // Guard: se o conteúdo parece JSON interno do protocolo (thought/action vazado),
-        // não enviar ao usuário — injetar recovery prompt para o LLM reformatar.
+        // inclusive fora de code fences no meio/fim do texto, não enviar ao usuário.
+        const withoutFences = trimmed.replace(/```[\s\S]*?```/g, '');
         const looksLikeInternalJson =
             /^\s*\{[\s\S]*?"thought"\s*:/.test(trimmed) ||
-            /^\s*```json[\s\S]*?"thought"\s*:/.test(trimmed);
+            /^\s*```json[\s\S]*?"thought"\s*:/.test(trimmed) ||
+            /"thought"\s*:\s*"[\s\S]{0,4000}?"action"\s*:\s*\{/.test(withoutFences) ||
+            /"action"\s*:\s*\{\s*"type"\s*:\s*"(?:tool|final_answer)"/.test(withoutFences);
 
         // Guard: detecta raciocínio interno auto-referencial do LLM (chain-of-thought leak).
         // Esses padrões indicam que o LLM está pensando em voz alta sobre o que deve fazer,

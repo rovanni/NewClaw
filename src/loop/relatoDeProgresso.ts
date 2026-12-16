@@ -22,6 +22,8 @@ export function intervaloDoRelatoMs(): number {
 export function descricaoParaOUsuario(descricao: string, max = 140): string {
     let d = (descricao ?? '').split(' [ATENÇÃO —')[0].split(' [VERIFICAÇÃO —')[0].split('[INTENÇÃO DO PLANO]')[0];
     d = d.replace(/^\s*(?:AgentLoop\s*\(step SEM toolName\)|SEM toolName(?:\s*\([^)]*\))?)\s*:?\s*/i, '');
+    d = d.replace(/^\s*—\s*o\s+AgentLoop\s+executa[^:]*:\s*/i, '');
+    d = d.replace(/^\s*(?:AGENTLOOP(?:\s+DECISIVO)?|MODO\s+EXECU[CÇ][AÃ]O(?:\s*\([^)]*\))?|Finalizador\s+[A-Z](?:\s*\([^)]*\))?)\s*[—:.-]*\s*/i, '');
     d = d.replace(/\s+/g, ' ').trim();
     return mascararSegredos(d.length > max ? `${d.slice(0, max - 1)}…` : d);
 }
@@ -53,6 +55,45 @@ export function montarRelatoDeProgresso(goal: Goal, inicioMs: number, desde: num
     if (atual) linhas.push(`▶ Agora: ${descricaoParaOUsuario(atual.description)}.`);
     linhas.push('Para interromper, envie /cancelar.');
     return linhas.join('\n');
+}
+
+/**
+ * Avalia se houve avanço real desde o último relato enviado ao usuário.
+ * Evita mensagens periódicas repetidas quando nenhum passo concluiu e o passo atual não mudou.
+ */
+export function avaliarRelatoDeProgresso(
+    goal: Goal,
+    inicioMs: number,
+    desde: number,
+    agora: number = Date.now(),
+    ultimoPassoRelatado?: string
+): { texto: string; houveNovidade: boolean; passoAtual: string } {
+    const concluidos = coletarConcluidosDesde(goal, desde);
+    const atual = goal.currentPlan.find(s => s.status === 'pending' || s.status === 'executing');
+    const passoAtual = atual ? `${atual.id}:${descricaoParaOUsuario(atual.description)}` : '';
+    const houveNovidade = ultimoPassoRelatado === undefined
+        || concluidos.length > 0
+        || (passoAtual !== '' && passoAtual !== ultimoPassoRelatado);
+    return {
+        texto: montarRelatoDeProgresso(goal, inicioMs, desde, agora),
+        houveNovidade,
+        passoAtual,
+    };
+}
+
+function coletarConcluidosDesde(goal: Goal, desde: number): string[] {
+    const porId = new Map(goal.currentPlan.map(s => [s.id, s]));
+    const concluidos: string[] = [];
+    const anotar = (descricao: string | undefined) => {
+        const texto = descricao ? descricaoParaOUsuario(descricao) : '';
+        if (texto && !concluidos.includes(texto)) concluidos.push(texto);
+    };
+    for (const s of goal.currentPlan) if (s.status === 'completed' && (s.executedAt ?? 0) >= desde) anotar(s.description);
+    for (const a of goal.attempts ?? []) {
+        if (a.result === 'failure' || a.executedAt < desde) continue;
+        anotar(porId.get(a.planStepId)?.description);
+    }
+    return concluidos;
 }
 
 /**

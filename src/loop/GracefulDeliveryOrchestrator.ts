@@ -89,6 +89,45 @@ const baseName = (p: string): string => (p.split(/[\\/]/).pop() ?? p).toLowerCas
 const isAbsolutePath = (p: string): boolean => /^(?:[a-zA-Z]:[\\/]|[\\/])/.test(p);
 
 /**
+ * Higieniza mensagens de blocker técnico (tracebacks Python, dumps de variáveis de shell)
+ * para exibição clara ao usuário, preservando descrições já legíveis intactas.
+ */
+export function sanitizarBlockerParaUsuario(text: string): string {
+    const trimmed = (text ?? '').trim();
+    if (!trimmed) return trimmed;
+
+    if (trimmed.includes('Traceback (most recent call last):') || trimmed.includes('File "<stdin>"')) {
+        const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        const lastLine = lines[lines.length - 1] ?? 'erro inesperado';
+        const resumo = lastLine.length > 140 ? `${lastLine.slice(0, 139)}…` : lastLine;
+        return `Falha técnica durante a execução do comando (${resumo}).`;
+    }
+
+    if (trimmed.startsWith("Erro em 'exec_command':")) {
+        const linhas = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        const chavesVazias: string[] = [];
+        let temDumpDeVariaveis = false;
+        for (const l of linhas) {
+            const mVazia = l.match(/^([A-Z][A-Z0-9_]{2,})=$/);
+            if (mVazia) {
+                chavesVazias.push(mVazia[1]);
+                temDumpDeVariaveis = true;
+            } else if (/^[A-Z][A-Z0-9_]{2,}=/.test(l)) {
+                temDumpDeVariaveis = true;
+            }
+        }
+        if (chavesVazias.length > 0) {
+            return `Falha técnica durante a execução do comando (não foi possível identificar: ${chavesVazias.join(', ')}).`;
+        }
+        if (temDumpDeVariaveis) {
+            return 'Falha técnica durante a execução de um comando interno.';
+        }
+    }
+
+    return trimmed;
+}
+
+/**
  * Caminhos como o usuário pode ler. Achado da validação real de 21/09/2026: o mesmo arquivo
  * aparecia duas vezes (relativo e absoluto) e o absoluto (`C:\Users\<usuário>\...`) vazava para o
  * canal o nome de usuário e a estrutura de pastas da máquina do servidor. Deduplica por nome de
@@ -177,8 +216,12 @@ export class GracefulDeliveryOrchestrator {
         // userSummary, quando presente, é a versão sem jargão de replanejamento (issue 030) — o
         // ÚNICO consumidor deste campo. description continua intocada para GoalPlanner.buildReplanPrompt.
         const blockerText = (lastBlocker?.userSummary ?? lastBlocker?.description)?.trim();
-        if (blockerText && (!reasonText || !reasonText.includes(blockerText))) {
-            lines.push('', `**O que faltou:** ${blockerText}`);
+        const blockerClean = blockerText ? sanitizarBlockerParaUsuario(blockerText) : '';
+        if (blockerText && blockerClean !== blockerText) {
+            log.warn(`[GracefulDelivery] goal=${goal.id} blocker_tecnico=${blockerText.slice(0, 400)}`);
+        }
+        if (blockerClean && (!reasonText || !reasonText.includes(blockerClean))) {
+            lines.push('', `**O que faltou:** ${blockerClean}`);
         }
         lines.push('', (lastBlocker && NEXT_STEP_BY_KIND[lastBlocker.kind]) || NEXT_STEP);
 
@@ -225,6 +268,10 @@ export class GracefulDeliveryOrchestrator {
                 // Uma linha só (quebras viram espaço) e deduplicada pelo início: a mesma busca
                 // aparecia duas vezes na validação real.
                 const oneLine = attempt.output.replace(/\s+/g, ' ').trim();
+                const pareceHtmlCru = /^<!DOCTYPE\s+html\b|^<html\b/i.test(oneLine)
+                    || (oneLine.slice(0, 300).match(/<\/?[a-z][^>]{0,60}>/gi)?.length ?? 0) >= 4;
+                const pareceDumpMemoria = /^Na memória:\s*📌/.test(oneLine);
+                if (pareceHtmlCru || pareceDumpMemoria) continue;
                 const key = oneLine.slice(0, 80);
                 if (oneLine.length > 30 && !seen.has(key)) {
                     outputs.push(oneLine.slice(0, 300));
