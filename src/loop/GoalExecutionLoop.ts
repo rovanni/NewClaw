@@ -19,7 +19,7 @@
  */
 
 import { executarAguardandoComandos, executarNoPasso } from '../shared/turnCancellation';
-import { intervaloDoRelatoMs, montarRelatoDeProgresso } from './relatoDeProgresso';
+import { intervaloDoRelatoMs, avaliarRelatoDeProgresso } from './relatoDeProgresso';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -295,11 +295,17 @@ export class GoalExecutionLoop {
         if (!intervalo || !this.avisarUsuario) return () => { /* relato desligado */ };
         const inicio = Date.now();
         let desde = inicio;
+        let ultimoPassoRelatado: string | undefined = undefined;
         const timer = setInterval(() => {
             const atual = this.goalStore.getById(goal.id);
             if (!atual || !this.emExecucao.has(goal.id)) return;
             const agora = Date.now();
-            const texto = montarRelatoDeProgresso(atual, inicio, desde, agora);
+            const { texto, houveNovidade, passoAtual } = avaliarRelatoDeProgresso(atual, inicio, desde, agora, ultimoPassoRelatado);
+            if (!houveNovidade) {
+                log.info(`[RELATO-PROGRESSO] goal=${goal.id} suprimido (sem avanço desde o último aviso)`);
+                return;
+            }
+            ultimoPassoRelatado = passoAtual;
             desde = agora;
             log.info(`[RELATO-PROGRESSO] goal=${goal.id} há ${Math.round((agora - inicio) / 60_000)} min`);
             this.avisarUsuario?.(atual.sessionKey, texto).catch(() => { /* relato nunca derruba o trabalho */ });

@@ -4629,11 +4629,16 @@ export class AgentLoop {
             // Protocol violations (planning/protocolViolation) contain raw protocol
             // artifacts that must not be delivered to the user if the loop exits early.
             const isProtocolViolation = structured?.metadata?.protocolViolation === true;
-            if (finalText.length > 0 && !isProtocolViolation) {
+            const isDegenerated = structured?.metadata?.degenerated === true;
+            if (finalText.length > 0 && !isProtocolViolation && !isDegenerated) {
                 lastBestContent = finalText;
             }
 
-            loopMessages.push({ role: 'assistant', content: response.content, toolCalls: response.toolCalls });
+            if (isDegenerated) {
+                log.warn(`[${this.ts()}] [DEGENERATION-GUARD] Resposta degenerada descartada (reason=${String(structured?.metadata?.degenerationReason ?? 'unknown')}, len=${response.content?.length ?? 0})`);
+            } else {
+                loopMessages.push({ role: 'assistant', content: response.content, toolCalls: response.toolCalls });
+            }
 
             const wantsTool = structured?.type === 'tool_call' || (atomicData?.action?.type === 'tool' && atomicData?.action?.name);
 
@@ -4669,7 +4674,21 @@ export class AgentLoop {
                     return { text: lastBestContent };
                 }
 
-                loopMessages.push({ role: 'system', content: this.protocolParser.getRecoveryPrompt() });
+                if (consecutiveNonProgressSteps >= 2 && isDegenerated) {
+                    const fallbackDegenerado = 'Não consegui gerar uma resposta válida nesta tentativa porque o modelo produziu uma saída corrompida. Pode tentar novamente?';
+                    log.warn(`[${this.ts()}] [DEGENERATION-EXIT] ${consecutiveNonProgressSteps} passos sem progresso após saída degenerada — encerrando com aviso limpo`);
+                    move('FINAL_READY', { step: stepCount, reason: 'degenerated_output_abort' });
+                    traceManager.completeTrace(trace, 'error', fallbackDegenerado);
+                    this.persistTrace(trace, stepCount, 'error', fallbackDegenerado, channelContext);
+                    return { text: fallbackDegenerado };
+                }
+
+                loopMessages.push({
+                    role: 'system',
+                    content: isDegenerated
+                        ? 'Sua resposta anterior ficou corrompida/repetitiva e foi descartada. Responda agora de forma curta, direta e objetiva ao usuário, sem repetir textos anteriores.'
+                        : this.protocolParser.getRecoveryPrompt(),
+                });
                 continue;
             }
 

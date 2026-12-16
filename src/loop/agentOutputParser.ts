@@ -42,38 +42,73 @@ export function sanitizeContent(content: string): string {
  * controle crus escapados DENTRO de strings (\n, \r, \t — o que o modelo quis dizer é inequívoco); por último,
  * sem vírgula sobrando antes de `}`/`]`.
  */
-export function parseProtocolJson(text: string): ParsedLLMResponse | null {
-    if (!text) return null;
-    const candidatos = [text.trim()];
-    const bloco = outermostJsonBlock(text);
-    if (bloco && bloco !== candidatos[0]) candidatos.push(bloco);
-    for (const c of candidatos) {
-        const leniente = escapeControlCharsInStrings(c, true);
-        for (const tentativa of [c, escapeControlCharsInStrings(c), leniente, leniente.replace(/,\s*([}\]])/g, '$1')]) {
-            try { return JSON.parse(tentativa); } catch { /* próxima */ }
-        }
+function tryParseJsonCandidate(c: string): ParsedLLMResponse | null {
+    const leniente = escapeControlCharsInStrings(c, true);
+    for (const tentativa of [c, escapeControlCharsInStrings(c), leniente, leniente.replace(/,\s*([}\]])/g, '$1')]) {
+        try {
+            const parsed = JSON.parse(tentativa);
+            if (parsed !== null && typeof parsed === 'object') return parsed as ParsedLLMResponse;
+        } catch { /* próxima */ }
     }
     return null;
 }
 
-/** O bloco `{…}` mais externo a partir do primeiro `{`, contando chaves só FORA de strings JSON. */
-function outermostJsonBlock(text: string): string | null {
-    const start = text.indexOf('{');
-    if (start === -1) return null;
-    let depth = 0, inString = false, escaped = false;
-    for (let i = start; i < text.length; i++) {
+function hasProtocolKeys(obj: unknown): boolean {
+    return obj !== null && typeof obj === 'object' && !Array.isArray(obj) && ('action' in obj || 'thought' in obj);
+}
+
+export function parseProtocolJson(text: string): ParsedLLMResponse | null {
+    if (!text) return null;
+    const trimmed = text.trim();
+    let firstValid: ParsedLLMResponse | null = null;
+
+    const wholeParsed = tryParseJsonCandidate(trimmed);
+    if (wholeParsed !== null) {
+        if (hasProtocolKeys(wholeParsed)) return wholeParsed;
+        firstValid = wholeParsed;
+    }
+
+    let lastProtocolObj: ParsedLLMResponse | null = null;
+    for (const bloco of allTopLevelJsonBlocks(text)) {
+        if (bloco === trimmed) continue;
+        const parsed = tryParseJsonCandidate(bloco);
+        if (parsed === null) continue;
+        if (firstValid === null) firstValid = parsed;
+        if (hasProtocolKeys(parsed)) lastProtocolObj = parsed;
+    }
+
+    return lastProtocolObj ?? firstValid;
+}
+
+/** Todos os blocos `{…}` balanceados de nível superior, contando chaves só FORA de strings JSON. */
+function allTopLevelJsonBlocks(text: string): string[] {
+    const blocks: string[] = [];
+    let start = -1, depth = 0, inString = false, escaped = false;
+    for (let i = 0; i < text.length; i++) {
         const ch = text[i];
+        if (depth === 0) {
+            if (ch === '{') { start = i; depth = 1; inString = false; escaped = false; }
+            continue;
+        }
         if (inString) {
             if (escaped) escaped = false;
             else if (ch === '\\') escaped = true;
             else if (ch === '"') inString = false;
             continue;
         }
-        if (ch === '"') inString = true;
-        else if (ch === '{') depth++;
-        else if (ch === '}' && --depth === 0) return text.slice(start, i + 1);
+        if (ch === '"') {
+            inString = true;
+        } else if (ch === '{') {
+            depth++;
+        } else if (ch === '}') {
+            depth--;
+            if (depth === 0 && start !== -1) {
+                blocks.push(text.slice(start, i + 1));
+                start = -1;
+            }
+        }
     }
-    return null;
+    return blocks;
 }
 
 /**
