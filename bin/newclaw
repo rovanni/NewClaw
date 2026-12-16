@@ -1840,6 +1840,8 @@ const commands = {
   },
 
   help() {
+    const locale = resolveCliLocale(readEnv());
+    const t = ASK_TEXTS[locale];
     console.log(`
 🪐 NewClaw CLI — Referência de Comandos
 
@@ -1847,6 +1849,7 @@ Comando                 Descrição
 ----------------------- ----------------------------------------------------
 newclaw onboard         Configura provedores e chaves de API
 newclaw passwd          Define ou altera a senha do Dashboard web
+${t.helpLine}
 newclaw doctor          Diagnóstico completo: Node, PM2, Ollama, canais, disco
 newclaw repair          Corrige o auto-início no Windows (Tarefa Agendada)
 newclaw channels         Status dos canais (telegram, discord, whatsapp, signal)
@@ -1883,6 +1886,7 @@ Canais de atualização:
 Exemplos:
   newclaw onboard
   newclaw start --daemon --tail
+${t.helpExamples}
   newclaw status --lang=pt-BR
   newclaw update restart
   newclaw update channel --channel=dev --branch=experimental/artifact-pipeline-refactor
@@ -2013,13 +2017,601 @@ Dicas:
         console.log('❌ Subcomando desconhecido. Use: status, enable, disable');
     }
   },
+
+  perguntar(args = []) {
+    return runAskCommand(args);
+  },
+
+  ask(args = []) {
+    return runAskCommand(args);
+  },
+
+  preguntar(args = []) {
+    return runAskCommand(args);
+  },
 };
+
+function resolveCliLocale(env) {
+  const raw = String(process.env.APP_LANG || (env && env.APP_LANG) || 'pt-BR').trim().toLowerCase();
+  if (raw.startsWith('en')) return 'en';
+  if (raw.startsWith('es')) return 'es';
+  return 'pt';
+}
+
+const ASK_TEXTS = {
+  pt: {
+    cmdName: 'perguntar',
+    helpLine: 'newclaw perguntar "<msg>"  Envia uma mensagem ao agente via HTTP/CLI (--arquivo, --sessao, --assincrono, --consultar, --json)',
+    helpExamples: '  newclaw perguntar "Resuma o status do projeto"\n  newclaw perguntar --arquivo /tmp/tarefa.md --sessao hermes --json',
+    missingValue: (flag) => `Opção ${flag} exige um valor.`,
+    invalidTimeout: (v) => `Valor inválido para --tempo-limite: ${v}`,
+    invalidInterval: (v) => `Valor inválido para --intervalo (mínimo 20 ms): ${v}`,
+    unknownOption: (arg) => `Opção desconhecida: ${arg}`,
+    bothMsgAndFile: 'Use --mensagem ou --arquivo, não ambos.',
+    fileNotFound: (p) => `Arquivo não encontrado: ${p}`,
+    emptyMessage: 'Mensagem vazia. Use: newclaw perguntar "sua mensagem" ou --arquivo <arquivo>',
+    turnClientMissing: 'turn-client.js não encontrado. Compile o projeto com: npm run build',
+    connError: (url, msg) => `Não foi possível conectar ao NewClaw em ${url} (${msg}). Verifique se o serviço está rodando (newclaw status).`,
+    attachmentsLabel: (names) => `📎 Anexos: ${names}\n`,
+    attachmentFallback: 'anexo',
+    outboxConsumed: (turnId) => `Turno ${turnId} concluiu, mas a resposta na outbox já foi consumida ou expirou.`,
+    timeoutMsg: (turnId, sec, sessionId) => `Timeout aguardando resposta do turno ${turnId} após ${sec}s. Retome com: newclaw perguntar --consultar ${turnId} --sessao ${sessionId}`,
+    rejectedMsg: (status) => `Requisição rejeitada pelo servidor (HTTP ${status}).${status === 401 ? ' Defina --senha, --token ou DASHBOARD_PASSWORD.' : ''}`,
+    unreachableMsg: (turnId, lastError) => `Servidor inacessível durante espera do turno ${turnId}: ${lastError || 'erro de conexão'}`,
+    abortedMsg: (kind) => `Espera interrompida (${kind}).`,
+    queuedMsg: '⏳ Turno em fila; aguardando resposta final...\n',
+    approvalMsg: '⚠️ Há uma ação aguardando aprovação no painel do NewClaw.\n',
+    sendErrorMsg: (status, err) => `Erro ao enviar mensagem (HTTP ${status}): ${err || 'rejeitado'}${status === 401 ? ' — defina --senha, --token ou DASHBOARD_PASSWORD.' : ''}`,
+    askHelp: `
+Uso: newclaw perguntar [opções] ["mensagem"]
+
+Envia uma mensagem ao NewClaw pelo contrato oficial do turno (/api/chat + /api/chat/outbox).
+
+Opções:
+  -m, --mensagem <texto>      Mensagem a enviar (alternativa ao argumento posicional)
+  -f, -a, --arquivo <arq>     Lê a mensagem de um arquivo UTF-8 (use "-" para stdin)
+  -s, --sessao <id>           ID da sessão (padrão: cli)
+      --cliente <nome>        Identificador do cliente remetente (padrão: cli)
+      --url <url>             URL base do NewClaw (padrão: http://127.0.0.1:DASHBOARD_PORT)
+      --token <token>         Bearer token de autenticação (ou env NEWCLAW_TOKEN)
+      --senha <senha>         Senha do dashboard para login automático em 401
+      --assincrono            Retorna o turnId imediatamente após aceitação (HTTP 202)
+      --consultar <turnId>    Consulta/aguarda um turnId já enviado (alias: --aguardar)
+      --tempo-limite <seg>    Tempo máximo de espera em segundos (0 = sem limite, padrão: 2700)
+      --intervalo <ms>        Intervalo de polling em ms (mínimo 20, padrão: 1500)
+      --json                  Emite resposta estruturada em JSON no stdout
+  -q, --silencioso            Suprime avisos de fila/aprovação/anexos no stderr
+  -h, --ajuda                 Mostra esta ajuda
+
+Exemplos:
+  newclaw perguntar "Olá, qual o status do sistema?"
+  newclaw perguntar --arquivo /tmp/handoff.md --sessao hermes --cliente hermes
+  newclaw perguntar --assincrono "Execute o diagnóstico completo"
+  newclaw perguntar --consultar <turnId> --sessao hermes --json
+`,
+  },
+  en: {
+    cmdName: 'ask',
+    helpLine: 'newclaw ask "<msg>"     Send a message to the agent via HTTP/CLI (--message-file, --session, --async, --poll, --json)',
+    helpExamples: '  newclaw ask "Summarize the project status"\n  newclaw ask --message-file /tmp/task.md --session hermes --json',
+    missingValue: (flag) => `Option ${flag} requires a value.`,
+    invalidTimeout: (v) => `Invalid value for --timeout: ${v}`,
+    invalidInterval: (v) => `Invalid value for --interval (minimum 20 ms): ${v}`,
+    unknownOption: (arg) => `Unknown option: ${arg}`,
+    bothMsgAndFile: 'Use --message or --message-file, not both.',
+    fileNotFound: (p) => `File not found: ${p}`,
+    emptyMessage: 'Empty message. Use: newclaw ask "your message" or --message-file <file>',
+    turnClientMissing: 'turn-client.js not found. Build the project first: npm run build',
+    connError: (url, msg) => `Could not connect to NewClaw at ${url} (${msg}). Check if the service is running (newclaw status).`,
+    attachmentsLabel: (names) => `📎 Attachments: ${names}\n`,
+    attachmentFallback: 'attachment',
+    outboxConsumed: (turnId) => `Turn ${turnId} finished, but the outbox response was already consumed or expired.`,
+    timeoutMsg: (turnId, sec, sessionId) => `Timeout waiting for turn ${turnId} after ${sec}s. Resume with: newclaw ask --poll ${turnId} --session ${sessionId}`,
+    rejectedMsg: (status) => `Request rejected by server (HTTP ${status}).${status === 401 ? ' Provide --password, --token or DASHBOARD_PASSWORD.' : ''}`,
+    unreachableMsg: (turnId, lastError) => `Server unreachable while waiting for turn ${turnId}: ${lastError || 'connection error'}`,
+    abortedMsg: (kind) => `Wait aborted (${kind}).`,
+    queuedMsg: '⏳ Turn queued; waiting for final response...\n',
+    approvalMsg: '⚠️ An action is awaiting approval in the NewClaw dashboard.\n',
+    sendErrorMsg: (status, err) => `Failed to send message (HTTP ${status}): ${err || 'rejected'}${status === 401 ? ' — provide --password, --token or DASHBOARD_PASSWORD.' : ''}`,
+    askHelp: `
+Usage: newclaw ask [options] ["message"]
+
+Sends a message to NewClaw using the official turn contract (/api/chat + /api/chat/outbox).
+
+Options:
+  -m, --message <text>        Message to send (alternative to positional argument)
+  -f, --message-file <file>   Read message from a UTF-8 file (use "-" for stdin)
+  -s, --session <id>          Session ID (default: cli)
+      --client <name>         Sender client identifier (default: cli)
+      --url <url>             NewClaw base URL (default: http://127.0.0.1:DASHBOARD_PORT)
+      --token <token>         Bearer auth token (or env NEWCLAW_TOKEN)
+      --password <password>   Dashboard password for automatic login on 401
+      --async                 Return turnId immediately after acceptance (HTTP 202)
+      --poll <turnId>         Wait for/retrieve an existing turnId
+      --timeout <sec>         Maximum wait time in seconds (0 = unlimited, default: 2700)
+      --interval <ms>         Polling interval in ms (minimum 20, default: 1500)
+      --json                  Output structured JSON to stdout
+  -q, --quiet                 Suppress queue/approval/attachment notices on stderr
+  -h, --help                  Show this help
+
+Examples:
+  newclaw ask "Hello, what is the system status?"
+  newclaw ask --message-file /tmp/handoff.md --session hermes --client hermes
+  newclaw ask --async "Run the full diagnostics"
+  newclaw ask --poll <turnId> --session hermes --json
+`,
+  },
+  es: {
+    cmdName: 'preguntar',
+    helpLine: 'newclaw preguntar "<msg>"  Envía un mensaje al agente vía HTTP/CLI (--archivo, --sesion, --asincrono, --esperar, --json)',
+    helpExamples: '  newclaw preguntar "Resume el estado del proyecto"\n  newclaw preguntar --archivo /tmp/tarea.md --sesion hermes --json',
+    missingValue: (flag) => `La opción ${flag} requiere un valor.`,
+    invalidTimeout: (v) => `Valor inválido para --tiempo-limite: ${v}`,
+    invalidInterval: (v) => `Valor inválido para --intervalo (mínimo 20 ms): ${v}`,
+    unknownOption: (arg) => `Opción desconocida: ${arg}`,
+    bothMsgAndFile: 'Use --mensaje o --archivo, no ambos.',
+    fileNotFound: (p) => `Archivo no encontrado: ${p}`,
+    emptyMessage: 'Mensaje vacío. Use: newclaw preguntar "su mensaje" o --archivo <archivo>',
+    turnClientMissing: 'turn-client.js no encontrado. Compile el proyecto con: npm run build',
+    connError: (url, msg) => `No se pudo conectar a NewClaw en ${url} (${msg}). Verifique si el servicio está activo (newclaw status).`,
+    attachmentsLabel: (names) => `📎 Adjuntos: ${names}\n`,
+    attachmentFallback: 'adjunto',
+    outboxConsumed: (turnId) => `El turno ${turnId} finalizó, pero la respuesta en outbox ya fue consumida o expiró.`,
+    timeoutMsg: (turnId, sec, sessionId) => `Tiempo agotado esperando el turno ${turnId} tras ${sec}s. Reanude con: newclaw preguntar --esperar ${turnId} --sesion ${sessionId}`,
+    rejectedMsg: (status) => `Solicitud rechazada por el servidor (HTTP ${status}).${status === 401 ? ' Defina --contrasena, --token o DASHBOARD_PASSWORD.' : ''}`,
+    unreachableMsg: (turnId, lastError) => `Servidor inaccesible esperando el turno ${turnId}: ${lastError || 'error de conexión'}`,
+    abortedMsg: (kind) => `Espera interrumpida (${kind}).`,
+    queuedMsg: '⏳ Turno en cola; esperando respuesta final...\n',
+    approvalMsg: '⚠️ Hay una acción esperando aprobación en el panel de NewClaw.\n',
+    sendErrorMsg: (status, err) => `Error al enviar mensaje (HTTP ${status}): ${err || 'rechazado'}${status === 401 ? ' — defina --contrasena, --token o DASHBOARD_PASSWORD.' : ''}`,
+    askHelp: `
+Uso: newclaw preguntar [opciones] ["mensaje"]
+
+Envía un mensaje a NewClaw usando el contrato oficial del turno (/api/chat + /api/chat/outbox).
+
+Opciones:
+  -m, --mensaje <texto>       Mensaje a enviar (alternativa al argumento posicional)
+  -f, -a, --archivo <arch>    Lee el mensaje de un archivo UTF-8 (use "-" para stdin)
+  -s, --sesion <id>           ID de sesión (por defecto: cli)
+      --cliente <nombre>      Identificador del cliente remitente (por defecto: cli)
+      --url <url>             URL base de NewClaw (por defecto: http://127.0.0.1:DASHBOARD_PORT)
+      --token <token>         Bearer token de autenticación (o env NEWCLAW_TOKEN)
+      --contrasena <clave>    Contraseña del panel para inicio automático en 401
+      --asincrono             Devuelve el turnId inmediatamente tras aceptación (HTTP 202)
+      --esperar <turnId>      Espera/consulta un turnId ya enviado
+      --tiempo-limite <seg>   Tiempo máximo de espera en segundos (0 = sin límite, por defecto: 2700)
+      --intervalo <ms>        Intervalo de polling en ms (mínimo 20, por defecto: 1500)
+      --json                  Emite respuesta estructurada en JSON por stdout
+  -q, --silencioso            Suprime avisos de cola/aprobación/adjuntos por stderr
+  -h, --ayuda                 Muestra esta ayuda
+
+Ejemplos:
+  newclaw preguntar "Hola, ¿cuál es el estado del sistema?"
+  newclaw preguntar --archivo /tmp/handoff.md --sesion hermes --cliente hermes
+  newclaw preguntar --asincrono "Ejecuta el diagnóstico completo"
+  newclaw preguntar --esperar <turnId> --sesion hermes --json
+`,
+  },
+};
+
+async function runAskCommand(args = []) {
+  const env = readEnv();
+  const locale = resolveCliLocale(env);
+  const t = ASK_TEXTS[locale];
+  const parsed = parseAskArgs(args, locale);
+
+  if (parsed.help) {
+    console.log(t.askHelp);
+    return;
+  }
+  if (parsed.error) {
+    console.error(`❌ ${parsed.error}`);
+    process.exitCode = 2;
+    return;
+  }
+
+  const baseUrl = (parsed.url || process.env.NEWCLAW_URL || `http://127.0.0.1:${env.DASHBOARD_PORT || '3090'}`).replace(/\/+$/, '');
+  const sessionId = parsed.session || 'cli';
+  const clientName = parsed.client || 'cli';
+  const intervalMs = parsed.intervalMs;
+  const maxWaitMs = parsed.timeoutSec === 0 ? Number.MAX_SAFE_INTEGER : Math.round(parsed.timeoutSec * 1000);
+
+  let message = '';
+  if (!parsed.poll) {
+    if (parsed.messageFile !== null) {
+      if (parsed.messageFile === '-') {
+        message = await readStdinUtf8();
+      } else {
+        if (!fs.existsSync(parsed.messageFile)) {
+          console.error(`❌ ${t.fileNotFound(parsed.messageFile)}`);
+          process.exitCode = 2;
+          return;
+        }
+        message = fs.readFileSync(parsed.messageFile, 'utf-8');
+      }
+    } else if (parsed.message !== null) {
+      message = parsed.message;
+    } else if (parsed.positional.length > 0) {
+      message = parsed.positional.join(' ');
+    } else if (!process.stdin.isTTY) {
+      message = await readStdinUtf8();
+    }
+
+    if (!message || !message.trim()) {
+      console.error(`❌ ${t.emptyMessage}`);
+      process.exitCode = 2;
+      return;
+    }
+  }
+
+  let createTurnClient;
+  try {
+    ({ createTurnClient } = await loadTurnClient(t));
+  } catch (err) {
+    console.error(`❌ ${err && err.message ? err.message : err}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const headers = {};
+  const initialToken = parsed.token || process.env.NEWCLAW_TOKEN || '';
+  if (initialToken) {
+    headers.Authorization = `Bearer ${initialToken}`;
+  }
+
+  const turnClient = createTurnClient({ baseUrl, headers, client: clientName });
+  let attemptedLogin = false;
+
+  const tryAuthenticate = async () => {
+    if (attemptedLogin) return false;
+    attemptedLogin = true;
+    const password = parsed.password || process.env.DASHBOARD_PASSWORD || env.DASHBOARD_PASSWORD || '';
+    if (!password) return false;
+    const token = await loginForToken(baseUrl, password);
+    if (!token) return false;
+    headers.Authorization = `Bearer ${token}`;
+    return true;
+  };
+
+  const failConnection = (err) => {
+    const msg = err && err.message ? err.message : String(err);
+    console.error(`❌ ${t.connError(baseUrl, msg)}`);
+    process.exitCode = 1;
+  };
+
+  const emitFinished = (turnId, outcome) => {
+    if (outcome.kind === 'finished' && outcome.delivery) {
+      const d = outcome.delivery;
+      if (parsed.json) {
+        console.log(JSON.stringify({
+          ok: true,
+          turnId,
+          sessionId,
+          response: d.text || '',
+          attachments: d.attachments || [],
+          outcome: d.outcome || null,
+          elapsedMs: outcome.elapsedMs,
+        }));
+      } else {
+        const text = d.text || '';
+        process.stdout.write(text.endsWith('\n') ? text : text + '\n');
+        if (Array.isArray(d.attachments) && d.attachments.length > 0 && !parsed.quiet) {
+          const names = d.attachments.map((a) => a.fileName || a.name || a.path || t.attachmentFallback).join(', ');
+          process.stderr.write(t.attachmentsLabel(names));
+        }
+      }
+      process.exitCode = 0;
+      return;
+    }
+
+    if (outcome.kind === 'finished' && !outcome.delivery) {
+      console.error(`❌ ${t.outboxConsumed(turnId)}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    if (outcome.kind === 'timeout') {
+      console.error(`❌ ${t.timeoutMsg(turnId, parsed.timeoutSec, sessionId)}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    if (outcome.kind === 'rejected') {
+      console.error(`❌ ${t.rejectedMsg(outcome.status)}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    if (outcome.kind === 'unreachable') {
+      console.error(`❌ ${t.unreachableMsg(turnId, outcome.lastError)}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    console.error(`❌ ${t.abortedMsg(outcome.kind)}`);
+    process.exitCode = 1;
+  };
+
+  let approvalNotified = false;
+  const waitOpts = (turnId) => ({
+    sessionId,
+    turnId,
+    intervalMs,
+    maxWaitMs,
+    onProvisional: () => {
+      if (!parsed.quiet && !parsed.json) {
+        process.stderr.write(t.queuedMsg);
+      }
+    },
+    onState: (s) => {
+      if (s.phase === 'awaiting_approval' && !approvalNotified) {
+        approvalNotified = true;
+        if (!parsed.quiet && !parsed.json) {
+          process.stderr.write(t.approvalMsg);
+        }
+      }
+    },
+  });
+
+  try {
+    if (parsed.poll) {
+      const turnId = parsed.poll;
+      let immediate = null;
+      try {
+        immediate = await turnClient.result(turnId);
+      } catch (err) {
+        if (err && err.status === 401 && await tryAuthenticate()) {
+          immediate = await turnClient.result(turnId);
+        } else if (err && (err.status === 401 || err.status === 403 || err.status === 400)) {
+          console.error(`❌ ${t.rejectedMsg(err.status)}`);
+          process.exitCode = 1;
+          return;
+        } else {
+          throw err;
+        }
+      }
+
+      if (immediate && immediate.kind === 'delivered' && !immediate.provisional) {
+        emitFinished(turnId, { kind: 'finished', delivery: immediate, elapsedMs: 0 });
+        return;
+      }
+      if (immediate && immediate.kind === 'delivered' && immediate.provisional && !parsed.quiet && !parsed.json) {
+        process.stderr.write(t.queuedMsg);
+      }
+
+      let outcome = await turnClient.waitForTurn(waitOpts(turnId));
+      if (outcome.kind === 'rejected' && outcome.status === 401 && await tryAuthenticate()) {
+        outcome = await turnClient.waitForTurn(waitOpts(turnId));
+      }
+      emitFinished(turnId, outcome);
+      return;
+    }
+
+    let accepted = await turnClient.send({ sessionId, message });
+    if (accepted.kind === 'rejected' && accepted.status === 401 && await tryAuthenticate()) {
+      accepted = await turnClient.send({ sessionId, message });
+    }
+
+    if (accepted.kind !== 'accepted') {
+      console.error(`❌ ${t.sendErrorMsg(accepted.status, accepted.error)}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    if (parsed.async) {
+      if (parsed.json) {
+        console.log(JSON.stringify({ ok: true, async: true, turnId: accepted.turnId, sessionId: accepted.sessionId }));
+      } else {
+        console.log(accepted.turnId);
+      }
+      process.exitCode = 0;
+      return;
+    }
+
+    let outcome = await turnClient.waitForTurn(waitOpts(accepted.turnId));
+    if (outcome.kind === 'rejected' && outcome.status === 401 && await tryAuthenticate()) {
+      outcome = await turnClient.waitForTurn(waitOpts(accepted.turnId));
+    }
+    emitFinished(accepted.turnId, outcome);
+  } catch (err) {
+    failConnection(err);
+  }
+}
+
+function parseAskArgs(args, locale = 'pt') {
+  const t = ASK_TEXTS[locale] || ASK_TEXTS.pt;
+  const out = {
+    message: null,
+    messageFile: null,
+    session: 'cli',
+    client: 'cli',
+    url: '',
+    token: '',
+    password: '',
+    async: false,
+    poll: '',
+    timeoutSec: 2700,
+    intervalMs: 1500,
+    json: false,
+    quiet: false,
+    help: false,
+    positional: [],
+    error: null,
+  };
+
+  let stopFlags = false;
+  const list = Array.isArray(args) ? args : [];
+
+  for (let i = 0; i < list.length; i++) {
+    const arg = String(list[i]);
+    if (stopFlags) {
+      out.positional.push(arg);
+      continue;
+    }
+    if (arg === '--') {
+      stopFlags = true;
+      continue;
+    }
+    if (arg === '-h' || arg === '--help' || arg === '--ajuda' || arg === '--ayuda') {
+      out.help = true;
+      return out;
+    }
+    if (arg === '--async' || arg === '--assincrono' || arg === '--assíncrono' || arg === '--asincrono' || arg === '--asíncrono') {
+      out.async = true;
+      continue;
+    }
+    if (arg === '--json') {
+      out.json = true;
+      continue;
+    }
+    if (arg === '-q' || arg === '--quiet' || arg === '--silencioso') {
+      out.quiet = true;
+      continue;
+    }
+
+    const eqIdx = arg.indexOf('=');
+    const flag = eqIdx > -1 && arg.startsWith('--') ? arg.slice(0, eqIdx) : arg;
+    const inlineVal = eqIdx > -1 && arg.startsWith('--') ? arg.slice(eqIdx + 1) : null;
+
+    const takeVal = (name) => {
+      if (inlineVal !== null) return inlineVal;
+      if (i + 1 >= list.length) {
+        out.error = t.missingValue(name);
+        return null;
+      }
+      i++;
+      return String(list[i]);
+    };
+
+    if (flag === '-m' || flag === '--message' || flag === '--mensagem' || flag === '--mensaje') {
+      const v = takeVal(flag);
+      if (v === null) return out;
+      out.message = v;
+      continue;
+    }
+    if (flag === '-f' || flag === '-a' || flag === '--message-file' || flag === '--arquivo' || flag === '--archivo') {
+      const v = takeVal(flag);
+      if (v === null) return out;
+      out.messageFile = v;
+      continue;
+    }
+    if (flag === '-s' || flag === '--session' || flag === '--sessao' || flag === '--sessão' || flag === '--sesion' || flag === '--sesión') {
+      const v = takeVal(flag);
+      if (v === null) return out;
+      out.session = v;
+      continue;
+    }
+    if (flag === '--client' || flag === '--cliente') {
+      const v = takeVal(flag);
+      if (v === null) return out;
+      out.client = v;
+      continue;
+    }
+    if (flag === '--url') {
+      const v = takeVal(flag);
+      if (v === null) return out;
+      out.url = v;
+      continue;
+    }
+    if (flag === '--token') {
+      const v = takeVal(flag);
+      if (v === null) return out;
+      out.token = v;
+      continue;
+    }
+    if (flag === '--password' || flag === '--senha' || flag === '--contrasena' || flag === '--contraseña') {
+      const v = takeVal(flag);
+      if (v === null) return out;
+      out.password = v;
+      continue;
+    }
+    if (flag === '--poll' || flag === '--aguardar' || flag === '--consultar' || flag === '--esperar') {
+      const v = takeVal(flag);
+      if (v === null) return out;
+      out.poll = v;
+      continue;
+    }
+    if (flag === '--timeout' || flag === '--tempo-limite' || flag === '--tiempo-limite') {
+      const v = takeVal(flag);
+      if (v === null) return out;
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0) {
+        out.error = t.invalidTimeout(v);
+        return out;
+      }
+      out.timeoutSec = n;
+      continue;
+    }
+    if (flag === '--interval' || flag === '--intervalo') {
+      const v = takeVal(flag);
+      if (v === null) return out;
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 20) {
+        out.error = t.invalidInterval(v);
+        return out;
+      }
+      out.intervalMs = n;
+      continue;
+    }
+
+    if (arg.startsWith('-')) {
+      out.error = t.unknownOption(arg);
+      return out;
+    }
+    out.positional.push(arg);
+  }
+
+  if (out.message !== null && out.messageFile !== null) {
+    out.error = t.bothMsgAndFile;
+  }
+  return out;
+}
+
+function readStdinUtf8() {
+  return new Promise((resolve) => {
+    const chunks = [];
+    process.stdin.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c))));
+    process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+    process.stdin.on('error', () => resolve(''));
+  });
+}
+
+async function loadTurnClient(t) {
+  const candidates = [
+    path.join(DIR, 'dist', 'dashboard', 'public', 'turn-client.js'),
+    path.join(DIR, 'src', 'dashboard', 'public', 'turn-client.js'),
+  ];
+  const clientPath = candidates.find((p) => fs.existsSync(p));
+  if (!clientPath) {
+    throw new Error(t.turnClientMissing);
+  }
+  const src = fs.readFileSync(clientPath, 'utf-8');
+  return import('data:text/javascript;base64,' + Buffer.from(src, 'utf-8').toString('base64'));
+}
+
+async function loginForToken(baseUrl, password) {
+  try {
+    const res = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    if (res.status !== 200) return null;
+    const body = await res.json().catch(() => null);
+    if (body && body.success && body.token && body.token !== 'no-auth-required') {
+      return String(body.token);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 // Exportado apenas para teste unitário isolado (resolveUpdateChannel/listRemoteBranches
 // com child_process/fs mockados) — ver src/__tests__/regression/. Não afeta a execução
 // via CLI: o dispatch abaixo só roda quando este arquivo é o entrypoint (require.main),
 // nunca quando é `require()`-ado por um test runner.
-module.exports = { resolveUpdateChannel, listRemoteBranches, waitForApplication, updateEnvFile, assertGitReady, installBuildRestart, rollbackUpdate, commands };
+module.exports = { resolveUpdateChannel, listRemoteBranches, waitForApplication, updateEnvFile, assertGitReady, installBuildRestart, rollbackUpdate, resolveCliLocale, parseAskArgs, commands };
 
 if (require.main === module) {
   // Parse args
