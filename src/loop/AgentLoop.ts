@@ -928,6 +928,16 @@ export class AgentLoop {
      * Nunca lança: roda FORA do try que envolve a chamada ao juiz (ver commitResponse) — uma
      * exceção aqui não pode escapar para o catch fail-open externo.
      */
+    private recordDeferredDeliveryInTrace(
+        trace: ExecutionTrace,
+        tool: string,
+        input: Record<string, unknown>,
+        output: string,
+    ): void {
+        traceManager.addStep(trace, 'tool_call', { tool, input });
+        traceManager.addStep(trace, 'tool_result', { tool, success: true, output });
+    }
+
     private static evidencesFromTrace(trace: ExecutionTrace): EvidenceItem[] {
         const evidences: EvidenceItem[] = [];
         const steps = trace.steps;
@@ -3008,6 +3018,25 @@ export class AgentLoop {
                     return { action: 'continueLoop', dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount };
                 }
 
+                if (toolName === 'send_audio' && channelContext?.deliveryTracking?.deferSendAudio) {
+                    const audioArgs = atomicData.action.input || {};
+                    log.info(`[${this.ts()}] [AGENTLOOP-SEND] tool=send_audio deferred=true reason=goal_execution_policy path=json_action`);
+                    channelContext.deliveryTracking.deferSendAudio(audioArgs);
+                    this.recordDeferredDeliveryInTrace(
+                        trace,
+                        'send_audio',
+                        audioArgs,
+                        'Envio de áudio registrado: o áudio será entregue ao usuário logo após a validação do objetivo (ainda não enviado).',
+                    );
+                    loopMessages.push({
+                        role: 'tool',
+                        content: '[DIFERIDO] Áudio registrado para entrega após validação do objetivo. Não gere nem envie outro áudio agora; se não há mais tarefas pendentes, conclua com a resposta final em texto.',
+                    });
+                    cycleHistory.push({ step: stepCount, tool: 'send_audio', input: JSON.stringify(audioArgs), status: 'deferred' });
+                    usedToolInputs.add(inputKey);
+                    return { action: 'continueLoop', dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount };
+                }
+
                 // ADR-005/ADR-028: mesmo portão do tool-calling nativo — pede autorização com botões, em vez de deixar a
                 // chamada cair na recusa do ProactiveRecovery.
                 if (ToolRegistry.requiresAuthorization(toolName, atomicData.action.input || {})) {
@@ -3800,11 +3829,12 @@ export class AgentLoop {
                 : `[DIFERIDO] Documento "${filePath}" registrado para entrega após validação. Não reenvie este artefato. ${comoDizer} Continue apenas se ainda existirem tarefas pendentes não relacionadas à entrega deste arquivo.`;
             // O registro do envio é um FATO desta execução — entra no rastro como resultado de ferramenta, e por ele chega ao
             // juiz de grounding como evidência (evidencesFromTrace). Antes, só o agente sabia: o juiz não via envio nenhum.
-            traceManager.addStep(trace, 'tool_call', { tool: 'send_document', input: toolCall.arguments ?? {} });
-            traceManager.addStep(trace, 'tool_result', {
-                tool: 'send_document', success: true,
-                output: `Envio de "${filePath}" registrado: o arquivo será entregue ao usuário logo após a validação do objetivo (ainda não enviado).`,
-            });
+            this.recordDeferredDeliveryInTrace(
+                trace,
+                'send_document',
+                toolCall.arguments ?? {},
+                `Envio de "${filePath}" registrado: o arquivo será entregue ao usuário logo após a validação do objetivo (ainda não enviado).`,
+            );
             loopMessages.push({
                 role: 'tool',
                 content: deferMsg,
@@ -3839,6 +3869,26 @@ export class AgentLoop {
                 content: `[JÁ ENVIADO] O áudio deste pedido já foi entregue ao usuário anteriormente. Não gere nem envie outro áudio. Se não há mais tarefas pendentes, conclua com uma resposta final em texto.`,
                 tool_call_id: toolCall.id,
             });
+            usedToolInputs.add(inputKey);
+            return passthrough();
+        }
+
+        if (toolName === 'send_audio' && channelContext?.deliveryTracking?.deferSendAudio) {
+            const audioArgs = toolCall.arguments ?? {};
+            log.info(`[${this.ts()}] [AGENTLOOP-SEND] tool=send_audio deferred=true reason=goal_execution_policy`);
+            channelContext.deliveryTracking.deferSendAudio(audioArgs);
+            this.recordDeferredDeliveryInTrace(
+                trace,
+                'send_audio',
+                audioArgs,
+                'Envio de áudio registrado: o áudio será entregue ao usuário logo após a validação do objetivo (ainda não enviado).',
+            );
+            loopMessages.push({
+                role: 'tool',
+                content: '[DIFERIDO] Áudio registrado para entrega após validação do objetivo. Não gere nem envie outro áudio agora; se não há mais tarefas pendentes, conclua com a resposta final em texto.',
+                tool_call_id: toolCall.id,
+            });
+            cycleHistory.push({ step: stepCount, tool: 'send_audio', input: JSON.stringify(audioArgs), status: 'deferred' });
             usedToolInputs.add(inputKey);
             return passthrough();
         }

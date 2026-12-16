@@ -105,6 +105,8 @@ export interface CycleResult {
     depInfo?: DependencyInfo;
     /** FIX C: send_document diferidos capturados do AgentLoop para execução pós-validação */
     deferredSends?: Array<Record<string, unknown>>;
+    /** UX Fase 3.2: send_audio diferido capturado do AgentLoop para execução pós-validação */
+    deferredAudio?: Record<string, unknown>;
 }
 
 export interface GoalResult {

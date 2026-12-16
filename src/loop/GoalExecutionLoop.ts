@@ -1147,6 +1147,29 @@ export class GoalExecutionLoop {
             // DELIVERY-GUARD (entrega direta do AgentLoop, fora do plano) continua
             // marcando sentArtifacts corretamente via callback onArtifactDelivered.
         }
+        if (cycleResult.deferredAudio) {
+            if (sentArtifacts.has('__send_audio_delivered__')) {
+                log.info('[DELIVERY-DEDUP] artifact="__send_audio_delivered__" reason=duplicate_in_plan_injection decision=skip');
+            } else {
+                const newAudioStep: PlanStep = {
+                    id: `step_deferred_audio_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                    description: 'Enviar resposta em áudio ao usuário',
+                    toolName: 'send_audio',
+                    toolArgs: cycleResult.deferredAudio,
+                    status: 'pending',
+                    fallbackSteps: [],
+                    originStepId: step.id,
+                };
+                const { remaining: planWithoutOldAudio, supersededCount } =
+                    GoalExecutionLoop.reconcileDeferredAudio(goal.currentPlan, newAudioStep);
+                const updatedPlan = [...planWithoutOldAudio, newAudioStep];
+                this.goalStore.update(goal.id, {
+                    currentPlan: updatedPlan,
+                });
+                goal = this.goalStore.getById(goal.id)!;
+                log.info(`[AGENTLOOP-SEND] goal=${goal.id} step=${step.id} tool=send_audio deferred_injected=1 superseded=${supersededCount} reason=goal_execution_policy`);
+            }
+        }
         // ITEM4: rastreia writes por path para detectar duplicatas entre ciclos
         if ((step.toolName === 'write' || step.toolName === 'edit') && step.toolArgs?.path) {
             const writePath = String(step.toolArgs.path);
@@ -1720,12 +1743,52 @@ export class GoalExecutionLoop {
                 }
             }
         }
-        // FIX #2: não marcar goal como completed se algum send_document falhou
-        const allSendsOk = deferredSends.length === 0 || failedSends === 0;
+        // FIX #2: também executa o único send_audio pendente (adiado do AgentLoop ou do plano),
+        // sempre após achieved=true e substituindo versões antigas.
+        const deferredAudios = this.getPendingSteps(goal.currentPlan, 'send_audio');
+        let hasAudioDelivery = false;
+        if (deferredAudios.length > 0) {
+            const audioDeliveredKey = '__send_audio_delivered__';
+            for (let i = 0; i < deferredAudios.length - 1; i++) {
+                this.markStepDone(goal, deferredAudios[i], '[DEDUP] substituído por áudio mais recente');
+                goal = this.goalStore.getById(goal.id)!;
+            }
+            const latestAudioStep = deferredAudios[deferredAudios.length - 1];
+            if (sentArtifacts.has(audioDeliveredKey)) {
+                log.info(`[DELIVERY-DEDUP] goal=${goal.id} artifact="${audioDeliveredKey}" reason=already_sent_in_goal_session decision=skip`);
+                this.markStepDone(goal, latestAudioStep, '[DEDUP] áudio já entregue nesta sessão');
+                goal = this.goalStore.getById(goal.id)!;
+            } else {
+                hasAudioDelivery = true;
+                const audioResult = await this.executeStep(
+                    goal, latestAudioStep, channelContext, totalCycles, state,
+                    undefined, () => sentArtifacts.has(audioDeliveredKey),
+                );
+                goal = this.goalStore.getById(goal.id)!;
+                const audioOk = audioResult.outcome === 'success';
+                log.info(`[DEFERRED-SEND] goal=${goal.id} artifact="${audioDeliveredKey}" result=${audioResult.outcome}`);
+                if (audioOk) {
+                    this.markStepDone(goal, latestAudioStep, audioResult.output ?? '', 'skip');
+                    goal = this.goalStore.getById(goal.id)!;
+                    trackArtifact(audioDeliveredKey);
+                    goal = this.goalStore.getById(goal.id)!;
+                    log.info(`[DELIVERY-REGISTRY] artifact="${audioDeliveredKey}" goal=${goal.id} status=delivered`);
+                } else {
+                    failedSends++;
+                    if (audioResult.blocker) {
+                        this.goalStore.recordBlocker(goal.id, audioResult.blocker);
+                        goal = this.goalStore.getById(goal.id)!;
+                    }
+                }
+            }
+        }
+        const totalDeliveries = deferredSends.length + (hasAudioDelivery ? 1 : 0);
+        // FIX #2: não marcar goal como completed se algum envio (documento ou áudio) falhou
+        const allSendsOk = totalDeliveries === 0 || failedSends === 0;
         const deliveredArtifacts = deferredSends
             .filter((_, i) => i < deferredSends.length - failedSends)
             .map(s => String(s.toolArgs?.file_path ?? '(unknown)'));
-        log.info(`[GOAL-COMPLETE-CHECK] goal=${goal.id} validation_ok=true all_sends_ok=${allSendsOk} deferred_sends=${deferredSends.length} failed_sends=${failedSends} final_state=${allSendsOk ? 'completed' : 'failed'}`);
+        log.info(`[GOAL-COMPLETE-CHECK] goal=${goal.id} validation_ok=true all_sends_ok=${allSendsOk} deferred_sends=${totalDeliveries} failed_sends=${failedSends} final_state=${allSendsOk ? 'completed' : 'failed'}`);
 
         // FIX E: [DELIVERY-DECISION] — documenta a decisão de encerramento
         log.info(
@@ -1741,17 +1804,19 @@ export class GoalExecutionLoop {
         log.info(
             `[GOAL-SATISFACTION] goal=${goal.id}` +
             ` achieved=true` +
-            ` artifacts=${deferredSends.length}` +
-            ` delivered=${deferredSends.length - failedSends}` +
+            ` artifacts=${totalDeliveries}` +
+            ` delivered=${totalDeliveries - failedSends}` +
             ` remaining_steps=0` +
             ` reason=${allSendsOk ? 'artifact_delivered' : 'delivery_failed'}`
         );
 
         if (!allSendsOk) {
             this.goalStore.setStatus(goal.id, 'failed');
-            const deliveryNote = failedSends === deferredSends.length
-                ? 'Objetivo validado, mas nenhum arquivo pôde ser entregue ao usuário. Verifique o workspace.'
-                : `Objetivo validado, mas ${failedSends} de ${deferredSends.length} arquivo(s) não foram entregues.`;
+            const deliveryNote = deferredSends.length === 0 && hasAudioDelivery
+                ? 'Objetivo validado, mas o áudio não pôde ser entregue ao usuário.'
+                : failedSends === totalDeliveries
+                    ? 'Objetivo validado, mas nenhum arquivo pôde ser entregue ao usuário. Verifique o workspace.'
+                    : `Objetivo validado, mas ${failedSends} de ${totalDeliveries} entrega(s) não foram concluídas.`;
             // O goal já foi validado (achieved=true — é POR ISSO que chegamos aqui) ANTES de
             // qualquer send_document ser tentado. Uma falha de entrega de arquivo é um fato sobre
             // o ANEXO, não sobre a resposta — descartar o conteúdo já validado e substituí-lo pela
@@ -2300,14 +2365,15 @@ export class GoalExecutionLoop {
                 event: 'cycle_start',
             });
 
-            const pendingStep = this.getPendingSteps(currentGoal.currentPlan)[0];
+            const allPending = this.getPendingSteps(currentGoal.currentPlan);
+            const pendingStep = allPending.find(s => s.toolName !== 'send_document' && s.toolName !== 'send_audio') ?? allPending[0];
 
-            // Fix #1: considera o plano "pronto para validar" quando todos os steps
-            // pendentes são send_document. A validação ocorre ANTES da entrega —
-            // artefatos só são enviados ao usuário após achieved=true.
+            // Fix #1 + UX Fase 3.2: considera o plano "pronto para validar" quando todos os steps
+            // pendentes são entregas finais (send_document ou send_audio). A validação ocorre ANTES
+            // da entrega — documentos e áudio só são enviados ao usuário após achieved=true.
             const readyToValidate = !pendingStep || (
-                pendingStep.toolName === 'send_document' &&
-                this.getPendingSteps(currentGoal.currentPlan).every(s => s.toolName === 'send_document')
+                (pendingStep.toolName === 'send_document' || pendingStep.toolName === 'send_audio') &&
+                allPending.every(s => s.toolName === 'send_document' || s.toolName === 'send_audio')
             );
 
             if (readyToValidate) {
@@ -2529,10 +2595,11 @@ export class GoalExecutionLoop {
             // Evita que o LLM chame send_document N vezes para o mesmo arquivo.
             const deferredSendArgsMap = new Map<string, Record<string, unknown>>();
             const deferredSendArgs: Array<Record<string, unknown>> = []; // view do Map (populado em sync)
+            const deferredAudioArgsRef: { current?: Record<string, unknown> } = {};
 
             const agentloopResult = await this.dispatchAgentloopStep(
                 goal, step, channelContext, cycle, state, startMs,
-                deferredSendArgsMap, deferredSendArgs, onArtifactDelivered, isAudioAlreadySent,
+                deferredSendArgsMap, deferredSendArgs, onArtifactDelivered, isAudioAlreadySent, deferredAudioArgsRef,
             );
             if (agentloopResult.earlyReturn) return agentloopResult.cycleResult;
             if (agentloopResult.toolResult.success && agentloopResult.toolResult.output) {
@@ -2548,6 +2615,7 @@ export class GoalExecutionLoop {
                 agentloopSubToolWrites: agentloopResult.agentloopSubToolWrites,
                 agentloopAlteracoes: agentloopResult.agentloopAlteracoes,
                 deferredSendArgs,
+                deferredAudioArgs: deferredAudioArgsRef.current,
             });
 
         } catch (err) {
@@ -2841,6 +2909,7 @@ export class GoalExecutionLoop {
         deferredSendArgs: Array<Record<string, unknown>>,
         onArtifactDelivered?: (filePath: string) => void,
         isAudioAlreadySent?: () => boolean,
+        deferredAudioArgsRef?: { current?: Record<string, unknown> },
     ): Promise<
         | { earlyReturn: true; cycleResult: CycleResult }
         | {
@@ -2978,6 +3047,10 @@ export class GoalExecutionLoop {
                             ` source=delivery_guard_callback`
                         );
                     }
+                },
+                deferSendAudio: (args) => {
+                    if (deferredAudioArgsRef) deferredAudioArgsRef.current = args;
+                    log.info('[DELIVERY-REGISTRY] artifact="__send_audio__" status=deferred_registered');
                 },
                 isAudioAlreadySent: () => isAudioAlreadySent?.() ?? false,
             },
@@ -3140,6 +3213,7 @@ export class GoalExecutionLoop {
             agentloopSubToolWrites?: string[];
             agentloopAlteracoes?: string[];
             deferredSendArgs: Array<Record<string, unknown>>;
+            deferredAudioArgs?: Record<string, unknown>;
         },
     ): CycleResult {
         const { stepMutations, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolFailures, agentloopSubToolWrites, deferredSendArgs } = opts;
@@ -3196,6 +3270,9 @@ export class GoalExecutionLoop {
         }
 
         const cycleResult = this.evaluator.evaluate(goal, step, toolResult);
+        if (opts.deferredAudioArgs) {
+            cycleResult.deferredAudio = opts.deferredAudioArgs;
+        }
         // FIX C: propaga sends diferidos capturados do AgentLoop para o loop principal
         if (deferredSendArgs.length > 0) {
             cycleResult.deferredSends = deferredSendArgs;
@@ -5287,7 +5364,36 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
             seen.add(k);
             dedupedReversed.push(candidates[i]);
         }
-        return dedupedReversed.reverse();
+        const docs = dedupedReversed.reverse();
+
+        // UX Fase 3.2: preserva também o send_audio adiado mais recente (se ainda não entregue
+        // e se o plano novo não trouxe um novo send_audio).
+        const audioJaNoPlano = newPlan.some(s => s.toolName === 'send_audio');
+        const audioJaEntregue = sentArtifacts.includes('__send_audio_delivered__');
+        if (!audioJaNoPlano && !audioJaEntregue) {
+            const pendingAudios = previousPlan.filter(s => s.toolName === 'send_audio' && s.status === 'pending' && !!s.originStepId);
+            if (pendingAudios.length > 0) {
+                return [...docs, pendingAudios[pendingAudios.length - 1]];
+            }
+        }
+        return docs;
+    }
+
+    /**
+     * Remove steps `send_audio` ainda `pending` (independentemente de `originStepId`),
+     * preservando steps `completed`, para que um replan ou nova chamada substitua o áudio
+     * pendente anterior pela versão mais recente.
+     */
+    static reconcileDeferredAudio(plan: PlanStep[], _newAudioStep?: PlanStep): { remaining: PlanStep[]; supersededCount: number } {
+        let supersededCount = 0;
+        const remaining = plan.filter(s => {
+            if (s.status === 'pending' && s.toolName === 'send_audio') {
+                supersededCount++;
+                return false;
+            }
+            return true;
+        });
+        return { remaining, supersededCount };
     }
 
     static producedArtifactPaths(attempts: GoalAttempt[]): string[] {
