@@ -50,8 +50,18 @@ const INSTRUCAO_DE_DESFAZER_COFRE = /\/segredo_apagar\b/i;
  * Até 6 palavras entre o rótulo e o verbo/sinal. O verbo é procurado depois de ESPAÇO, não de `\b`: sem o modo unicode,
  * `\b` não vê fronteira antes de "é" — achado na validação real de 14/10/2026 (a frase acima passou em claro).
  * `:(?!\/\/)` evita partir URLs (`http://`, `https://`) no `:` do esquema quando aparecem após um rótulo (S497).
+ * Uma pontuação de fim de frase logo depois do rótulo não o encerra: "errei a senha. A certa é X" (ADR-057, etapa 4 com o
+ * Qwen4, 15/12/2026 — a resposta à pergunta pela senha ficou em claro no histórico e no log).
  */
-const VALOR_ROTULADO = /\b(?:senhas?|password|passwd|pwd|contrase(?:ñ|n)as?|claves?|chaves?|token|api[ _-]?key|secret)\b(?:\s+[^\s:=]+){0,6}?(?:\s*(?::(?!\/\/)|=)|\s+(?:é|e|is|es|será|são|son))\s*["'`]?([^\s"'`]{6,})/gi;
+const VALOR_ROTULADO = /\b(?:senhas?|password|passwd|pwd|contrase(?:ñ|n)as?|claves?|chaves?|token|api[ _-]?key|secret)\b[.,;!?]?(?:\s+[^\s:=]+){0,6}?(?:\s*(?::(?!\/\/)|=)|\s+(?:é|e|is|es|será|são|son))\s*["'`]?([^\s"'`]{6,})/gi;
+
+/**
+ * Depois que o assistente pediu a credencial, o rótulo vem da pergunta: "a certa é X", "nova: X", "it is X". Só o valor depois
+ * de verbo ou sinal, e só com cara de senha — "o usuário é teste" e prosa sem valor continuam fora (ADR-057, etapa 4). O "e"
+ * sem acento fica de fora aqui: sem rótulo na própria frase, ele é quase sempre a conjunção. O sinal precisa de espaço (": X",
+ * " = X"): colado, ":" e "=" são de endereço e de parâmetro (`127.0.0.1:4533/rest`, `?size=500`), não de resposta.
+ */
+const VALOR_APOS_VERBO_NA_RESPOSTA = /(?:(?:^|\s)(?:é|is|es|será|son)\s+|:\s+|\s=\s*)["'`]?([^\s"'`]{6,})/gi;
 
 /**
  * "senha 123456789", "password Xy9!q2w3e": o rótulo seguido direto do valor, sem sinal nem verbo (S458 — achado de 22/10/2026,
@@ -241,6 +251,10 @@ export function detectarSegredos(texto: string, contexto: ContextoDaEntrada = {}
         }
     }
     if (pedidaAgora) {
+        for (const m of texto.matchAll(VALOR_APOS_VERBO_NA_RESPOSTA)) {
+            const v = semPontuacaoNoFim(m[1]);
+            if (!/<SEGREDO:/.test(v) && temCaraDeSenha(v)) achados.add(v);
+        }
         // Só a resposta INTEIRA: a senha de app no meio de uma frase sem palavra de credencial continua ambígua ("esta casa fica
         // logo ali" tem o mesmo formato).
         const sozinho = semAspasNasPontas(semPontuacaoNoFim(texto.trim()));

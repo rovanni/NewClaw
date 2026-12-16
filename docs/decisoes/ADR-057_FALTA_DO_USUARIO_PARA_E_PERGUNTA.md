@@ -171,6 +171,34 @@ Não muda: `suficiencia_do_pedido`, `GoalPlanner`, `saida_contra_evidencia`.
 - Teste `S524`: no código anterior, o mesmo caso dava 3 replanejamentos (`goal_incomplete` ×3), 4 chamadas ao juiz e goal
   `failed`; agora, 0 replanejamentos, 1 chamada ao juiz e 1 pergunta.
 
+## Etapa 4 — instância isolada com modelo real (15/12/2026)
+
+Qwen4 35B-A3B local (llama-server direto, porta 8080, sem nuvem e sem fechar o Ollama da produção); instância própria
+(porta, `data`, workspace separados), modo SAFE, `LIMITE_DO_OBJETIVO_MIN=10`; um Navidrome falso local (API Subsonic) que
+responde `status=failed`, código 40, a qualquer senha que não seja a certa. As aprovações do modo SAFE foram dadas pelo
+endpoint do painel (`/api/chat/auth-decision`), só para chamadas ao servidor falso.
+
+- Pedido com a senha errada: o cofre guardou a senha (`<SEGREDO:senha_1>`); 3 chamadas ao servidor, todas com código 40.
+  O juiz `conclusao_do_objetivo` reprovou ("todas as chamadas … falharam com erro 40") e preencheu `falta_do_usuario`
+  ("credenciais válidas para a API Subsonic…"). O goal foi a `blocked` com `context_insufficient` e `pergunta_pendente`,
+  **sem replanejar**, e o usuário recebeu a pergunta escrita pelo juiz, em pt-BR, sem repetir a senha. O painel mostrou
+  `aguardando_resposta`. 11 chamadas ao modelo até a pergunta (contra 14 ciclos e ~85 chamadas no caso real).
+- Lembrete: saiu uma vez, exatamente na metade da janela (5 min depois), e entrou no histórico da conversa.
+- Resposta "Desculpa, errei a senha. A certa é certa456, mesmo usuário teste.": o veredito "responde ao esclarecimento"
+  retomou o **mesmo** goal, com um replano `user_supplement` que leva a pergunta e a resposta. Depois disso, um replano
+  normal por erro real de ferramenta (script PowerShell com sintaxe errada) e o goal terminou `completed` com as 3 músicas;
+  `pergunta_pendente` limpa. 10 chamadas ao modelo depois da resposta.
+- Corrigido com o resultado: o log `[GOAL-LIFECYCLE] state=replanning` saía antes do desvio e dizia "replanejando" num goal
+  que parou; agora só sai quando há replano.
+- **Achado e corrigido (decisão da operadora: neste PR):** a senha da resposta (`certa456`) **não** foi para o cofre — o
+  cofre reconheceu "senha: X" na primeira mensagem, mas não "errei a senha. A certa é X". Ela ficou em texto no histórico da
+  conversa e no log. O fluxo desta ADR convida exatamente essa resposta curta a uma pergunta por senha. Duas causas em
+  `shared/segredos.ts`, que continua determinístico (perguntar ao modelo se é senha já seria o vazamento — ADR-019): o ponto
+  logo depois do rótulo encerrava o `VALOR_ROTULADO`; e, com a senha acabada de pedir, só a resposta inteira contava. Agora a
+  pontuação depois do rótulo não o encerra, e, depois do pedido, o valor com cara de senha que vem após verbo ou sinal
+  ("a certa é X", "nova: X") vai ao cofre. Sinal colado (`:4533`, `?size=500`) e valor sem cara de senha ("o usuário é
+  teste") continuam fora. `S524-6` reprova o código anterior (4 casos) e passa agora; S395/S441/S458/S459/S460/S497 verdes.
+
 ## Achados ao lado (não entram nesta ADR)
 
 - `GoalEvaluator` classifica `unauthorized|forbidden|403` por regex como `missing_permission` → `needs_auth`. Isso pede
