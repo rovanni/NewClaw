@@ -1048,27 +1048,32 @@ export class GoalExecutionLoop {
             trackArtifact(String(step.toolArgs.file_path));
         }
         // FIX C + P3-DEDUP: injeta sends diferidos do AgentLoop como steps pendentes.
-        // Deduplicação adicional: garante que o mesmo file_path não entre duas vezes
-        // no plano mesmo que a dedup no callback tenha falhado (defesa em profundidade).
+        // Deduplicação por identidade lógica: evita enviar duas vezes o mesmo artefato
+        // (ex.: tmp/arquivo.md → arquivo.md) e substitui versões pendentes anteriores.
         if (cycleResult.deferredSends && cycleResult.deferredSends.length > 0) {
-            const existingPendingSendPaths = new Set(
-                this.getPendingSteps(goal.currentPlan, 'send_document')
-                    .map(s => String(s.toolArgs?.file_path ?? s.toolArgs?.path ?? ''))
-            );
-            const dedupedSends: typeof cycleResult.deferredSends = [];
+            const latestByLogicalKey = new Map<string, Record<string, unknown>>();
+            const latestKeyOrder: string[] = [];
             for (const sendArgs of cycleResult.deferredSends) {
                 const fp = String(sendArgs['file_path'] ?? sendArgs['path'] ?? '');
-                const key = fp || JSON.stringify(sendArgs);
-                if (existingPendingSendPaths.has(key) || sentArtifacts.has(fp)) {
+                const key = GoalExecutionLoop.logicalArtifactKey(fp) || JSON.stringify(sendArgs);
+                if (!latestByLogicalKey.has(key)) latestKeyOrder.push(key);
+                latestByLogicalKey.set(key, sendArgs);
+            }
+            const dedupedSends: typeof cycleResult.deferredSends = [];
+            let skippedAlreadySent = 0;
+            for (const key of latestKeyOrder) {
+                const sendArgs = latestByLogicalKey.get(key)!;
+                const fp = String(sendArgs['file_path'] ?? sendArgs['path'] ?? '');
+                if (fp && GoalExecutionLoop.hasLogicalArtifact(sentArtifacts, fp)) {
+                    skippedAlreadySent++;
                     log.info(
                         `[DELIVERY-DEDUP] artifact="${fp}"` +
                         ` reason=duplicate_in_plan_injection` +
-                        ` existing_delivery=${sentArtifacts.has(fp) ? 'already_sent' : 'pending_step'}` +
+                        ` existing_delivery=already_sent` +
                         ` decision=skip`
                     );
                 } else {
                     dedupedSends.push(sendArgs);
-                    existingPendingSendPaths.add(key);
                 }
             }
             if (dedupedSends.length > 0) {
@@ -1082,28 +1087,24 @@ export class GoalExecutionLoop {
                     originStepId: step.id,
                 }));
                 // RECONCILIAÇÃO: uma nova tentativa do MESMO pendingStep (retry após
-                // SEMANTIC-MISMATCH/partial) supera qualquer send_document ainda
-                // pendente injetado por uma tentativa ANTERIOR do mesmo step — evita
-                // que retries sucessivos (cada um com um file_path novo) acumulem
-                // envios concorrentes pro mesmo objetivo lógico. Achado real:
-                // goal_1784200808912_vw8fu, 16/07/2026 — 3 .pptx enviados pra 1
-                // pedido de "mudar as cores", cada retry do mesmo step injetando seu
-                // próprio deferred send sem cancelar o anterior. Só afeta sends AINDA
-                // NÃO despachados (pending); um DELIVERY-GUARD já enviado de verdade
-                // (sentArtifacts) é irretratável e fica fora deste escopo.
+                // SEMANTIC-MISMATCH/partial) ou de outro step após replan supera qualquer
+                // send_document ainda pendente para a mesma origem ou mesmo artefato lógico.
                 const supersededPaths: string[] = [];
-                const planWithoutSuperseded = goal.currentPlan.filter(s => {
+                const planWithoutSameOrigin = goal.currentPlan.filter(s => {
                     const superseded = s.status === 'pending'
                         && s.toolName === 'send_document'
                         && s.originStepId === step.id;
                     if (superseded) supersededPaths.push(String(s.toolArgs?.file_path ?? s.toolArgs?.path ?? ''));
                     return !superseded;
                 });
+                const { remaining: planWithoutSuperseded, supersededPaths: supersededByArtifact } =
+                    GoalExecutionLoop.filterSupersededByLogicalArtifact(planWithoutSameOrigin, newSendSteps);
+                supersededPaths.push(...supersededByArtifact);
                 if (supersededPaths.length > 0) {
                     log.info(
                         `[AGENTLOOP-SEND-SUPERSEDE] goal=${goal.id} step=${step.id}` +
                         ` superseded="${supersededPaths.join(',')}"` +
-                        ` reason=same_origin_step_retry`
+                        ` reason=same_origin_or_logical_artifact`
                     );
                 }
                 const updatedPlan = [...planWithoutSuperseded, ...newSendSteps];
@@ -1127,7 +1128,7 @@ export class GoalExecutionLoop {
                 log.info(
                     `[AGENTLOOP-SEND] goal=${goal.id} step=${step.id}` +
                     ` deferred_injected=0` +
-                    ` deferred_skipped=${cycleResult.deferredSends.length}` +
+                    ` deferred_skipped=${skippedAlreadySent || cycleResult.deferredSends.length}` +
                     ` reason=all_duplicates`
                 );
             }
@@ -1628,7 +1629,7 @@ export class GoalExecutionLoop {
                 const { resolved: requestedResolved } = resolvePath(filePath);
                 if (!fs.existsSync(requestedResolved)) {
                     const candidates = (validation.artifactPaths ?? [])
-                        .filter(p => p !== filePath && !sentArtifacts.has(p) && fs.existsSync(resolvePath(p).resolved));
+                        .filter(p => p !== filePath && !GoalExecutionLoop.hasLogicalArtifact(sentArtifacts, p) && fs.existsSync(resolvePath(p).resolved));
                     if (candidates.length === 1) {
                         log.warn(
                             `[SEND-PATH-CORRECTED] goal=${goal.id}` +
@@ -1665,7 +1666,7 @@ export class GoalExecutionLoop {
                         // do problema, não deveria continuar restringindo a busca pela correção.
                         const evidencePath = resolveArtifactPathFromEvidence(goal, String(sendStep.description ?? ''))
                             ?? resolveArtifactPathFromEvidence(goal, '');
-                        if (evidencePath && evidencePath !== filePath && !sentArtifacts.has(evidencePath) && fs.existsSync(resolvePath(evidencePath).resolved)) {
+                        if (evidencePath && evidencePath !== filePath && !sentArtifacts.has(evidencePath) && fs.existsSync(resolvePath(evidencePath).resolved) && !GoalExecutionLoop.hasLogicalArtifact(sentArtifacts, evidencePath)) {
                             log.warn(
                                 `[SEND-PATH-CORRECTED] goal=${goal.id}` +
                                 ` requested="${filePath}"` +
@@ -1678,8 +1679,8 @@ export class GoalExecutionLoop {
                     }
                 }
             }
-            // Defesa em profundidade: skip se já enviado nesta sessão de goal
-            if (filePath && sentArtifacts.has(filePath)) {
+            // Defesa em profundidade: skip se já enviado nesta sessão de goal (mesmo artefato lógico)
+            if (filePath && GoalExecutionLoop.hasLogicalArtifact(sentArtifacts, filePath)) {
                 log.info(
                     `[DELIVERY-DEDUP] goal=${goal.id}` +
                     ` artifact="${filePath}"` +
@@ -2936,14 +2937,20 @@ export class GoalExecutionLoop {
             deliveryTracking: {
                 deferSendDocument: (args) => {
                     const fp = String(args['file_path'] ?? args['path'] ?? '');
-                    const key = fp || JSON.stringify(args);
+                    const key = GoalExecutionLoop.logicalArtifactKey(fp) || JSON.stringify(args);
                     if (deferredSendArgsMap.has(key)) {
+                        const prev = deferredSendArgsMap.get(key)!;
+                        const idx = deferredSendArgs.indexOf(prev);
+                        if (idx !== -1) deferredSendArgs[idx] = args;
+                        else deferredSendArgs.push(args);
+                        deferredSendArgsMap.set(key, args);
                         log.info(
                             `[DELIVERY-DEDUP] artifact="${fp}"` +
                             ` reason=duplicate_defer_in_agentloop` +
                             ` existing_delivery=pending` +
-                            ` decision=skip`
+                            ` decision=replace_pending`
                         );
+                        if (fp) channelContext.registroDoTurno?.arquivoPronto(fp);
                         return;
                     }
                     deferredSendArgsMap.set(key, args);
@@ -2953,7 +2960,8 @@ export class GoalExecutionLoop {
                     if (fp) channelContext.registroDoTurno?.arquivoPronto(fp);
                 },
                 isDeferredArtifact: (filePath: string) => {
-                    return deferredSendArgsMap.has(filePath);
+                    const key = GoalExecutionLoop.logicalArtifactKey(filePath);
+                    return (key ? deferredSendArgsMap.has(key) : false) || deferredSendArgsMap.has(filePath);
                 },
                 // CORREÇÃO 1: recebe notificação do DELIVERY-GUARD quando ele entrega
                 // um artefato diretamente (sem passar pelo deferSendDocument).
@@ -5196,19 +5204,90 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         return goal;
     }
 
+    private static readonly STAGING_DIRS = new Set(['', '.', 'tmp', 'temp', 'scratch', 'drafts', 'out', 'output']);
+
+    /**
+     * Identidade lógica de um artefato para deduplicação de entregas:
+     * - Arquivos na raiz do workspace ou em diretórios de staging diretos (tmp, temp, scratch, drafts, out, output)
+     *   compartilham a chave `staging:<basename>` (ex.: tmp/relatorio.md e relatorio.md são o mesmo artefato lógico).
+     * - Arquivos em subpastas semânticas (ex.: cliente_a/relatorio.md vs cliente_b/relatorio.md, tmp/a/x.md vs tmp/b/x.md)
+     *   ou fora do workspace mantêm a identidade por caminho completo normalizado (`path:<resolved>`), evitando colisões.
+     */
+    static logicalArtifactKey(rawPath: string): string {
+        const trimmed = (rawPath ?? '').trim();
+        if (!trimmed) return '';
+        if (/^__[a-z0-9_]+__$/i.test(trimmed)) return trimmed;
+        const resolved = resolvePath(trimmed).resolved;
+        const workspaceRoot = resolvePath('.').resolved;
+        const rel = path.relative(workspaceRoot, resolved).replace(/\\/g, '/');
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+            const lastSlash = rel.lastIndexOf('/');
+            const dir = lastSlash === -1 ? '' : rel.slice(0, lastSlash).toLowerCase();
+            const base = (lastSlash === -1 ? rel : rel.slice(lastSlash + 1)).toLowerCase();
+            if (GoalExecutionLoop.STAGING_DIRS.has(dir)) {
+                return `staging:${base}`;
+            }
+        }
+        const normalized = resolved.replace(/\\/g, '/');
+        return `path:${process.platform === 'win32' ? normalized.toLowerCase() : normalized}`;
+    }
+
+    static hasLogicalArtifact(artifacts: Iterable<string>, rawPath: string): boolean {
+        const target = GoalExecutionLoop.logicalArtifactKey(rawPath);
+        if (!target) return false;
+        const targetIsSentinel = /^__[a-z0-9_]+__$/i.test(rawPath.trim());
+        for (const item of artifacts) {
+            if (!item) continue;
+            if (/^__[a-z0-9_]+__$/i.test(item) && !targetIsSentinel) continue;
+            if (GoalExecutionLoop.logicalArtifactKey(item) === target) return true;
+        }
+        return false;
+    }
+
+    static filterSupersededByLogicalArtifact(plan: PlanStep[], newSendSteps: PlanStep[]): { remaining: PlanStep[]; supersededPaths: string[] } {
+        const newKeys = new Set(
+            newSendSteps
+                .map(s => GoalExecutionLoop.logicalArtifactKey(String(s.toolArgs?.file_path ?? s.toolArgs?.path ?? '')))
+                .filter(Boolean)
+        );
+        if (newKeys.size === 0) return { remaining: plan, supersededPaths: [] };
+        const supersededPaths: string[] = [];
+        const remaining = plan.filter(s => {
+            if (s.status !== 'pending' || s.toolName !== 'send_document') return true;
+            const fp = String(s.toolArgs?.file_path ?? s.toolArgs?.path ?? '');
+            const key = GoalExecutionLoop.logicalArtifactKey(fp);
+            if (key && newKeys.has(key)) {
+                supersededPaths.push(fp);
+                return false;
+            }
+            return true;
+        });
+        return { remaining, supersededPaths };
+    }
+
     static pendingDeferredSends(previousPlan: PlanStep[], newPlan: PlanStep[], sentArtifacts: readonly string[]): PlanStep[] {
         const key = (s: PlanStep) => {
             const raw = String(s.toolArgs?.file_path ?? s.toolArgs?.path ?? '');
-            return raw ? resolvePath(raw).resolved : '';
+            return raw ? GoalExecutionLoop.logicalArtifactKey(raw) : '';
         };
         const jaNoPlanoNovo = new Set(newPlan.filter(s => s.toolName === 'send_document').map(key).filter(Boolean));
-        const entregues = new Set(sentArtifacts.map(p => resolvePath(p).resolved));
+        const entregues = new Set(sentArtifacts.map(p => GoalExecutionLoop.logicalArtifactKey(p)).filter(Boolean));
         // Só o envio ADIADO pelo agente (injetado com `originStepId` — a etapa que decidiu enviar). Um send_document
         // que o PLANEJADOR pôs no plano é estratégia, e o planejador pode trocá-la: produção, 07/10 12:37 — o envio
         // planejado de um arquivo de nome antigo (questoes_..._tc_so.md, de 06/10) foi mantido num replan enquanto o
         // agente gravava o arquivo do dia com outro nome — risco de enviar o arquivo de ontem (issue 065f, ajuste).
-        return previousPlan.filter(s => s.toolName === 'send_document' && s.status === 'pending' && !!s.originStepId
+        const candidates = previousPlan.filter(s => s.toolName === 'send_document' && s.status === 'pending' && !!s.originStepId
             && key(s) !== '' && !jaNoPlanoNovo.has(key(s)) && !entregues.has(key(s)));
+        // Mantém apenas a versão mais recente (última) de cada artefato lógico ainda pendente.
+        const seen = new Set<string>();
+        const dedupedReversed: PlanStep[] = [];
+        for (let i = candidates.length - 1; i >= 0; i--) {
+            const k = key(candidates[i]);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            dedupedReversed.push(candidates[i]);
+        }
+        return dedupedReversed.reverse();
     }
 
     static producedArtifactPaths(attempts: GoalAttempt[]): string[] {
