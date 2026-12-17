@@ -175,6 +175,12 @@ export interface PlanStep {
      * 16/07/2026 — 3 arquivos .pptx enviados pra 1 pedido de "mudar as cores", um por retry).
      */
     originStepId?: string;
+    /**
+     * S529 (17/12/2026, D1): etapa do agente INSERIDA por `sanitizePlanSteps` antes de um `send_audio` para escrever o
+     * texto que ele fala. Ela só escreve a resposta (o envio é o passo seguinte), por isso não é obrigada a chamar
+     * ferramenta. Marca estrutural: uma etapa que o planejador escreveu, mesmo alimentando o áudio, não a tem.
+     */
+    escreveOTextoDoAudio?: boolean;
 }
 
 // ── Attempts ─────────────────────────────────────────────────────────────────

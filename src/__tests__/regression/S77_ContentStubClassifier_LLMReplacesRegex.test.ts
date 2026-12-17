@@ -27,6 +27,11 @@
  * (async + troca de parâmetro), loop/GoalPlanner.ts, loop/RiskAnalyzer.ts (constroem/injetam
  * o classificador; parsePlanResponse() virou async).
  *
+ * S529 (17/12/2026): os casos S77-1..6 usavam send_audio como veículo. Desde a D1 (opção A), todo send_audio com texto
+ * do planejador ganha uma etapa do agente antes do envio e não passa mais por este classificador (S529.9). O veículo
+ * passou a ser write.content, que segue no classificador — a intenção do teste (LLM decide, falha fechada, vazio sem
+ * chamar o LLM, estrutural primeiro) é a mesma.
+ *
  * Execução: npx ts-node src/__tests__/regression/S77_ContentStubClassifier_LLMReplacesRegex.test.ts
  */
 
@@ -79,7 +84,7 @@ console.log('\n=== S77-1 [runtime] — makeContentStubClassifier: LLM responde i
 {
     const classifier = makeContentStubClassifier(makeFakeProviderFactory(() => '{"isStub": true, "reason": "descreve o processo, não o resultado"}', () => vereditoMolde(true, 'descreve o processo, não o resultado')));
     const rawSteps = [
-        { id: 'step_1', toolName: 'send_audio', toolArgs: { text: 'qualquer coisa que o LLM decidiu classificar como stub' }, description: 'Enviar áudio' },
+        { id: 'step_1', toolName: 'write', toolArgs: { path: 'tmp/relatorio.md', content: 'qualquer coisa que o LLM decidiu classificar como stub' }, description: 'Gravar o relatório' },
     ];
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, '[TEST]', fakeDetectMissingRequiredArgs, classifier);
     const step = result.steps[0];
@@ -92,11 +97,11 @@ console.log('\n=== S77-2 [runtime] — LLM responde isStub=false → sanitizePla
 {
     const classifier = makeContentStubClassifier(makeFakeProviderFactory(() => '{"isStub": false, "reason": "conteúdo real e completo"}', () => vereditoMolde(false, 'conteúdo real e completo')));
     const rawSteps = [
-        { id: 'step_1', toolName: 'send_audio', toolArgs: { text: 'Olá! Aqui está a previsão real do tempo para hoje: céu limpo, 25 graus.' }, description: 'Enviar áudio' },
+        { id: 'step_1', toolName: 'write', toolArgs: { path: 'tmp/relatorio.md', content: 'Olá! Aqui está a previsão real do tempo para hoje: céu limpo, 25 graus.' }, description: 'Gravar o relatório' },
     ];
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, '[TEST]', fakeDetectMissingRequiredArgs, classifier);
     const step = result.steps[0];
-    assert(step.toolName === 'send_audio', 'step permanece send_audio quando o classificador LLM diz isStub=false', step);
+    assert(step.toolName === 'write', 'step permanece write quando o classificador LLM diz isStub=false', step);
     assert(result.mutations.length === 0, 'nenhuma mutation registrada para conteúdo aprovado', result.mutations);
 }
 
@@ -108,7 +113,7 @@ console.log('\n=== S77-3 [runtime — fail-closed] — erro de rede/timeout do L
     } as unknown as import('../../core/ProviderFactory').ProviderFactory;
     const classifier = makeContentStubClassifier(throwingProviderFactory);
     const rawSteps = [
-        { id: 'step_1', toolName: 'send_audio', toolArgs: { text: 'texto legítimo, mas o LLM classificador está fora do ar agora' }, description: 'Enviar áudio' },
+        { id: 'step_1', toolName: 'write', toolArgs: { path: 'tmp/relatorio.md', content: 'texto legítimo, mas o LLM classificador está fora do ar agora' }, description: 'Gravar o relatório' },
     ];
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, '[TEST]', fakeDetectMissingRequiredArgs, classifier);
     const step = result.steps[0];
@@ -119,7 +124,7 @@ console.log('\n=== S77-4 [runtime — fail-closed] — resposta do LLM sem JSON 
 {
     const classifier = makeContentStubClassifier(makeFakeProviderFactory(() => 'desculpe, não entendi o pedido'));
     const rawSteps = [
-        { id: 'step_1', toolName: 'send_audio', toolArgs: { text: 'texto legítimo, mas o LLM devolveu prosa em vez de JSON' }, description: 'Enviar áudio' },
+        { id: 'step_1', toolName: 'write', toolArgs: { path: 'tmp/relatorio.md', content: 'texto legítimo, mas o LLM devolveu prosa em vez de JSON' }, description: 'Gravar o relatório' },
     ];
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, '[TEST]', fakeDetectMissingRequiredArgs, classifier);
     assert(result.steps[0].toolName === undefined, 'FAIL-CLOSED: resposta sem JSON válido também converte para AgentLoop', result.steps[0]);
@@ -130,7 +135,7 @@ console.log('\n=== S77-5 [runtime] — conteúdo vazio/quase vazio é rejeitado 
     let llmCalled = false;
     const classifier = makeContentStubClassifier(makeFakeProviderFactory(() => { llmCalled = true; return '{"isStub": false, "reason": "x"}'; }));
     const rawSteps = [
-        { id: 'step_1', toolName: 'send_audio', toolArgs: { text: '  ' }, description: 'Enviar áudio' },
+        { id: 'step_1', toolName: 'write', toolArgs: { path: 'tmp/relatorio.md', content: '  ' }, description: 'Gravar o relatório' },
     ];
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, '[TEST]', fakeDetectMissingRequiredArgs, classifier);
     assert(result.steps[0].toolName === undefined, 'texto vazio/whitespace é rejeitado', result.steps[0]);
@@ -143,7 +148,7 @@ console.log('\n=== S77-6 [estrutural] — a checagem estrutural (sawDataProducin
     const classifier = makeContentStubClassifier(makeFakeProviderFactory(() => { llmCalled = true; return '{"isStub": false, "reason": "x"}'; }));
     const rawSteps = [
         { id: 'step_1', toolName: 'weather', toolArgs: { city: 'Belo Horizonte' }, description: 'Buscar previsão' },
-        { id: 'step_2', toolName: 'send_audio', toolArgs: { text: 'Vai fazer sol amanhã, 30 graus.' }, description: 'Enviar áudio' },
+        { id: 'step_2', toolName: 'write', toolArgs: { path: 'tmp/relatorio.md', content: 'Vai fazer sol amanhã, 30 graus.' }, description: 'Gravar o relatório' },
     ];
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, '[TEST]', fakeDetectMissingRequiredArgs, classifier);
     assert(result.steps[1].toolName === undefined, 'step_2 convertido pela checagem estrutural (weather precede)', result.steps[1]);

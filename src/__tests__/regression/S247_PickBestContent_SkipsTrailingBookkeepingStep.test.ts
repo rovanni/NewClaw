@@ -141,7 +141,8 @@ console.log('\n=== S247 — o fix está presente estruturalmente no source ===')
         path.join(process.cwd(), 'src', 'loop', 'GoalExecutionLoop.ts'), 'utf-8'
     );
     assert(
-        /const lastSuccess = \[\.\.\.goal\.attempts\]\.reverse\(\)\s*\n\s*\.find\(a => a\.result === 'success' && \(a\.planGeneration \?\? 0\) === currentGeneration\s*\n\s*&& legivel\(a\.toolName\)\);/.test(loopSource),   // S462: legivel = producesUserReadableText + send_audio
+        // S529 (16/12/2026): a busca mudou para a fonte única `respostaDoObjetivo` (geração vigente já filtrada em `daGeracao`).
+        /const aprovada = daGeracao\.find\(a => a\.result === 'success' && producesUserReadableText\(a\.toolName\)\);/.test(loopSource),
         'o find() de lastSuccess já filtra por segurança-para-entrega-crua, não só por result==="success"',
     );
 }

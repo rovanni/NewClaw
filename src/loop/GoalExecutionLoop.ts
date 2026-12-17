@@ -118,8 +118,14 @@ const SUB_TOOL_ERROR_LIMIT = 500;
  * Fonte única — usada nos dois pontos que gravam `GoalAttempt.output`, para que a regra não
  * volte a divergir entre eles.
  */
+/** S529: o `text` de um send_audio que é só a referência à saída de uma etapa (`{{step_N.output}}`). */
+const REFERENCIA_A_ETAPA = /^\{\{(step_\d+)\.output\}\}$/;
+
 function attemptOutputLimit(toolName: string | undefined): number {
-    return (toolName ?? 'agentloop') === 'agentloop'
+    // `send_audio` devolve o texto entregue (FERRAMENTAS_DE_ENTREGA §4): é entregável, não evidência. Com o corte de 300,
+    // o texto final de um objetivo respondido em áudio saía "…Agora, a playlist" (VPS, 16/12/2026, S529).
+    const nome = toolName ?? 'agentloop';
+    return nome === 'agentloop' || nome === 'send_audio'
         ? ATTEMPT_OUTPUT_DELIVERABLE_LIMIT
         : ATTEMPT_OUTPUT_EVIDENCE_LIMIT;
 }
@@ -1510,7 +1516,7 @@ export class GoalExecutionLoop {
             this.goalStore.setStatus(goal.id, 'failed');
             const explanation = this.gracefulDelivery.buildFailureMessage(goal, state.cognitiveContext);
             await onProgress?.({ goalId: goal.id, cycle: totalCycles, event: 'failed', message: explanation });
-            return { earlyReturn: true, result: this.buildResult(goal, false, totalCycles, totalReplans, explanation) };
+            return { earlyReturn: true, result: this.buildResult(goal, false, totalCycles, totalReplans, explanation, state.saidasCompletas) };
         }
 
 
@@ -1555,7 +1561,7 @@ export class GoalExecutionLoop {
         goal = await this.entregarProntosAntesDaFalha(goal, totalCycles, state);
         const explanation = this.gracefulDelivery.buildFailureMessage(goal, state.cognitiveContext, cycleResult.output);
         await onProgress?.({ goalId: goal.id, cycle: totalCycles, event: 'failed', message: explanation });
-        return { earlyReturn: true, result: this.buildResult(goal, false, totalCycles, totalReplans, explanation) };
+        return { earlyReturn: true, result: this.buildResult(goal, false, totalCycles, totalReplans, explanation, state.saidasCompletas) };
     }
 
     // ── ARCH-020 (Incremento 2): fases do corpo pré-switch de runLoopInternal() ─────────────
@@ -1672,7 +1678,7 @@ export class GoalExecutionLoop {
                     return {
                         action: 'earlyReturn',
                         result: this.buildResult(goal, false, totalCycles, totalReplans,
-                            riskReport.blockReason ?? 'Plano inviável detectado para o marco.'),
+                            riskReport.blockReason ?? 'Plano inviável detectado para o marco.', state.saidasCompletas),
                     };
                 }
                 initialPlan = riskReport.planAdjusted ? riskReport.adjustedPlan : initialPlan;
@@ -1817,7 +1823,21 @@ export class GoalExecutionLoop {
                 this.markStepDone(goal, deferredAudios[i], '[DEDUP] substituído por áudio mais recente');
                 goal = this.goalStore.getById(goal.id)!;
             }
-            const latestAudioStep = deferredAudios[deferredAudios.length - 1];
+            let latestAudioStep = deferredAudios[deferredAudios.length - 1];
+            // D1 (16/12/2026): o áudio fala a MESMA resposta que o texto final mostra — a validada (respostaDoObjetivo).
+            // O texto que o agente pôs no send_audio nunca passou pelo juiz (VPS, 16/12: o juiz recusou 2 de 16 afirmações
+            // do texto e o áudio, outro texto, saiu inteiro). Sem resposta de etapa, fica o texto do próprio passo de áudio,
+            // que também vira a mensagem escrita (S462). Voz e conversão para fala não mudam (send_audio, ADR-044).
+            const textoAnterior = typeof latestAudioStep.toolArgs?.text === 'string' ? latestAudioStep.toolArgs.text : '';
+            const resposta = GoalExecutionLoop.respostaDoObjetivo(goal, GoalExecutionLoop.etapaDoAudio(latestAudioStep), state.saidasCompletas);
+            log.info(`[RESPOSTA-UNICA] goal=${goal.id} step=${latestAudioStep.id} origem=${resposta ? 'resposta_validada' : 'texto_do_passo_de_audio'}` +
+                ` chars=${(resposta ?? textoAnterior).length} texto_do_agente_chars=${textoAnterior.length} substituido=${!!resposta && resposta !== textoAnterior}`);
+            if (resposta && resposta !== textoAnterior) {
+                const comResposta: PlanStep = { ...latestAudioStep, toolArgs: { ...(latestAudioStep.toolArgs ?? {}), text: resposta } };
+                this.goalStore.update(goal.id, { currentPlan: goal.currentPlan.map(s => (s.id === comResposta.id ? comResposta : s)) });
+                goal = this.goalStore.getById(goal.id)!;
+                latestAudioStep = comResposta;
+            }
             if (sentArtifacts.has(audioDeliveredKey)) {
                 log.info(`[DELIVERY-DEDUP] goal=${goal.id} artifact="${audioDeliveredKey}" reason=already_sent_in_goal_session decision=skip`);
                 this.markStepDone(goal, latestAudioStep, '[DEDUP] áudio já entregue nesta sessão');
@@ -1903,16 +1923,16 @@ export class GoalExecutionLoop {
             //     validation.summary, que aqui era só uma META-DESCRIÇÃO ("Foi elaborada uma
             //     resposta detalhada... O relatório incluiu..."), não a análise em si. O usuário
             //     via a meta-descrição + nota técnica, nunca a resposta real que já existia.
-            const bestContent = this.pickBestAvailableContent(goal, validation.summary);
+            const bestContent = this.pickBestAvailableContent(goal, validation.summary, state.saidasCompletas);
             const sendErr = bestContent ? `${bestContent}\n\n(${deliveryNote})` : deliveryNote;
-            return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, sendErr) };
+            return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, sendErr, state.saidasCompletas) };
         }
         // FIX E: encerra imediatamente — sem replan, sem novos ciclos
         this.goalStore.setStatus(goal.id, 'completed');
         log.info(`[GoalLoop] goal=${goal.id} validated as complete`);
         // Caso (S5), conhecimento operacional (M2) e skill (ADR-017) — goal já validado como concluído de verdade.
         this.registrarAprendizados(goal.id);
-        return { action: 'earlyReturn', result: this.buildResult(goal, true, totalCycles, totalReplans, validation.summary) };
+        return { action: 'earlyReturn', result: this.buildResult(goal, true, totalCycles, totalReplans, validation.summary, state.saidasCompletas) };
     }
 
     /**
@@ -1944,7 +1964,7 @@ export class GoalExecutionLoop {
         log.info(`[GOAL-LIFECYCLE] goal=${goal.id} session=${goal.sessionKey} state=blocked reason="falta_do_usuario" cycle=${totalCycles} timestamp=${Date.now()}`);
         await onProgress?.({ goalId: goal.id, cycle: totalCycles, event: 'blocked', message: pergunta });
         this.agendarLembreteDaPergunta(goal.id, pergunta);
-        return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, pergunta) };
+        return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, pergunta, state.saidasCompletas) };
     }
 
     private async runValidationNotAchievedPhase(
@@ -2105,7 +2125,7 @@ export class GoalExecutionLoop {
                 ` cycle=${totalCycles} timestamp=${Date.now()}`
             );
             await onProgress?.({ goalId: goal.id, cycle: totalCycles, event: 'failed', message: explanation });
-            return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, explanation) };
+            return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, explanation, state.saidasCompletas) };
         }
 
         const blocker: GoalBlocker = {
@@ -2198,7 +2218,7 @@ export class GoalExecutionLoop {
             const explanation = this.gracefulDelivery.buildFailureMessage(goal, state.cognitiveContext, abandonReason);
             return {
                 action: 'earlyReturn',
-                result: this.buildResult(goal, false, totalCycles, totalReplans, explanation),
+                result: this.buildResult(goal, false, totalCycles, totalReplans, explanation, state.saidasCompletas),
             };
         }
 
@@ -2228,7 +2248,7 @@ export class GoalExecutionLoop {
                     detectedAt: Date.now(),
                 });
                 log.info(`[GOAL-LIFECYCLE] goal=${goal.id} session=${goal.sessionKey} state=failed reason="required_artifact_missing" cycle=${totalCycles} timestamp=${Date.now()}`);
-                return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, failMsg) };
+                return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, failMsg, state.saidasCompletas) };
             }
         }
 
@@ -2457,7 +2477,7 @@ export class GoalExecutionLoop {
                     ?? 'Goal interrompido: cancelado pelo usuário.';
                 log.info(`[GoalLoop] goal=${noInicioDoCiclo.id} foi abandonado antes do ciclo ${totalCycles} — saindo do loop (${motivo})`);
                 const explicacao = this.gracefulDelivery.buildFailureMessage(noInicioDoCiclo, state.cognitiveContext, motivo);
-                return this.buildResult(noInicioDoCiclo, false, totalCycles, totalReplans, explicacao);
+                return this.buildResult(noInicioDoCiclo, false, totalCycles, totalReplans, explicacao, state.saidasCompletas);
             }
 
             await onProgress?.({
@@ -2595,7 +2615,7 @@ export class GoalExecutionLoop {
                     this.goalStore.setStatus(currentGoal.id, 'completed');
                     // Mesmo registro do outro ponto de conclusão (Caso, conhecimento operacional, skill).
                     this.registrarAprendizados(currentGoal.id);
-                    return this.buildResult(currentGoal, true, totalCycles, totalReplans, validation.summary);
+                    return this.buildResult(currentGoal, true, totalCycles, totalReplans, validation.summary, state.saidasCompletas);
                 } else {
                     log.warn(`[GoalLoop] goal=${currentGoal.id} completed step but ran out of cycles before final milestone`);
                 }
@@ -2613,7 +2633,7 @@ export class GoalExecutionLoop {
         currentGoal = await this.entregarProntosAntesDaFalha(currentGoal, totalCycles, state);
         this.goalStore.setStatus(currentGoal.id, 'failed');
         const explanation = this.gracefulDelivery.buildFailureMessage(currentGoal, state.cognitiveContext, motivoDaSaida);
-        return this.buildResult(currentGoal, false, totalCycles, totalReplans, explanation);
+        return this.buildResult(currentGoal, false, totalCycles, totalReplans, explanation, state.saidasCompletas);
     }
 
     // ── Execução de um step ───────────────────────────────────────────────────
@@ -3042,7 +3062,14 @@ export class GoalExecutionLoop {
             /\b(enviar?|exportar?|gerar? arquivo|mostrar? resultado)\b/i,
             /\b(apresente|liste|exiba|mostre|envie)\b/i,
         ];
-        const requiresObservableExecution = OBSERVABLE_PATTERNS.some(p => p.test(step.description));
+        // S529 (17/12/2026): a etapa cuja saída É o `text` de um send_audio do plano só escreve a resposta — o envio é o
+        // passo seguinte. Exigir ferramenta dela fazia o agente inventar um exec_command (E2E real: `Write-Output "..."`,
+        // parado na aprovação do modo SAFE). Fato estrutural do plano, lido daqui; as palavras da descrição não decidem.
+        // Só a etapa INSERIDA por sanitizePlanSteps (marca escreveOTextoDoAudio): uma etapa do planejador que alimenta o
+        // áudio pode ter de buscar dados e continua obrigada a mostrar ferramenta (review de 17/12).
+        const escreveTextoDoAudio = step.escreveOTextoDoAudio === true && (goal.currentPlan ?? []).some(s =>
+            s.toolName === 'send_audio' && typeof s.toolArgs?.text === 'string' && s.toolArgs.text.trim() === `{{${step.id}.output}}`);
+        const requiresObservableExecution = !escreveTextoDoAudio && OBSERVABLE_PATTERNS.some(p => p.test(step.description));
         if (requiresObservableExecution) {
             log.info(
                 `[AGENTLOOP-EVIDENCE-CHECK]` +
@@ -4859,6 +4886,19 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
             ? '\n- POSSÍVEL ENTREGA ABANDONADA: em uma geração anterior deste plano, o sistema previu enviar um documento e/ou áudio ao usuário (send_document/send_audio); a estratégia atual não prevê mais isso, e nenhum artefato correspondente foi entregue nesta sessão. Releia a INTENÇÃO ORIGINAL DO USUÁRIO: se ela pedia explicitamente um arquivo/documento/áudio, verifique se essa mudança de estratégia foi explicada ao usuário (ex: no "summary"/reason de um blocker anterior) ou se a entrega simplesmente ficou faltando. Se ficou faltando e não há explicação, reprove.'
             : '';
 
+        // S529 (17/12/2026): os envios que ainda estão no plano só acontecem DEPOIS deste veredito (readyToValidate) — fato do
+        // plano para o juiz ponderar. Sem ele, o juiz reprovou "não há evidência de que o áudio foi enviado" (E2E real) e o
+        // replano gerou um segundo áudio por exec_command. O juiz continua decidindo; o bloco só diz o que vem depois.
+        const entregasDepois = (goal.currentPlan ?? []).filter(s => s.status === 'pending' && (s.toolName === 'send_audio' || s.toolName === 'send_document'));
+        const entregasDepoisBlock = entregasDepois.length > 0
+            ? '\n- ENTREGAS DEPOIS DESTE VEREDITO (fato do plano): ' +
+              entregasDepois.map(s => s.toolName !== 'send_audio'
+                  ? `send_document — ${String(s.toolArgs?.file_path ?? '(arquivo)')}`
+                  : GoalExecutionLoop.etapaDoAudio(s)
+                      ? 'send_audio — fala, palavra por palavra, a resposta final em texto que você está julgando'
+                      : `send_audio — fala este texto, escrito sem passar por você: «${String(s.toolArgs?.text ?? '')}»`).join('; ') +
+              '. Elas só são executadas se você aprovar, por isso ainda não há resultado delas acima: a falta desse resultado não é falta de entrega. Julgue o conteúdo que elas vão entregar.'
+            : '';
 
         // H2 observabilidade: registra o input exato enviado ao validador LLM
         // S4: dedup — o mesmo arquivo pode aparecer em múltiplas tentativas bem-sucedidas
@@ -4907,7 +4947,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                 alvo: validationTarget,
                 resultados: `PASSOS EXECUTADOS:\n${stepsContext || '(nenhum)'}\n\nRESULTADOS DAS FERRAMENTAS:\n${attemptsContext || '(nenhum)'}`,
                 artefatos: `${artifactBlock}${deliveredArtifactsBlock}`.trim() || undefined,
-                contratos: `${progressBlock}${responseContractBlock}${abandonedDeliveryBlock}`.trim() || undefined,
+                contratos: `${progressBlock}${responseContractBlock}${abandonedDeliveryBlock}${entregasDepoisBlock}`.trim() || undefined,
                 // ADR-032: `resposta_ao_usuario` pode ser a mensagem final; vai no idioma da instalação, a mesma diretiva do AgentLoop.
                 idioma: buildLanguageDirective(process.env.APP_LANG || 'pt-BR'),
                 // ADR-048: pedido falado → `resposta_ao_usuario` também é escrita para o ouvido. Ausente no pedido escrito.
@@ -5323,18 +5363,77 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
      * bookkeeping (memory_write, memory_admin, schedule, ...) posterior ao conteúdo real, em vez
      * de desistir assim que o ÚLTIMO attempt no array não for seguro.
      */
-    private pickBestAvailableContent(goal: Goal, fallbackText: string | undefined): string | undefined {
+    private pickBestAvailableContent(goal: Goal, fallbackText: string | undefined, saidasCompletas?: Map<string, string>): string | undefined {
         const currentGeneration = goal.planGeneration ?? 0;
-        // send_audio devolve o texto falado (FERRAMENTAS_DE_ENTREGA §4) — conteúdo para o usuário, não dump operacional (S462).
-        // Só aqui: no AgentLoop, DIRECT_DELIVERABLE_TOOLS também decide pular a síntese, o que não se aplica ao áudio.
-        const legivel = (t: string | undefined) => producesUserReadableText(t) || t === 'send_audio';
-        const lastSuccess = [...goal.attempts].reverse()
-            .find(a => a.result === 'success' && (a.planGeneration ?? 0) === currentGeneration
-                && legivel(a.toolName));
-        const lastSuccessIsSafeToDeliverRaw = !!lastSuccess && legivel(lastSuccess.toolName);
+        const audio = (goal.currentPlan ?? []).findLast(s => s.toolName === 'send_audio');
+        // D1 (16/12/2026): a resposta é a validada; o áudio fala essa mesma resposta (ver a entrega do áudio adiado).
+        // Áudio já entregue: o texto é EXATAMENTE o falado, guardado inteiro no próprio passo (review de 17/12) — e não
+        // uma nova escolha que poderia cair em outra etapa.
+        const textoFalado = audio?.status === 'completed' && typeof audio.toolArgs?.text === 'string'
+            && !REFERENCIA_A_ETAPA.test(audio.toolArgs.text.trim()) ? audio.toolArgs.text : undefined;
+        if (textoFalado && (goal.sentArtifacts ?? []).includes('__send_audio_delivered__')) return textoFalado;
+        // Antes a última tentativa legível era o próprio send_audio — entregue POR ÚLTIMO desde o 8625888 — e o texto
+        // final virava a cópia guardada dele, cortada em 300 caracteres.
+        const resposta = GoalExecutionLoop.respostaDoObjetivo(goal, audio ? GoalExecutionLoop.etapaDoAudio(audio) : undefined, saidasCompletas);
+        if (resposta) return resposta;
+        // Sem resposta de etapa (ex.: plano só com send_audio): o texto falado é a resposta (S462), inteiro.
+        const falado = [...goal.attempts].reverse()
+            .find(a => a.result === 'success' && (a.planGeneration ?? 0) === currentGeneration && a.toolName === 'send_audio');
         const hasGenericSummary = fallbackText === GENERIC_CRITERIA_SUMMARY;
-        return (lastSuccessIsSafeToDeliverRaw ? (lastSuccess?.output || undefined) : undefined)
-            ?? (!hasGenericSummary ? fallbackText : undefined);
+        return (falado?.output || undefined) ?? (!hasGenericSummary ? fallbackText : undefined);
+    }
+
+    /**
+     * D1 da operadora (16/12/2026): UMA resposta por objetivo, a que passou pelo juiz — o texto e o áudio derivam dela.
+     * Fonte única, usada por quem escreve a mensagem final (`pickBestAvailableContent`) e por quem entrega o áudio adiado.
+     *
+     * 1. A etapa do áudio (a que o pediu, ou a que o `text` referencia), na geração vigente: a tentativa APROVADA mais
+     *    recente, ou senão a última não reprovada — é o texto que o juiz daquele turno liberou (review de 17/12: senão um
+     *    passo posterior, ex. um relatório, virava a fala).
+     * 2. Sem etapa do áudio (ou sem saída dela): a última tentativa aprovada da geração vigente de uma etapa que produz texto para o usuário
+     *    (`producesUserReadableText`): é a regra de sempre da mensagem final (S175/S247). Na etapa do agente, essa saída já
+     *    é a resposta que o juiz de grounding liberou (a original, a parcial revalidada, ou a original com o aviso do que
+     *    não foi confirmado) — nunca o texto que o agente pôs no `send_audio`, que nenhum juiz viu.
+     * 3. Nada: `undefined` (Nunca Adivinhar) — quem chama decide o que fazer sem resposta de etapa.
+     */
+    static respostaDoObjetivo(goal: Goal, etapaDoAudio?: string, saidasCompletas?: Map<string, string>): string | undefined {
+        const geracao = goal.planGeneration ?? 0;
+        const daGeracao = [...goal.attempts].reverse().filter(a => (a.planGeneration ?? 0) === geracao);
+        // Review de 17/12: a etapa do áudio vem antes de qualquer outra — aprovada, ou senão a sua última saída não reprovada.
+        // Escolher a última aprovada de QUALQUER etapa fazia o áudio de um resumo (etapa `partial`) falar o relatório
+        // completo de um passo posterior (S529.19).
+        if (etapaDoAudio) {
+            const doPasso = daGeracao.filter(a => a.planStepId === etapaDoAudio && producesUserReadableText(a.toolName));
+            const escolhida = doPasso.find(a => a.result === 'success') ?? (doPasso[0]?.result !== 'failure' ? doPasso[0] : undefined);
+            if (escolhida) return GoalExecutionLoop.textoInteiro(escolhida, saidasCompletas);
+        }
+        const aprovada = daGeracao.find(a => a.result === 'success' && producesUserReadableText(a.toolName));
+        return aprovada ? GoalExecutionLoop.textoInteiro(aprovada, saidasCompletas) : undefined;
+    }
+
+    /** A etapa que escreve o texto de um áudio: a que o pediu (entrega adiada do AgentLoop) ou a que o texto referencia. */
+    static etapaDoAudio(audio: PlanStep): string | undefined {
+        if (audio.originStepId) return audio.originStepId;
+        const texto = typeof audio.toolArgs?.text === 'string' ? audio.toolArgs.text.trim() : '';
+        return REFERENCIA_A_ETAPA.exec(texto)?.[1];
+    }
+
+    /**
+     * A resposta INTEIRA de uma tentativa. O registro do goal guarda só o começo da saída (`attemptOutputLimit`, para não
+     * crescer sem limite); a saída inteira vive em `saidasCompletas` durante a execução. Ela só vale se o trecho guardado
+     * for o começo dela (é o mesmo `toolResult.output`, cortado) — senão é de outra tentativa do mesmo passo.
+     * Sem a saída inteira (goal retomado depois de um reinício, ou quem chama não tem o estado) e com o trecho no limite,
+     * o corte é declarado no próprio texto — que vai igual para a mensagem e para o áudio (Nunca Adivinhar).
+     */
+    private static textoInteiro(a: GoalAttempt, saidasCompletas?: Map<string, string>): string | undefined {
+        const guardado = a.output ?? '';
+        const inteira = saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
+        if (inteira && inteira.startsWith(guardado)) return inteira;
+        const limite = attemptOutputLimit(a.toolName);
+        if (guardado.length >= limite) {
+            return `${guardado}\n\n⚠️ Esta resposta passava de ${limite} caracteres e só os primeiros ${limite} ficaram guardados; o restante não está disponível.`;
+        }
+        return guardado || undefined;
     }
 
     /**
@@ -5567,7 +5666,9 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         success: boolean,
         totalCycles: number,
         totalReplans: number,
-        overrideOutput?: string
+        overrideOutput?: string,
+        /** A saída inteira de cada passo desta execução (`GoalExecutionState.saidasCompletas`) — a resposta canônica sai inteira. */
+        saidasCompletas?: Map<string, string>,
     ): GoalResult {
         // Fallback extra: resultado armazenado no plan step (via markStepDone)
         const lastCompletedStep = goal.currentPlan.findLast(s => s.status === 'completed');
@@ -5611,11 +5712,14 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         const hasSeparateDelivery = (goal.sentArtifacts ?? []).some(a => a !== '__send_audio_delivered__');
         // Numa falha, `overrideOutput` é a explicação do que deu errado (GracefulDeliveryOrchestrator,
         // blockReason, erro de envio) — continua tendo prioridade, como sempre teve.
-        const summaryIsCoverNote = !success || hasSeparateDelivery;
+        // S529 (17/12/2026): com áudio entregue, o texto é a resposta que ele falou — nunca o parecer, nem com um arquivo
+        // junto. E2E real: um .mp3 anexado fez o parecer virar a mensagem (311 chars) e o áudio falar outra coisa (507).
+        const audioEntregue = (goal.sentArtifacts ?? []).includes('__send_audio_delivered__');
+        const summaryIsCoverNote = !success || (hasSeparateDelivery && !audioEntregue);
 
         // Usa || para tratar string vazia como ausente (exec_command com outputLen=0)
         const textoFinal = (summaryIsCoverNote && !hasGenericSummary ? overrideOutput : undefined)
-            ?? this.pickBestAvailableContent(goal, overrideOutput)
+            ?? this.pickBestAvailableContent(goal, overrideOutput, saidasCompletas)
             ?? lastCompletedStep?.result
             ?? (success ? overrideOutput ?? 'Tarefa concluída com sucesso.' : this.gracefulDelivery.buildFailureMessage(goal));
         // ADR-028: o que os passos mudaram (fato gravado em cada attempt), junto de qualquer mensagem final do objetivo —

@@ -10,4 +10,4 @@ tags:
   - audio
 ---
 
-Quando pedirem áudio, NUNCA repita o pedido. Gere o CONTEÚDO REAL para TTS. Use send_audio com {"text": "conteúdo gerado pelo assistente"}. Para áudio com dados, busque dados primeiro.
+Quando pedirem áudio, NUNCA repita o pedido. O áudio fala a sua resposta final em texto — a mesma, inteira, ou o resumo que pediram: use send_audio com esse texto, nunca um texto diferente escrito só para o áudio. Para áudio com dados, busque os dados primeiro.

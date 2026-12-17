@@ -105,7 +105,9 @@ function computeFinalOutput(
 
 /** Reprodução de `attemptOutputLimit()`. */
 function attemptOutputLimit(toolName: string | undefined): number {
-    return (toolName ?? 'agentloop') === 'agentloop'
+    // S529 (16/12/2026): send_audio devolve o texto entregue (FERRAMENTAS_DE_ENTREGA §4) — também é entregável.
+    const nome = toolName ?? 'agentloop';
+    return nome === 'agentloop' || nome === 'send_audio'
         ? ATTEMPT_OUTPUT_DELIVERABLE_LIMIT
         : ATTEMPT_OUTPUT_EVIDENCE_LIMIT;
 }
@@ -209,18 +211,21 @@ console.log('\n=== S175-5 — D2 presente estruturalmente em buildResult() ===')
         'a existência de entrega separada é derivada de goal.sentArtifacts — sinal que o goal já mantém',
     );
     assert(
-        /const summaryIsCoverNote = !success \|\| hasSeparateDelivery;/.test(SOURCE),
-        'o resumo só tem prioridade quando é nota de acompanhamento (falha, ou entrega separada)',
+        // S529 (17/12/2026): com áudio entregue, nem um arquivo junto faz o parecer virar a mensagem (texto = áudio).
+        /const audioEntregue = \(goal\.sentArtifacts \?\? \[\]\)\.includes\('__send_audio_delivered__'\);/.test(SOURCE)
+            && /const summaryIsCoverNote = !success \|\| \(hasSeparateDelivery && !audioEntregue\);/.test(SOURCE),
+        'o resumo só tem prioridade quando é nota de acompanhamento (falha, ou entrega separada sem áudio)',
     );
     assert(
-        /\(summaryIsCoverNote && !hasGenericSummary \? overrideOutput : undefined\)\s*\n\s*\?\? this\.pickBestAvailableContent\(goal, overrideOutput\)/.test(SOURCE),
+        /\(summaryIsCoverNote && !hasGenericSummary \? overrideOutput : undefined\)\s*\n\s*\?\? this\.pickBestAvailableContent\(goal, overrideOutput, saidasCompletas\)/.test(SOURCE),
         'sem entrega separada, o conteúdo real (via pickBestAvailableContent — conteúdo seguro antes do resumo) vem antes do resumo na cadeia de precedência',
     );
     // 15/08/2026: a precedência "conteúdo real > resumo" foi extraída para pickBestAvailableContent()
     // — compartilhada com o ramo de falha de envio diferido (ver S234). Guarda contra duplicação.
     assert(
         // Issue 059: o gate passou a ser o predicado único producesUserReadableText (ToolRegistry).
-        (SOURCE.match(/const lastSuccessIsSafeToDeliverRaw = !!lastSuccess && legivel\(lastSuccess\.toolName\);/g) ?? []).length === 1,
+        // S529 (16/12/2026): a busca vive na fonte única respostaDoObjetivo, usada pela mensagem final e pelo áudio adiado.
+        (SOURCE.match(/const aprovada = daGeracao\.find\(a => a\.result === 'success' && producesUserReadableText\(a\.toolName\)\);/g) ?? []).length === 1,
         'a lógica de "seguro para entrega crua" existe em UM lugar só — não duplicada em buildResult() e no ramo de falha',
     );
     assert(
@@ -230,8 +235,9 @@ console.log('\n=== S175-5 — D2 presente estruturalmente em buildResult() ===')
     // Achado A (14/08/2026): o gate por identidade de tool existe e reusa a MESMA allowlist que
     // AgentLoop.ts já usava para o bypass de síntese — fonte única em core/ToolRegistry.ts.
     assert(
-        /const lastSuccessIsSafeToDeliverRaw = !!lastSuccess && legivel\(lastSuccess\.toolName\);/.test(SOURCE),
-        'lastSuccessIsSafeToDeliverRaw existe como gate explícito, não implícito',
+        /static respostaDoObjetivo\(goal: Goal, etapaDoAudio\?: string, saidasCompletas\?: Map<string, string>\): string \| undefined/.test(SOURCE)
+        && /const resposta = GoalExecutionLoop\.respostaDoObjetivo\(goal, audio \? GoalExecutionLoop\.etapaDoAudio\(audio\) : undefined, saidasCompletas\);/.test(SOURCE),
+        'o gate de "seguro para entrega crua" é explícito (respostaDoObjetivo) e é o que pickBestAvailableContent consulta',
     );
     assert(
         // Issue 059: a regra (agentloop OU allowlist) vive em producesUserReadableText — conferida no próprio ToolRegistry.
@@ -269,6 +275,10 @@ console.log('\n=== S175-6 — D1: o entregável não é truncado no limite de ev
         attemptOutputLimit(undefined) === ATTEMPT_OUTPUT_DELIVERABLE_LIMIT,
         'step sem toolName é agentloop — mesmo limite de entregável',
     );
+    assert(
+        attemptOutputLimit('send_audio') === ATTEMPT_OUTPUT_DELIVERABLE_LIMIT,
+        `send_audio guarda o texto entregue como entregável (${ATTEMPT_OUTPUT_DELIVERABLE_LIMIT}) — S529`,
+    );
     for (const tool of ['exec_command', 'read', 'write', 'send_document', 'weather']) {
         assert(
             attemptOutputLimit(tool) === ATTEMPT_OUTPUT_EVIDENCE_LIMIT,
@@ -302,8 +312,8 @@ console.log('\n=== S175-7 — D1 presente estruturalmente, nos DOIS pontos que g
     // Auditoria da suíte (10/10/2026): `attemptOutputLimit` não é exportada, então os cenários acima exercitam a REPRODUÇÃO local. Travar só
     // a assinatura deixava passar a inversão dos ramos (entregável cortado em 300, evidência com 8000); aqui o CORPO é travado também.
     assert(
-        /function attemptOutputLimit\(toolName: string \| undefined\): number \{\s*return \(toolName \?\? 'agentloop'\) === 'agentloop'\s*\? ATTEMPT_OUTPUT_DELIVERABLE_LIMIT\s*: ATTEMPT_OUTPUT_EVIDENCE_LIMIT;\s*\}/.test(SOURCE),
-        'o corpo da regra é o reproduzido neste teste: agentloop/sem ferramenta → limite do ENTREGÁVEL; qualquer outra → limite da EVIDÊNCIA',
+        /const nome = toolName \?\? 'agentloop';\s*return nome === 'agentloop' \|\| nome === 'send_audio'\s*\? ATTEMPT_OUTPUT_DELIVERABLE_LIMIT\s*: ATTEMPT_OUTPUT_EVIDENCE_LIMIT;\s*\}/.test(SOURCE),
+        'o corpo da regra é o reproduzido neste teste: agentloop/sem ferramenta/send_audio → limite do ENTREGÁVEL; qualquer outra → limite da EVIDÊNCIA',
     );
 
     const usosDoHelper = (SOURCE.match(/slice\(0, attemptOutputLimit\(step\.toolName\)\)/g) ?? []).length;

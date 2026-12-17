@@ -72,6 +72,32 @@ function plannedPathIntent(tool: string | undefined, args: Record<string, unknow
         `Os passos seguintes do plano foram escritos supondo exatamente esse caminho.`;
 }
 
+/**
+ * D1 da operadora (16/12/2026, opção A): todo áudio de um objetivo fala uma resposta que o juiz conferiu, e o mesmo texto
+ * aparece escrito. O `text` que o PLANEJADOR põe num `send_audio` nunca passa por juiz nenhum — na VPS, 11 dos 15 objetivos
+ * com áudio falavam texto do planejador (explicações, receitas, um com "[inserir dados reais obtidos no passo 1]").
+ *
+ * Por isso o conteúdo do áudio passa a ser escrito por uma etapa do agente, inserida logo antes do envio: é ela que respeita
+ * o formato pedido (completo, resumo, ditado, outro idioma), e a resposta dela passa pelo juiz de grounding como qualquer
+ * outra (reprovada → resposta parcial revalidada ou nova tentativa). O envio continua no plano — o critério
+ * `tool_succeeded` de send_audio nasce do plano final, e converter o passo o apagaria. O texto falado na entrega é a
+ * resposta validada (GoalExecutionLoop.respostaDoObjetivo); a referência abaixo só aponta a origem.
+ *
+ * Só fica como está o áudio cujo texto é apenas a referência à saída de uma etapa do agente já presente no plano — o que
+ * torna a regra idempotente (o RiskAnalyzer sanitiza de novo o plano ajustado).
+ */
+const REFERENCIA_UNICA_A_ETAPA = /^\{\{(step_\d+)\.output\}\}$/;
+
+function descricaoDaEtapaDoAudio(descricaoDoEnvio: string, rascunhoDoPlanejador: string | undefined): string {
+    const rascunho = rascunhoDoPlanejador
+        ? `\nRascunho escrito pelo planejador, que ninguém conferiu (use só o que se sustentar):\n"""\n${rascunhoDoPlanejador}\n"""`
+        : '';
+    return `Escrever a resposta que o usuário vai receber em texto e em áudio (${descricaoDoEnvio}).\n\n` +
+        `[INTENÇÃO DO PLANO] O passo seguinte envia por áudio (send_audio) exatamente a sua resposta final em texto deste ` +
+        `passo, depois de conferida; o mesmo texto aparece escrito. Escreva-a no formato que o usuário pediu (completa, ` +
+        `resumo, ditado, outro idioma) e não chame send_audio: o envio já está no plano.${rascunho}`;
+}
+
 const DATA_PRODUCING_TOOLS = new Set([
     'weather', 'crypto_analysis', 'web_search', 'web_navigate', 'browser',
     'read', 'read_document', 'memory_search', 'exec_command', 'ssh_exec',
@@ -296,8 +322,33 @@ export async function sanitizePlanSteps(
         // ir dado os obtidos no step 1" (prosa referenciando o step sem os dados reais) e essa
         // checagem, restrita a 'write' na época, nunca viu o argumento — o usuário recebeu um
         // áudio incompreensível.
+        // D1 (16/12/2026): o texto do áudio vem de uma etapa do agente, conferida pelo juiz (ver REFERENCIA_UNICA_A_ETAPA).
+        // Depois disto o `text` é só a referência — não é conteúdo para os checks de content-stub/conteúdo prematuro abaixo.
+        let audioPelaEtapaDoAgente = false;
+        if (resolvedTool === 'send_audio' && toolArgs && typeof toolArgs.text === 'string' && toolArgs.text.trim()) {
+            const texto = toolArgs.text.trim();
+            const ref = REFERENCIA_UNICA_A_ETAPA.exec(texto);
+            const jaEhDoAgente = !!ref && steps.some(p => p.id === ref[1] && !p.toolName);
+            if (!jaEhDoAgente) {
+                const usados = new Set([...rawSteps.map((r, k) => String(r.id ?? `step_${k + 1}`)), ...steps.map(p => p.id)]);
+                let n = rawSteps.length + steps.length + 1;
+                while (usados.has(`step_${n}`)) n++;
+                const idDaEtapa = `step_${n}`;
+                steps.push({
+                    id: idDaEtapa,
+                    description: descricaoDaEtapaDoAudio(String(s.description ?? 'Enviar áudio'), ref ? undefined : toolArgs.text),
+                    toolName: undefined, toolArgs: undefined, fallbackSteps: [], status: 'pending' as const,
+                    escreveOTextoDoAudio: true,
+                });
+                log.info(`${logPrefix} [RESPOSTA-UNICA] step ${i + 1}: send_audio com texto do planejador (${texto.length} chars) — ` +
+                    `etapa do agente ${idDaEtapa} inserida antes do envio para escrever e validar o conteúdo`);
+                toolArgs = { ...toolArgs, text: `{{${idDaEtapa}.output}}` };
+            }
+            audioPelaEtapaDoAgente = true;
+        }
+
         const contentDepSpec = resolvedTool ? TOOL_DEPENDENCY_ARG[resolvedTool] : undefined;
-        if (resolvedTool && contentDepSpec?.kind === 'content' && toolArgs?.[contentDepSpec.arg]) {
+        if (resolvedTool && !audioPelaEtapaDoAgente && contentDepSpec?.kind === 'content' && toolArgs?.[contentDepSpec.arg]) {
             const contentStr = String(toolArgs[contentDepSpec.arg]);
             // Um SCRIPT (extensão de código-fonte, SOURCE_SCRIPT_EXTENSIONS) não carrega o dado do passo anterior: ele o
             // busca quando roda. A ordem dos steps não diz nada sobre o conteúdo dele — o content-stub abaixo continua
@@ -453,6 +504,8 @@ export async function sanitizePlanSteps(
             toolArgs,
             fallbackSteps: [],
             status: 'pending' as const,
+            // S529: a marca da etapa inserida sobrevive à nova sanitização do plano ajustado (RiskAnalyzer).
+            ...(s.escreveOTextoDoAudio === true ? { escreveOTextoDoAudio: true } : {}),
         });
     }
 
