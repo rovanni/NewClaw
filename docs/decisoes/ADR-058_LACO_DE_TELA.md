@@ -1,7 +1,7 @@
 # ADR-058 — Laço de tela no PC da operadora: árvore de acessibilidade primeiro, visão como reserva, conferência por fato
 
-Data: 17/12/2026. Status: **proposta**. As decisões D1 a D6 são da operadora. D1 escolhida em 17/12/2026 (ver
-"Decisões para a operadora"); D2 a D6 pendentes.
+Data: 17/12/2026. Status: **proposta**. As decisões D1 a D6 são da operadora. D1 e D3 escolhidas em 17/12/2026 (ver
+"Decisões para a operadora"); D2, D4, D5 e D6 pendentes.
 
 Relacionadas: ADR-005 (gate de ação perigosa), ADR-018 e `docs/ARCHITECTURE/SOBERANIA_DA_CONFIGURACAO.md` (só o
 modelo que o usuário escolheu), ADR-027 (só para por travamento), ADR-055 (motor do navegador), S501 (ferramenta
@@ -196,7 +196,11 @@ pelo modelo de visão não foi medida.
   - **D2-a:** um local Apache 2.0, como o `qwen2.5vl:7b` (~6 GB; cabe na GPU, a medir). A tela não sai do PC.
   - **D2-b:** o `qwen2.5vl:3b`, mais leve, mas com licença só para pesquisa.
   - **D2-c:** um de nuvem já instalado (`gemma4:cloud`). Gasta cota e a tela sai do PC (ver D5).
-- **D3 — Como aprovar.**
+- **D3 — Como aprovar. Escolhida em 17/12/2026:** aprovação por objetivo, valendo só para o Bloco de Notas, o
+  Explorer e o Chrome. Qualquer ação fora desses aplicativos, ou em campo de senha (`IsPassword` da UI Automation),
+  para e pede aprovação. A fronteira é determinística (o processo e a janela em foco, lidos pela UI Automation), não
+  um julgamento do agente sobre o que o botão faz. A prévia antes do primeiro clique real, que constava da D3-a, não
+  foi perguntada e fica em aberto. As opções originais ficam abaixo como registro.
   - **D3-a (recomendada):** aprovação por objetivo, valendo só para as janelas ou apps que a operadora nomear. Ação
     fora delas, ou digitação em campo de senha, para e pergunta. Antes do primeiro clique real, uma prévia do que vai
     fazer.
