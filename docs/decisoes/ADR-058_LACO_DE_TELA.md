@@ -1,0 +1,191 @@
+# ADR-058 — Laço de tela no PC da operadora: árvore de acessibilidade primeiro, visão como reserva, conferência por fato
+
+Data: 17/12/2026. Status: **proposta**. As decisões D1 a D6 são da operadora.
+
+Relacionadas: ADR-005 (gate de ação perigosa), ADR-018 e `docs/ARCHITECTURE/SOBERANIA_DA_CONFIGURACAO.md` (só o
+modelo que o usuário escolheu), ADR-027 (só para por travamento), ADR-055 (motor do navegador), S501 (ferramenta
+`browser`), S530 (correções do `computer_control`), `docs/ARCHITECTURE/REUTILIZACAO_ANTES_DA_CRIACAO.md`,
+`docs/ARCHITECTURE/RESPONSABILIDADE_ANTES_DO_MECANISMO.md`, `docs/ARCHITECTURE/NUNCA_ADIVINHAR.md`,
+`docs/ARCHITECTURE/EVIDENCE_PROVIDER_PATTERN.md`.
+
+## O pedido
+
+Em 17/12/2026 a operadora pediu para fazer no NewClaw o que o projeto RayCodes_Freefall_Agent faz, para usar no PC
+dela (Windows). Antes disso, outro agente (uma instância do OpenClaw) colocou a ferramenta `computer_control` direto na main
+(4af798b, sem PR) e escreveu que faltava "o laço dos dois cérebros": uma decisão barata antes de cada passo e o ciclo
+capturar → agir → verificar. Esta ADR desenha esse laço. O código do `computer_control` foi corrigido antes, no PR do
+S530 (lock do `playwright`, texto pela entrada padrão, script conferido, códigos de saída, descrição honesta).
+
+## Fase 1 — O que existe (medido em 17/12/2026)
+
+### O Freefall, pelo que o repositório mostra
+
+- Lido só o README: o repositório tem 1 commit e não mostra código-fonte. Licença declarada: MIT.
+- "Two-Brain": um *Decider* pequeno faz a triagem e o gate de segurança (o README cita ~736 ms) antes de chamar um
+  *Vision Planner* maior, o `qwen2.5vl:3b` local no Ollama. O modelo do Decider não é nomeado.
+- Ferramentas MCP `freefall_observe` (captura de tela com `mss`/`pillow`) e `freefall_decide`.
+- Começa em simulação (*dry-run*), mostrando onde clicaria. A injeção real de mouse e teclado no Windows ainda está no
+  roadmap (PRs #62 e #41 do projeto de origem), e não há conferência depois da ação.
+
+O que vale aproveitar dele é a ideia, não o código: um passo barato para decidir e só chamar o modelo caro quando
+precisa, e começar mostrando o que faria antes de fazer.
+
+### O que o NewClaw já tem
+
+| Peça | Onde | O que faz hoje |
+|---|---|---|
+| `computer_control` | `src/tools/computer_control.ts` | Windows: `screenshot`, `screen_size`, `cursor_pos`, `move`, `click`, `type`, `key` por PowerShell (user32 + SendKeys). Mais `browser_*` com Playwright. Perigosa. |
+| `browser` | `src/tools/browser.ts` (S501) | Navegador por `puppeteer-core` e o Chrome instalado: um contexto por conversa, downloads negados, fecha quando ocioso, mascara o que foi digitado, devolve a lista de "Elementos interativos". Perigosa. |
+| Visão sob demanda | `read_document` com `prompt` → `processVision` (`agentMediaHandlers.ts`) | Manda a imagem ao perfil `vision` (`MODEL_VISION`) com uma pergunta e devolve **texto**. Já dá para fazer screenshot → `read_document(png, "onde está o botão X?")`. |
+| Imagem vira texto | `ModelProfileRegistry.ts`, comentário em ~331 | Só o `processVision` manda bytes de imagem a um modelo. O modelo que raciocina recebe a descrição, nunca a imagem. |
+| Gate de ação perigosa | ADR-005, `CapabilityMode.ts` | Em modo SAFE, toda chamada de ferramenta perigosa pede aprovação. DEVELOPER (`auto_approve_exec`) não pede. |
+| Revisão de risco | `src/loop/RiskAnalyzer.ts` | Revisa o **plano** (modo desligado, sombra ou aplicar), não cada passo. `isDestructive()` barra padrões catastróficos de comando. |
+| Modelo leve | categoria `light` (`MODEL_LIGHT`) | Existe no roteador de modelos. Usado por componentes que pedem modelo barato. |
+
+Duas coisas pesam:
+
+1. **Os `browser_*` do `computer_control` duplicam a ferramenta `browser`** com um segundo motor (Playwright, que
+   baixa o próprio Chromium) e sem as proteções do S501 (contexto por conversa, downloads negados, fechamento por
+   ociosidade, máscara do digitado). Isso fere a ARCH-REUSE-001.
+2. **O custo do laço hoje.** Cada clique é uma volta do AgentLoop, com o contexto inteiro. Medições anteriores: o
+   AgentLoop é 54% dos tokens, 88% deles de entrada (17/11), e 43,5% da entrada cresce dentro do próprio turno (07/12).
+   Um laço de tela com 30 ações repete esse contexto 30 vezes. É isso que o "dois cérebros" ataca.
+
+### O PC (Júpiter), medido
+
+- 3 monitores. A tela principal tem 3440x1440 no adaptador, com escala de 125% (`AppliedDPI=120`).
+- Um PowerShell sem DPI-awareness, como o que o `computer_control` abre, enxerga a tela principal como **2752x1152**
+  (3440/1,25 × 1440/1,25). O screenshot e o clique da ferramenta trabalham nesse espaço lógico, e só na tela
+  principal. **Não foi medido** se o screenshot sai cortado ou reduzido, nem se o clique cai no ponto certo. Isso
+  fica para a etapa E0.
+- A árvore de acessibilidade do Windows (UI Automation) respondeu: 15 janelas de topo e 1602 elementos em 1,9 s. Para
+  o Explorer, 270 e 476 elementos com nome. Para janelas Chrome/Electron, só 15 a 85. Para uma janela CEF, 0.
+- Ollama local: `gemma4-e4b-observador` (só texto, recusa imagem) e modelos de nuvem (`gemma4:cloud`,
+  `glm-5.3-flash:cloud`, entre outros). O `qwen2.5vl:3b` **não está instalado**: há um download parcial de 3052 MB
+  parado desde 08:00. Quem o escolheu foi o outro agente, não a operadora. A licença dele é a *Qwen Research License*
+  (pesquisa, sem uso comercial). O `Qwen2.5-VL-7B` é Apache 2.0.
+
+### O que se faz hoje fora daqui (pesquisa de 17/12/2026)
+
+- O desenho comum na pesquisa separa um **planejador**, que decide a próxima ação, de um **localizador**
+  (*grounding*), que acha o alvo na tela. Exemplos: Agent S2 (arXiv 2504.00906), GTA1, CODA.
+- Prever coordenadas direto da imagem é um ponto fraco conhecido dos modelos de visão (GUI-Actor, arXiv 2506.03143).
+- No Windows, a referência da Microsoft (UFO², arXiv 2504.14603) usa a árvore de UI Automation primeiro e o screenshot
+  como reserva para os apps que expõem pouco (Electron, jogos, janelas elevadas).
+
+## Fase 2 — Questionário (Responsabilidade antes do Mecanismo)
+
+```text
+PERGUNTA:     Qual é a próxima ação na tela, e ela teve o efeito esperado?
+RESPONSÁVEL:  A próxima ação é do modelo que planeja (o AgentLoop, como em qualquer ferramenta). O efeito é um fato do
+              sistema: o que mudou na janela em foco, na árvore de controles, no título, no valor do campo.
+EVIDÊNCIA:    A lista de controles da janela (nome, tipo, retângulo, se é campo de senha), lida pela UI Automation.
+              Quando a lista não serve, o texto que o modelo de visão devolve sobre um screenshot.
+AUTORIDADE:   O planejador decide o que fazer. A ferramenta não decide estratégia: ela age e relata o que observou
+              (Evidence Provider). A única decisão que ela toma sozinha é de segurança (ver D3).
+ESTADO:       A ação feita e o "antes → depois" observado (janela em foco, controle alvo, valor), devolvidos no output.
+CONSUMIDOR:   O AgentLoop, que lê o relato e decide o passo seguinte. O GoalExecutionLoop o vê como resultado de
+              ferramenta, como qualquer outro.
+MECANISMO:    Determinismo valida (o controle existe? o foco mudou? o campo tem o valor?). O LLM interpreta (o que
+              fazer a seguir, e "isto era o esperado?"). Nenhum regex lê a tela.
+```
+
+### Riscos (motivos para não fazer)
+
+- **Um "decide()" barato antes de cada passo pode virar um segundo planejador.** Se ele decide se segue, para ou muda
+  de rumo, decide pelo Planner, e isso fere a Preservação do Raciocínio. Ele só é aceitável como gate de segurança, ou
+  como o próprio planejador num sub-laço (alternativa B). Somar um avaliador ao planejador fere a regra de custo
+  (substituir, nunca somar).
+- **Coordenadas são frágeis.** Escala de 125%, 3 monitores, janelas que se movem. Um clique em coordenada errada é o
+  tipo de erro que apaga arquivo.
+- **Conteúdo da tela é dado não confiável.** Uma página ou e-mail na tela pode trazer instruções. O relato da
+  ferramenta precisa marcar isso, como o `browser` já faz.
+- **Privacidade.** Com o `MODEL_VISION` de nuvem, cada screenshot da tela inteira sai do PC: e-mails, banco, senhas
+  abertas.
+- **Aprovação por clique é inviável.** Em SAFE, um laço de 30 ações pede 30 aprovações. Aprovar o objetivo inteiro
+  enfraquece o SAFE.
+- **SendKeys e o Windows.** Uma janela elevada (rodando como Administrador) não recebe input de um processo comum
+  (UIPI). O layout de teclado e o foco mudam o que sai digitado.
+- **ADR-027.** O `computer_control` tem prazos fixos (20 s no PowerShell, 15 s no Playwright). A ADR-027 manda parar
+  por silêncio, não por relógio. Para ações de milissegundos isso pesa pouco, mas o desenho novo não deve somar
+  prazos.
+
+## Fase 3 — Alternativas
+
+- **A — Nada novo.** O AgentLoop chama `computer_control` e `read_document` passo a passo. Funciona hoje, mas paga o
+  contexto inteiro a cada clique e depende de coordenadas. Serve de **linha de base** para medir as outras.
+- **B — Sub-laço dentro da ferramenta (o "Freefall").** Uma ação de alto nível, por exemplo
+  `computer_control action=tarefa objetivo="..."`, roda capturar → localizar → agir → conferir com um modelo barato e
+  devolve ao AgentLoop só o resultado. Corta o custo, mas cria um agente dentro de uma ferramenta: um segundo
+  planejador, com o próprio gate e a própria memória do que fez. É um conceito novo, que só se justifica por custo
+  **medido**.
+- **C — Árvore de acessibilidade primeiro, estendendo o `computer_control`.** Ações novas: `ui_tree`, que lista os
+  controles da janela em foco (nome, tipo, retângulo, `IsPassword`) como o `browser` já lista os "Elementos
+  interativos", e `click_control`/`set_value`, que agem por controle e não por coordenada. Toda ação devolve o "antes →
+  depois" observado. O screenshot com o modelo de visão fica como reserva para janelas sem árvore. Elimina a classe de
+  erros de coordenada e escala onde há árvore, reaproveita o padrão do `browser` e o `read_document`, e não cria
+  arquivo novo.
+- **D — Usar um agente externo (UFO², Freefall) como servidor MCP.** O Freefall não tem input real. O UFO² é Python,
+  grande e com framework próprio. Os dois ficariam fora do gate da ADR-005 e da memória do NewClaw.
+
+## Fase 4 — Proposta: C, medida contra A; B só se a medida pedir
+
+Etapas, cada uma com critério de saída medido:
+
+- **E0 — Medir antes de construir.**
+  - Escala: o screenshot do `computer_control` sai cortado ou reduzido? O clique cai no ponto pedido? Testar com o
+    processo DPI-aware (`SetProcessDpiAwarenessContext`) e sem.
+  - Árvore: nos apps das tarefas de D1, quantos controles a UIA expõe com nome?
+  - Linha de base A: numa tarefa de D1, quantos tokens custa cada ação e quantas dão certo.
+- **E1 — Árvore e conferência.** `ui_tree`, `click_control` e `set_value` no `computer_control`. O relato
+  "antes → depois" em toda ação. `type` recusa campo com `IsPassword` (a senha vai pelo cofre da ADR-019, não pelo
+  modelo). Saem os `browser_*` e o `playwright` (D4).
+- **E2 — Visão como reserva.** Janela sem árvore: screenshot → `read_document` com a pergunta de localização, pelo
+  modelo que a operadora escolher (D2). Prévia antes do clique real, como no Freefall (D3).
+- **E3 — Sub-laço (B), só se E1/E2 medirem custo alto.** Nesse caso, ADR própria.
+
+Critérios de sucesso: nas tarefas de D1, a taxa de tarefas concluídas, os tokens por ação contra a linha de base A e
+**zero ações fora das janelas permitidas**.
+
+Riscos que ficam: apps sem árvore dependem da visão. Janelas elevadas não recebem input. A qualidade da localização
+pelo modelo de visão não foi medida.
+
+## Fase 5 — Validação planejada
+
+- A proposta se baseia em fatos medidos aqui (escala, árvore, modelos), mas o efeito da escala no clique e o custo
+  por ação ainda são hipótese: E0 mede os dois antes de qualquer código.
+- Resolve a causa (agir por coordenada adivinhada) onde há árvore, não só o sintoma.
+- Reduz a complexidade: tira um segundo motor de navegador e não cria ferramenta nova.
+- É incremental (E0 a E3) e reversível: cada etapa é uma ação nova da mesma ferramenta.
+- Testes: um S-número por etapa, com a UIA real no job Windows do CI e o relato "antes → depois" conferido contra uma
+  janela de teste. Etapa 4: instância isolada no Júpiter, numa tarefa real de D1.
+
+## Decisões para a operadora
+
+- **D1 — Quais tarefas no PC.** São necessárias para E0 medir a árvore e a linha de base. Exemplos: "abrir tal
+  programa e exportar um relatório", "preencher um formulário de um sistema", "organizar arquivos no Explorer".
+- **D2 — Qual modelo de visão para a reserva (E2).** Nenhum está escolhido. Opções:
+  - **D2-a:** um local Apache 2.0, como o `qwen2.5vl:7b` (~6 GB; cabe na GPU, a medir). A tela não sai do PC.
+  - **D2-b:** o `qwen2.5vl:3b`, mais leve, mas com licença só para pesquisa.
+  - **D2-c:** um de nuvem já instalado (`gemma4:cloud`). Gasta cota e a tela sai do PC (ver D5).
+- **D3 — Como aprovar.**
+  - **D3-a (recomendada):** aprovação por objetivo, valendo só para as janelas ou apps que a operadora nomear. Ação
+    fora delas, ou digitação em campo de senha, para e pergunta. Antes do primeiro clique real, uma prévia do que vai
+    fazer.
+  - **D3-b:** aprovação por ação, como hoje (seguro, mas cansativo).
+  - **D3-c:** só prévia, sem execução (como o Freefall hoje).
+- **D4 — Os `browser_*` e o Playwright.** **D4-a (recomendada):** sair do `computer_control`. Navegador é com a
+  ferramenta `browser` (S501, ADR-055). **D4-b:** manter os dois.
+- **D5 — Screenshot para a nuvem.** **D5-a (recomendada):** nunca. A visão de tela só por modelo local. **D5-b:**
+  permitido, com aviso no resultado.
+- **D6 — Onde a ferramenta aparece.** **D6-a (recomendada):** só nas instalações em Windows com sessão gráfica, para
+  não ocupar o contexto de todo turno na VPS. **D6-b:** em todas, como hoje.
+
+## Fontes
+
+- RayCodes_Freefall_Agent: https://github.com/47thtechcorner/RayCodes_Freefall_Agent
+- Agent S2: https://arxiv.org/html/2504.00906v1
+- GUI-Actor: https://export.arxiv.org/pdf/2506.03143
+- UFO²: https://arxiv.org/html/2504.14603v2 e https://microsoft.github.io/UFO/ufo2/overview
+- Licença do Qwen2.5-VL-3B: https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct/blob/main/LICENSE
+- Qwen2.5-VL-7B (Apache 2.0): https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct
