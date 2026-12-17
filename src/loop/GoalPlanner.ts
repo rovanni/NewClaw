@@ -11,7 +11,7 @@
  * Output: PlanStep[] — lista de steps com toolName, toolArgs e fallbackSteps.
  */
 
-import { linhaDoCatalogo } from '../skills/SkillLoader';
+import { indiceDeSkills } from '../skills/SkillLoader';
 import { campoDoResumoParaOUsuario } from './relatoDeProgresso';
 import path from 'path';
 import { createLogger } from '../shared/AppLogger';
@@ -835,9 +835,9 @@ export class GoalPlanner {
         }
         try {
             const skills = this.skillLoader.loadAll();
-            const summary = skills.length === 0
-                ? ''
-                : skills.map(s => linhaDoCatalogo(s, '  ')).join('\n');   // ADR-035: os mesmos avisos do roteador
+            // ADR-059: a mesma lista de títulos do agente e do juiz de suficiência (descrição cortada e declarada, sem as de
+            // outro sistema). Antes: a descrição inteira das 86 skills, ~4,4 mil tokens em todo plano e replano.
+            const summary = indiceDeSkills(skills, { recuo: '  ' }).texto;
             this.skillsSummaryCache = { summary, loadedAt: Date.now() };
             return summary;
         } catch {

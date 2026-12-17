@@ -40,6 +40,9 @@ export const descritorQualidadeDaResposta: DescritorDeValidacao<DecisaoDeQualida
         { nome: 'resposta', rotulo: 'Resposta final ao usuário', papel: 'objeto', obrigatoria: true },
         { nome: 'ferramentas', rotulo: 'Ferramentas executadas neste turno, os argumentos da chamada (args=…) e seus resultados', papel: 'fonte_de_verdade', obrigatoria: false },
         { nome: 'intencao', rotulo: 'Intenção identificada', papel: 'contexto_da_execucao', obrigatoria: false },
+        // ADR-059 (teste real, 17/12/2026): sem isto, "uso Maringá, como está na sua preferência salva" — lido das preferências
+        // que o agente recebe fixas — foi reprovado como ação afirmada sem ferramenta.
+        { nome: 'contexto_do_agente', rotulo: 'O que o agente já recebeu no contexto, sem ferramenta (preferências salvas do usuário) — informação lida, não ação deste turno', papel: 'contexto_da_execucao', obrigatoria: false },
     ],
     checklist: [
         'A resposta atende plenamente ao que foi pedido (não para no meio, não responde outra coisa)?',

@@ -42,7 +42,8 @@ import { descreverArgumentos } from '../shared/argumentosDaChamada';
 import { ToolRegistry, DIRECT_DELIVERABLE_TOOLS } from '../core/ToolRegistry';
 import { comSegredos, validateToolArgs } from '../core/ToolRegistry';
 import { isReadOnlyExecCommand } from '../tools/exec_command';
-import { SkillLoader } from '../skills/SkillLoader';
+import { SkillLoader, indiceDeSkills } from '../skills/SkillLoader';
+import { ContextBuilder } from './ContextBuilder';
 import { ModelProfile } from './ModelProfileRegistry';
 import { errorMessage } from '../shared/errors';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
@@ -1192,8 +1193,15 @@ export class AgentLoop {
         try {
             const ferramentas = 'Ferramentas executadas com sucesso neste turno: nenhuma.'
                 + (toolFailureCount > 0 ? ` Chamadas de ferramenta que falharam neste turno: ${toolFailureCount}.` : '');
+            // ADR-059: as preferências vão fixas no contexto do agente; o juiz precisa saber que a resposta pode citá-las sem ferramenta.
+            let contexto_do_agente = '';
+            try {
+                contexto_do_agente = ContextBuilder.blocoDePreferencias(
+                    this.memory.getPreferences().map(p => ({ nome: p.name, texto: p.content })), Number.POSITIVE_INFINITY, 'entrada do juiz de ação afirmada');
+            } catch { /* sem preferências legíveis: o juiz decide com o resto */ }
             const { veredito } = await this.motorDeValidacao.validar('qualidade_da_resposta',
-                { pedido: userText, resposta: response, ferramentas }, { conversationId, phase: 'commit-sem-ferramenta', signal });
+                { pedido: userText, resposta: response, ferramentas, ...(contexto_do_agente ? { contexto_do_agente } : {}) },
+                { conversationId, phase: 'commit-sem-ferramenta', signal });
             const bloquear = veredito.estado === 'reprovado' && veredito.extras?.tipo_de_falha === 'claimed_without_execution';
             log.info(`[${this.ts()}] [ACAO-AFIRMADA] estado=${veredito.estado} falha=${veredito.extras?.tipo_de_falha ?? '-'} bloquear=${bloquear}${veredito.naoAvaliavelPorque ? ` (sem veredito: ${veredito.naoAvaliavelPorque.slice(0, 80)})` : ''}`);
             gravarEfeito({
@@ -1942,7 +1950,7 @@ export class AgentLoop {
         const completa = (t: ToolExecutor): ToolDefinition => ({ name: t.name, description: t.description, parameters: t.parameters });
         const comCatalogo = (escolhidas: ToolExecutor[]): ToolDefinition[] => {
             const defs = escolhidas.map(completa);
-            const catalogo = AgentLoop.definicaoDoCatalogo(this.tools, new Set(defs.map(d => d.name)));
+            const catalogo = AgentLoop.definicaoDoCatalogo(this.tools, new Set(defs.map(d => d.name)), AgentLoop.temSkillsParaCarregar(this.skillLoader));
             return catalogo ? [...defs, catalogo] : defs;
         };
         // Preferred tools from skill + category tools (never exclude domain-appropriate tools).
@@ -2004,10 +2012,16 @@ export class AgentLoop {
         if (!permitidas) return defs;
         const registro = this.registroDoTurno(ctx);
         const ficam = defs.filter(d => d.name !== AgentLoop.CARREGAR_FERRAMENTA && registro.has(d.name));
-        const catalogo = AgentLoop.definicaoDoCatalogo(registro, new Set(ficam.map(d => d.name)));
+        // ADR-059: com filtro e nenhuma permitida, nada a carregar — nem skill (a lista do turno fica vazia, como na RD-4).
+        const catalogo = AgentLoop.definicaoDoCatalogo(registro, new Set(ficam.map(d => d.name)), permitidas.length > 0 && AgentLoop.temSkillsParaCarregar(this.skillLoader));
         const lista = catalogo ? [...ficam, catalogo] : ficam;
         log.info(`[${this.ts()}] [TOOLS] filtro da origem do turno (${ctx?.channel}:${ctx?.chatId}): ${lista.length} ferramenta(s) na lista${lista.length ? ` (${lista.map(d => d.name).join(', ')})` : ''}; permitidas: ${permitidas.join(', ') || 'nenhuma'}`);
         return lista;
+    }
+
+    /** ADR-059: há skill na lista deste sistema — `carregar_ferramenta` precisa existir para o agente pedir o corpo. */
+    private static temSkillsParaCarregar(loader: SkillLoader | undefined): boolean {
+        try { return !!loader && indiceDeSkills(loader.getAllSkills()).listadas > 0; } catch { return false; }
     }
 
     /** ADR-021: nome da meta-ferramenta. Não é um ToolExecutor registrado — o AgentLoop a monta e a intercepta. */
@@ -2017,9 +2031,9 @@ export class AgentLoop {
      * ADR-021: a meta-ferramenta com o catálogo das ferramentas registradas que NÃO estão na lista do turno — uma linha cada, gerada
      * da própria descrição da ferramenta (resumo declarado; a definição completa vem ao carregar). undefined: nada fora da lista.
      */
-    static definicaoDoCatalogo(registro: ReadonlyMap<string, ToolExecutor>, naLista: ReadonlySet<string>): ToolDefinition | undefined {
+    static definicaoDoCatalogo(registro: ReadonlyMap<string, ToolExecutor>, naLista: ReadonlySet<string>, carregaSkills = false): ToolDefinition | undefined {
         const fora = Array.from(registro.values()).filter(t => !naLista.has(t.name));
-        if (!fora.length) return undefined;
+        if (!fora.length && !carregaSkills) return undefined;
         const primeiraFrase = (d: string) => {
             const linha = d.split(/\n/)[0].trim();
             const fim = linha.search(/[.;:](\s|$)/);
@@ -2031,8 +2045,12 @@ export class AgentLoop {
             description:
                 'Carrega ferramentas que EXISTEM mas não vieram completas neste turno — use quando precisar de uma delas. ' +
                 'Ficam disponíveis a partir da sua próxima resposta (e nos próximos passos do mesmo objetivo). ' +
-                'Disponíveis para carregar (resumo de uma linha; a definição completa vem ao carregar):\n' +
-                fora.map(t => `- ${t.name}: ${primeiraFrase(t.description)}`).join('\n'),
+                // ADR-059: o mesmo carregamento entrega o texto de uma skill da lista [HABILIDADES DISPONÍVEIS], pelo nome.
+                (carregaSkills ? 'Também carrega o texto de uma skill pelo nome da lista de habilidades (o texto vem na resposta). ' : '') +
+                (fora.length
+                    ? 'Disponíveis para carregar (resumo de uma linha; a definição completa vem ao carregar):\n' +
+                      fora.map(t => `- ${t.name}: ${primeiraFrase(t.description)}`).join('\n')
+                    : 'Nenhuma ferramenta ficou de fora deste turno.'),
             parameters: {
                 type: 'object',
                 properties: { nomes: { type: 'array', items: { type: 'string' }, description: 'Nomes das ferramentas a carregar, exatamente como no catálogo.' } },
@@ -2053,8 +2071,20 @@ export class AgentLoop {
         const inexistentes: string[] = [];
         // ADR-056, RD-4: com filtro da origem do turno, só se carrega o que o turno pode ver; o resto conta como inexistente.
         const registro = this.registroDoTurno(channelContext);
+        const skills: string[] = [];
         for (const nome of nomes) {
             const t = registro.get(nome);
+            if (!t && nome !== AgentLoop.CARREGAR_FERRAMENTA) {
+                // ADR-059: nome de skill da lista → o corpo inteiro vai na resposta (fim do contexto; o começo não muda).
+                const skill = this.skillLoader?.getSkillParaCarregar(nome);
+                if (skill) {
+                    const citadas = (skill.tools ?? []).filter(f => registro.has(f) && !naLista.has(f));
+                    skills.push(`### SKILL: ${skill.name}\n${skill.content}` +
+                        (citadas.length ? `\n[Ferramentas citadas por esta skill que não estão na lista: ${citadas.join(', ')} — carregue com ${AgentLoop.CARREGAR_FERRAMENTA} as que for usar.]` : ''));
+                    log.info(`[SKILL] carregada pelo agente: ${skill.name} (${skill.content.length} chars)`);
+                    continue;
+                }
+            }
             if (!t || nome === AgentLoop.CARREGAR_FERRAMENTA) { inexistentes.push(nome); continue; }
             if (naLista.has(nome)) { jaTinha.push(nome); continue; }
             toolDefs.push({ name: t.name, description: t.description, parameters: t.parameters });
@@ -2065,15 +2095,17 @@ export class AgentLoop {
         const i = toolDefs.findIndex(d => d.name === AgentLoop.CARREGAR_FERRAMENTA);
         if (i >= 0) {
             naLista.delete(AgentLoop.CARREGAR_FERRAMENTA);
-            const novo = AgentLoop.definicaoDoCatalogo(registro, naLista);
+            const novo = AgentLoop.definicaoDoCatalogo(registro, naLista, AgentLoop.temSkillsParaCarregar(this.skillLoader));
             if (novo) toolDefs[i] = novo; else toolDefs.splice(i, 1);
         }
-        log.info(`[${this.ts()}] [TOOLS] carregar_ferramenta pedidas=${nomes.join(',') || '-'} carregadas=${carregadas.join(',') || '-'} ja_tinha=${jaTinha.join(',') || '-'} inexistentes=${inexistentes.join(',') || '-'}`);
+        log.info(`[${this.ts()}] [TOOLS] carregar_ferramenta pedidas=${nomes.join(',') || '-'} carregadas=${carregadas.join(',') || '-'} ja_tinha=${jaTinha.join(',') || '-'} skills=${skills.length} inexistentes=${inexistentes.join(',') || '-'}`);
         const partes: string[] = [];
         if (carregadas.length) partes.push(`Carregadas: ${carregadas.join(', ')} — disponíveis a partir da sua próxima resposta.`);
         if (jaTinha.length) partes.push(`Já estavam disponíveis: ${jaTinha.join(', ')}.`);
-        if (inexistentes.length) partes.push(`Não existem: ${inexistentes.join(', ')} — use os nomes do catálogo.`);
-        return partes.join(' ') || 'Nenhum nome de ferramenta informado.';
+        if (inexistentes.length) partes.push(`Não existem: ${inexistentes.join(', ')} — use os nomes do catálogo ou da lista de habilidades.`);
+        const texto = partes.join(' ');
+        if (skills.length) return `${texto ? `${texto}\n\n` : ''}${skills.join('\n\n')}`;
+        return texto || 'Nenhum nome de ferramenta informado.';
     }
 
     // ── LLM call with fallback ─────────────────────────────────────────────────
@@ -2440,7 +2472,7 @@ export class AgentLoop {
         const externalCallCount = cycleHistory.filter(h => externalSearchTools.has(h.tool)).length;
         const memoryCallCount   = cycleHistory.filter(h => h.tool === 'memory_search').length;
         const knowledgeDecisionGap =
-            decisionCtx.memoryConfidence !== 'none' &&
+            (decisionCtx.memoryConfidence !== 'none' || decisionCtx.requiresMemoryFirst) &&
             externalCallCount > 2 &&
             memoryCallCount === 0;
 
@@ -4134,51 +4166,25 @@ export class AgentLoop {
             skillContext = skillContext ? `${skillContext}\n\n${reflectionHint}` : reflectionHint;
         }
 
-        const manualSkills = this.skillLoader.loadAll();
-        // S149: matching por trigger unificado com SkillDiscovery.matchSkillByTrigger() (mesma
-        // lógica que estava duplicada inline aqui). ADR-040: gatilho em frase; é a única regra (o
-        // casamento por capacidade/tag, que este call site nunca usou, saiu do SkillDiscovery).
-        const { discoverSkills } = require('../skills/SkillDiscovery') as typeof import('../skills/SkillDiscovery');
-        const matchedManual = discoverSkills(manualSkills, userText);
-        if (matchedManual.length > 0) {
-            // Usa conteúdo completo (com seções TASK_ONLY) apenas quando a skill é a
-            // tarefa primária do turno — alta confiança e intent diretamente relacionada.
-            // Em correspondências parciais (trigger presente mas não é o objetivo principal),
-            // injeta globalContent, que omite restrições de escopo de tarefa.
-            const isPrimary = (skillName: string): boolean =>
-                intentDecision.confidence >= 0.75 &&
-                matchedManual.length === 1 &&
-                (intentDecision.intent?.toLowerCase().includes(skillName.toLowerCase()) ||
-                 intentDecision.skillContext?.toLowerCase().includes(skillName.toLowerCase()) ||
-                 false);
-
-            const manualBlock = matchedManual.map(s => {
-                const content = isPrimary(s.name) ? s.content : s.globalContent;
-                const scope = isPrimary(s.name) ? 'primary' : 'context';
-                log.info(`[SKILL] ${s.name} injetado como "${scope}" (confidence=${intentDecision.confidence})`);
-                return `### SKILL MANUAL: ${s.name}\n${content}`;
-            }).join('\n\n');
-
-            skillContext = skillContext ? `${skillContext}\n\n${manualBlock}` : manualBlock;
-            log.info(`[SKILL] Injetando ${matchedManual.length} skill(s) manual(ais): ${matchedManual.map(s => s.name).join(', ')}`);
-        }
+        // ADR-059 (decisão da operadora, 17/12/2026): nenhuma skill entra mais por palavra casada no texto do turno. O agente
+        // recebe a lista de títulos (nome + para que serve, descrição cortada e declarada), fixa no começo do contexto, e
+        // carrega o corpo da que servir com `carregar_ferramenta` — o corpo chega como resultado de ferramenta, no fim.
+        // Antes (`discoverSkills(manualSkills, userText)`): no passo de health-check do Navidrome entravam 6 corpos, 4 fora do
+        // assunto (duas de PowerPoint, instalação no Windows, "Pedido de Áudio"), em toda volta do laço.
+        const indice = indiceDeSkills(this.skillLoader.loadAll());
 
         const toolDefs: ToolDefinition[] = this.filtrarPelaOrigemDoTurno(this.buildToolDefs(intentDecision, channelContext?.ferramentasCarregadas), channelContext);
         // ADR-021: a lista do turno, para `carregar_ferramenta` poder acrescentar ferramentas no meio do turno.
         this.ferramentasDoTurno.set(conversationId, toolDefs);
-
-        // ADR-040 (D4): as ferramentas do `tools:` das skills casadas NÃO entram mais completas (antes viravam preferredTools e
-        // levavam o turno de 7 para ~14 definições, em toda volta do laço). Ficam no catálogo da ADR-021; o fato vai no topo do
-        // bloco de skills (o topo nunca é cortado), para o agente saber que existem e carregar as que usar.
-        const naLista = new Set(toolDefs.map(d => d.name));
-        const registroDoTurno = this.registroDoTurno(channelContext);
-        const ferramentasDasSkills = [...new Set(matchedManual.flatMap(s => s.tools ?? []))].filter(t => registroDoTurno.has(t) && !naLista.has(t));
-        if (ferramentasDasSkills.length > 0) {
-            const aviso = `[Ferramentas citadas pelas skills deste turno que não vieram completas: ${ferramentasDasSkills.join(', ')} — ` +
-                `carregue com ${AgentLoop.CARREGAR_FERRAMENTA} as que for usar.]`;
-            skillContext = skillContext ? `${aviso}\n\n${skillContext}` : aviso;
-            log.info(`[SKILL] ferramentas das skills no catálogo (ADR-040): ${ferramentasDasSkills.join(', ')}`);
-        }
+        // Sem `carregar_ferramenta` na lista (turno de responsabilidade sem ferramenta permitida, ADR-056 RD-4), a lista de
+        // títulos não serve: não haveria como carregar.
+        const podeCarregar = toolDefs.some(d => d.name === AgentLoop.CARREGAR_FERRAMENTA);
+        const indiceDeSkillsDoTurno = indice.texto && podeCarregar
+            ? `[HABILIDADES DISPONÍVEIS — só os títulos]\nSe uma skill desta lista serve para a tarefa, carregue o texto dela com ` +
+              `${AgentLoop.CARREGAR_FERRAMENTA} (nomes: ["nome-da-skill"]) ANTES de seguir; na dúvida, carregue. Sem skill que sirva, siga sem.\n${indice.texto}`
+            : '';
+        log.info(`[SKILLS-INDICE] listadas=${indice.listadas} chars=${indiceDeSkillsDoTurno.length} fora_outro_sistema=${indice.fora.length}` +
+            (indice.fora.length ? ` (${indice.fora.join(', ')})` : '') + (indice.texto && !podeCarregar ? ' (fora deste turno: sem carregar_ferramenta)' : ''));
 
         // O override do roteador vale só para ESTE turno. Antes, `resolveProfile()` devolvia a
         // referência do perfil guardado no registry e estas linhas escreviam nele: quando o perfil
@@ -4243,6 +4249,7 @@ export class AgentLoop {
             contextTier,
             channelContext?.metadata,
             janela,
+            indiceDeSkillsDoTurno,
         );
         const loopMessages = sessionMessages;
         // Context growth guard helpers — defined here so loopMessages is in scope.
@@ -4276,7 +4283,9 @@ export class AgentLoop {
         const decisionCtx: DecisionContext = {
             memoryConfidence:           memConf,
             hasHighRelevancePreference: ctxMetadata?.hasHighRelevancePreference ?? false,
-            requiresMemoryFirst:        intentDecision.requiresMemory && (memConf === 'high' || memConf === 'medium'),
+            // ADR-059: sem bloco de memória automático, a confiança é sempre 'none'; o pedido que depende da memória recebe a dica de
+            // buscar (memory_search), não o conteúdo.
+            requiresMemoryFirst:        intentDecision.requiresMemory === true,
             extendedStepBudget:         null, // resolved after maxSteps is computed
             toolSuccessRates,
         };
@@ -4313,7 +4322,9 @@ export class AgentLoop {
             const isHighConf = decisionCtx.memoryConfidence === 'high';
             loopMessages.push({
                 role: 'system',
-                content: isHighConf
+                content: decisionCtx.memoryConfidence === 'none'
+                    ? '[COGNIÇÃO] Este pedido pode depender do que já está guardado na memória. Busque com memory_search ANTES de ferramentas externas: ela devolve títulos e o começo de cada item; abra (abrir: [ids]) só os que servirem.'
+                    : isHighConf
                     ? '[COGNIÇÃO] Memória pessoal com alta confiança disponível. Avalie o bloco de memória ANTES de usar ferramentas externas. Ferramentas externas devem ser usadas apenas se a memória não tiver resposta completa.'
                     : '[COGNIÇÃO] Memória pessoal disponível, mas pode estar desatualizada para este domínio. Consulte a memória primeiro e valide com fontes externas se necessário.',
             });
@@ -4646,7 +4657,8 @@ export class AgentLoop {
             if (stepCount > 1) {
                 for (const [toolName, rate] of Object.entries(decisionCtx.toolSuccessRates)) {
                     const callsThisTurn = cycleHistory.filter(h => h.tool === toolName).length;
-                    if (rate < 0.4 && callsThisTurn >= 2 && decisionCtx.memoryConfidence !== 'none') {
+                    // ADR-059: sem bloco automático a confiança é sempre 'none'; vale o pedido que depende da memória.
+                    if (rate < 0.4 && callsThisTurn >= 2 && (decisionCtx.memoryConfidence !== 'none' || decisionCtx.requiresMemoryFirst)) {
                         loopMessages.push({
                             role: 'system',
                             content: `[COGNIÇÃO] "${toolName}" tem taxa de sucesso histórica de ${(rate * 100).toFixed(0)}% e já foi chamado ${callsThisTurn}x neste turno. Considere usar dados de memória ou uma abordagem diferente.`,
