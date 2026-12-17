@@ -85,6 +85,8 @@ async function main(): Promise<void> {
         fs.rmSync(path.dirname(arquivo), { recursive: true, force: true });
         const recriado = psScriptPath();
         assert(fs.existsSync(recriado) && fs.readFileSync(recriado, 'utf8') === conteudo, 'pasta apagada é recriada com o script');
+        const sobras = fs.readdirSync(path.dirname(recriado)).filter((n) => n !== 'input.ps1');
+        assert(sobras.length === 0, 'a troca do arquivo não deixa .tmp para trás', sobras);
     }
 
     console.log('\n=== S530-3 — runPowerShell manda o texto pela entrada, nunca nos argumentos ===');
@@ -98,7 +100,7 @@ async function main(): Promise<void> {
     }
 
     if (!E_WINDOWS) {
-        console.log(`\n(S530-4 a S530-7 dependem do Windows; esta máquina é ${process.platform} — o job Windows do CI cobre.)`);
+        console.log(`\n(S530-4 a S530-9 dependem do Windows; esta máquina é ${process.platform} — o job Windows do CI cobre.)`);
     } else {
         console.log('\n=== S530-4 — a ferramenta `type` (com secret) não põe o texto nos argumentos ===');
         {
@@ -133,6 +135,24 @@ async function main(): Promise<void> {
             const r = await runPowerShell(['-Action', 'acao-inexistente-s530']);
             assert(r.code === 2, 'código 2', r);
             assert(r.err.includes('acao desconhecida'), 'erro diz a ação desconhecida', r.err);
+        }
+
+        console.log('\n=== S530-8 — PowerShell real: tecla sozinha não vira modificador duplicado ===');
+        {
+            const casos: Array<[string, string]> = [['enter', '{ENTER}'], ['ctrl+s', '^s'], ['alt+f4', '%{F4}'], ['alt', 'alt'], ['ctrl', 'ctrl']];
+            for (const [tecla, esperado] of casos) {
+                const r = await runPowerShell(['-Action', 'eco-tecla', '-Key', tecla]);
+                assert(r.code === 0 && r.out === esperado, `"${tecla}" → ${esperado}`, r);
+            }
+        }
+
+        console.log('\n=== S530-9 — type recusa quebra de linha (viraria Enter sem aprovação) ===');
+        {
+            const f = execFileFalso({ code: 0, out: 'ok' });
+            let r;
+            try { r = await new ComputerControlTool().execute({ action: 'type', text: 'linha 1\nlinha 2' }); } finally { f.restaurar(); }
+            assert(r?.success === false && /quebra de linha/.test(String(r.error)), 'recusado com o motivo', r);
+            assert(f.chamadas.length === 0, 'nada foi digitado', f.chamadas);
         }
     }
 

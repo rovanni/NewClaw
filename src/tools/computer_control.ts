@@ -53,6 +53,33 @@ function Read-TextoDaEntrada {
   $leitor = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), (New-Object System.Text.UTF8Encoding($false)))
   return $leitor.ReadToEnd()
 }
+function Get-Combinacao([string]$Key) {
+    $seq = $Key
+    $parts = $seq -split '\+'
+    $mods = @()
+    # Modificadores = tudo antes da ultima parte. Com uma parte so, nao ha modificador
+    # (o intervalo 0..-1 do PowerShell devolveria a propria tecla duas vezes).
+    $modificadores = @()
+    if ($parts.Length -gt 1) { $modificadores = $parts[0..($parts.Length-2)] }
+    foreach ($p in $modificadores) {
+      switch ($p.ToLower()) {
+        'ctrl'    { $mods += '^' }
+        'alt'     { $mods += '%' }
+        'shift'   { $mods += '+' }
+        default   { }
+      }
+    }
+    $last = $parts[-1]
+    $map = @{ 'enter'='{ENTER}'; 'tab'='{TAB}'; 'esc'='{ESC}'; 'escape'='{ESC}'; 'space'=' ';
+              'backspace'='{BACKSPACE}'; 'delete'='{DELETE}'; 'up'='{UP}'; 'down'='{DOWN}';
+              'left'='{LEFT}'; 'right'='{RIGHT}'; 'home'='{HOME}'; 'end'='{END}';
+              'pageup'='{PGUP}'; 'pagedown'='{PGDN}'; 'f1'='{F1}'; 'f2'='{F2}'; 'f3'='{F3}';
+              'f4'='{F4}'; 'f5'='{F5}'; 'f6'='{F6}'; 'f7'='{F7}'; 'f8'='{F8}'; 'f9'='{F9}';
+              'f10'='{F10}'; 'f11'='{F11}'; 'f12'='{F12}' }
+    $k = $last.ToLower()
+    if ($map.ContainsKey($k)) { $last = $map[$k] }
+    return ($mods -join '') + $last
+}
 try {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -104,29 +131,13 @@ switch ($Action) {
     Write-Output ([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($t)))
   }
   'key' {
-    $seq = $Key
-    $parts = $seq -split '\+'
-    $mods = @()
-    foreach ($p in $parts[0..($parts.Length-2)]) {
-      switch ($p.ToLower()) {
-        'ctrl'    { $mods += '^' }
-        'alt'     { $mods += '%' }
-        'shift'   { $mods += '+' }
-        default   { }
-      }
-    }
-    $last = $parts[-1]
-    $map = @{ 'enter'='{ENTER}'; 'tab'='{TAB}'; 'esc'='{ESC}'; 'escape'='{ESC}'; 'space'=' ';
-              'backspace'='{BACKSPACE}'; 'delete'='{DELETE}'; 'up'='{UP}'; 'down'='{DOWN}';
-              'left'='{LEFT}'; 'right'='{RIGHT}'; 'home'='{HOME}'; 'end'='{END}';
-              'pageup'='{PGUP}'; 'pagedown'='{PGDN}'; 'f1'='{F1}'; 'f2'='{F2}'; 'f3'='{F3}';
-              'f4'='{F4}'; 'f5'='{F5}'; 'f6'='{F6}'; 'f7'='{F7}'; 'f8'='{F8}'; 'f9'='{F9}';
-              'f10'='{F10}'; 'f11'='{F11}'; 'f12'='{F12}' }
-    $k = $last.ToLower()
-    if ($map.ContainsKey($k)) { $last = $map[$k] }
-    $combo = ($mods -join '') + $last
+    $combo = Get-Combinacao $Key
     [System.Windows.Forms.SendKeys]::SendWait($combo)
     Write-Output 'ok'
+  }
+  'eco-tecla' {
+    # Diagnostico: devolve a sequencia do SendKeys que 'key' enviaria, sem enviar nada.
+    Write-Output (Get-Combinacao $Key)
   }
   'screenshot' {
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -155,13 +166,31 @@ let scriptDir: string | null = null;
  */
 export function psScriptPath(): string {
     if (!scriptDir || !fs.existsSync(scriptDir)) {
-        scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'newclaw-cc-'));
+        const criada = fs.mkdtempSync(path.join(os.tmpdir(), 'newclaw-cc-'));
+        if (scriptDir === null) {
+            // A pasta é do processo: sai com ele (sem isso, cada reinício deixava uma no %TEMP%).
+            process.once('exit', () => {
+                try { if (scriptDir) fs.rmSync(scriptDir, { recursive: true, force: true }); } catch { /* saída do processo: nada a fazer */ }
+            });
+        }
+        scriptDir = criada;
     }
     const file = path.join(scriptDir, 'input.ps1');
     // BOM UTF-8: o PowerShell 5.1 lê .ps1 sem BOM na codepage do sistema.
     const esperado = '﻿' + PS_INPUT;
     const atual = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
-    if (atual !== esperado) fs.writeFileSync(file, esperado, 'utf8');
+    if (atual !== esperado) {
+        // Grava ao lado e troca de uma vez: uma chamada em paralelo nunca lê o arquivo pela metade.
+        const temporario = path.join(scriptDir, `input.${process.pid}.${Date.now()}.tmp`);
+        fs.writeFileSync(temporario, esperado, 'utf8');
+        try {
+            fs.renameSync(temporario, file);
+        } catch (e) {
+            // No Windows a troca falha se outro powershell.exe está lendo o arquivo agora: vira erro desta chamada.
+            fs.rmSync(temporario, { force: true });
+            throw e;
+        }
+    }
     return file;
 }
 
@@ -359,6 +388,11 @@ export class ComputerControlTool implements ToolExecutor {
         this.ensureWindows();
         const text = String(args.text ?? '');
         if (!text) throw new Error('type exige text.');
+        // Quebra de linha no SendKeys vira Enter: num chat, envia a mensagem em pedaços sem passar por aprovação.
+        // Enter é ação própria (action=key, key=enter), visível no plano e no gate.
+        if (/[\r\n]/.test(text)) {
+            throw new Error('type não aceita quebra de linha: digite cada linha e use action=key com key=enter entre elas.');
+        }
         const secret = args.secret === true;
         // SendKeys: escapa caracteres reservados
         const escaped = text.replace(/([+^%~(){}[\]])/g, '{$1}');
