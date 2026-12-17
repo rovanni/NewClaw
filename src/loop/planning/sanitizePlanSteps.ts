@@ -88,6 +88,9 @@ function plannedPathIntent(tool: string | undefined, args: Record<string, unknow
  */
 const REFERENCIA_UNICA_A_ETAPA = /^\{\{(step_\d+)\.output\}\}$/;
 
+/** S531 (D2): o que a etapa inserida faz, para o relato de progresso (texto fixo do núcleo, como o resto do relato). */
+export const RESUMO_DA_ETAPA_DO_AUDIO = 'Escrever a resposta que você vai receber em texto e em áudio';
+
 function descricaoDaEtapaDoAudio(descricaoDoEnvio: string, rascunhoDoPlanejador: string | undefined): string {
     const rascunho = rascunhoDoPlanejador
         ? `\nRascunho escrito pelo planejador, que ninguém conferiu (use só o que se sustentar):\n"""\n${rascunhoDoPlanejador}\n"""`
@@ -339,6 +342,7 @@ export async function sanitizePlanSteps(
                     description: descricaoDaEtapaDoAudio(String(s.description ?? 'Enviar áudio'), ref ? undefined : toolArgs.text),
                     toolName: undefined, toolArgs: undefined, fallbackSteps: [], status: 'pending' as const,
                     escreveOTextoDoAudio: true,
+                    resumoParaOUsuario: RESUMO_DA_ETAPA_DO_AUDIO,
                 });
                 log.info(`${logPrefix} [RESPOSTA-UNICA] step ${i + 1}: send_audio com texto do planejador (${texto.length} chars) — ` +
                     `etapa do agente ${idDaEtapa} inserida antes do envio para escrever e validar o conteúdo`);
@@ -506,6 +510,9 @@ export async function sanitizePlanSteps(
             status: 'pending' as const,
             // S529: a marca da etapa inserida sobrevive à nova sanitização do plano ajustado (RiskAnalyzer).
             ...(s.escreveOTextoDoAudio === true ? { escreveOTextoDoAudio: true } : {}),
+            // S531 (D2): o resumo que quem planejou escreveu para o usuário — o relato mostra só ele, nunca a description.
+            ...(typeof s.resumoParaOUsuario === 'string' && s.resumoParaOUsuario.trim()
+                ? { resumoParaOUsuario: s.resumoParaOUsuario.replace(/\s+/g, ' ').trim() } : {}),
         });
     }
 

@@ -1150,6 +1150,7 @@ export class GoalExecutionLoop {
                 const newSendSteps: PlanStep[] = dedupedSends.map((sendArgs, i) => ({
                     id: `step_deferred_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
                     description: `Enviar documento "${String(sendArgs['file_path'] ?? sendArgs['path'] ?? '(desconhecido)')}" ao usuário`,
+                    resumoParaOUsuario: GoalExecutionLoop.resumoDoEnvioDeArquivo(sendArgs['file_path'] ?? sendArgs['path']),
                     toolName: 'send_document',
                     toolArgs: sendArgs,
                     status: 'pending' as const,
@@ -1224,6 +1225,7 @@ export class GoalExecutionLoop {
                 const newAudioStep: PlanStep = {
                     id: `step_deferred_audio_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
                     description: 'Enviar resposta em áudio ao usuário',
+                    resumoParaOUsuario: 'Enviar a resposta em áudio',
                     toolName: 'send_audio',
                     toolArgs: cycleResult.deferredAudio,
                     status: 'pending',
@@ -2059,6 +2061,7 @@ export class GoalExecutionLoop {
                     const sendSteps: PlanStep[] = unsentFiles.slice(0, 2).map((filePath, i) => ({
                         id: `send_del_${Date.now()}_${i}`,
                         description: `Enviar ao usuário arquivo encontrado no workspace: ${filePath}`,
+                        resumoParaOUsuario: GoalExecutionLoop.resumoDoEnvioDeArquivo(filePath),
                         toolName: 'send_document',
                         toolArgs: { file_path: filePath },
                         status: 'pending' as const,
@@ -5409,6 +5412,15 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         }
         const aprovada = daGeracao.find(a => a.result === 'success' && producesUserReadableText(a.toolName));
         return aprovada ? GoalExecutionLoop.textoInteiro(aprovada, saidasCompletas) : undefined;
+    }
+
+    /**
+     * S531 (D2): o resumo, para o relato de progresso, de um envio de arquivo que o próprio laço injeta no plano. Só o nome do
+     * arquivo: o caminho inteiro é detalhe interno (pasta do workspace, usuário do sistema).
+     */
+    static resumoDoEnvioDeArquivo(caminho: unknown): string {
+        const nome = typeof caminho === 'string' ? path.basename(caminho.replace(/\\/g, '/')) : '';
+        return nome ? `Enviar o arquivo "${nome}"` : 'Enviar o arquivo';
     }
 
     /** A etapa que escreve o texto de um áudio: a que o pediu (entrega adiada do AgentLoop) ou a que o texto referencia. */

@@ -18,7 +18,7 @@ import * as path from 'path';
 import Database from 'better-sqlite3';
 import { parseProtocolJson, parseLLMResponse, extractFinalText } from '../../loop/agentOutputParser';
 import { ProtocolParser, detectDegeneratedOutput } from '../../loop/ProtocolParser';
-import { avaliarRelatoDeProgresso, descricaoParaOUsuario } from '../../loop/relatoDeProgresso';
+import { avaliarRelatoDeProgresso, rotuloDaEtapa } from '../../loop/relatoDeProgresso';
 import { GracefulDeliveryOrchestrator, sanitizarBlockerParaUsuario } from '../../loop/GracefulDeliveryOrchestrator';
 import { GoalOrchestrator, pareceNovaSolicitacao } from '../../loop/GoalOrchestrator';
 import { GoalStore } from '../../loop/GoalStore';
@@ -100,12 +100,11 @@ function main(): void {
 
     console.log('\n=== S525.2 — Teste 2: Progresso inteligente e limpeza de jargão ===');
     {
-        assert(descricaoParaOUsuario('AGENTLOOP DECISIVO — comparar faixas do Spotify') === 'comparar faixas do Spotify',
-            'remove prefixo AGENTLOOP DECISIVO');
-        assert(descricaoParaOUsuario('MODO EXECUCAO (produzir resultado, nao apenas ler): montar playlist') === 'montar playlist',
-            'remove prefixo MODO EXECUCAO');
-        assert(descricaoParaOUsuario('Finalizador A (PRODUZ resultado): recalcular contagem') === 'recalcular contagem',
-            'remove prefixo Finalizador A');
+        // S531 (D2): o jargão não é mais limpo por regex da description — o relato só mostra o resumo escrito para o usuário.
+        const tecnica: any = { id: 'a1', description: 'AGENTLOOP DECISIVO — comparar faixas do Spotify', resumoParaOUsuario: 'Comparar as faixas do Spotify', status: 'pending' };
+        const semResumo: any = { id: 'a2', description: 'MODO EXECUCAO (produzir resultado, nao apenas ler): montar playlist', status: 'pending' };
+        assert(rotuloDaEtapa(tecnica, [tecnica, semResumo]) === 'Comparar as faixas do Spotify', 'mostra o resumo, não a description');
+        assert(rotuloDaEtapa(semResumo, [tecnica, semResumo]) === 'etapa 2 de 2', 'sem resumo, só a posição — nada da description');
 
         const agora = Date.now();
         const goalSemAvanco: any = {

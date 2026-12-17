@@ -18,7 +18,7 @@ process.env.SEGREDO_S445 = 'senhaSecreta-S445-9f3';
 import { ToolRegistry } from '../../core/ToolRegistry';
 import { permissionRegistry } from '../../core/PermissionRegistry';
 import { OperationalMode } from '../../core/CapabilityMode';
-import { intervaloDoRelatoMs, descricaoParaOUsuario, montarRelatoDeProgresso } from '../../loop/relatoDeProgresso';
+import { intervaloDoRelatoMs, rotuloDaEtapa, montarRelatoDeProgresso } from '../../loop/relatoDeProgresso';
 import { makeLoop, makeGoal, channelContext } from './_fixtures/goalLoopHarness';
 
 let passed = 0;
@@ -40,16 +40,18 @@ async function main(): Promise<void> {
     assert(intervaloDoRelatoMs() === 2 * 60_000, 'configurável');
 
     console.log('\n=== S445-2 — o texto: fatos do goal, sem jargão interno nem segredo ===');
-    const d = descricaoParaOUsuario('AgentLoop (step SEM toolName): instalar o mod no servidor com senhaSecreta-S445-9f3 [ATENÇÃO — tentativa anterior retornou output irrelevante]');
-    assert(d.startsWith('instalar o mod no servidor'), 'sem o prefixo de roteamento interno', d);
+    // S531 (D2): o relato mostra o resumo escrito para o usuário; a description (instrução do executor) nunca aparece.
+    const etapaTecnica: any = { id: 'x1', description: 'AgentLoop (step SEM toolName): instalar o mod no servidor [ATENÇÃO — tentativa anterior retornou output irrelevante]', resumoParaOUsuario: 'Instalar o mod com senhaSecreta-S445-9f3', status: 'pending' };
+    const d = rotuloDaEtapa(etapaTecnica, [etapaTecnica]);
+    assert(d.startsWith('Instalar o mod'), 'o resumo de quem planejou', d);
     assert(!/ATENÇÃO|SEM toolName|AgentLoop/.test(d), 'sem marcadores internos', d);
     assert(!d.includes('senhaSecreta-S445-9f3'), 'valor do cofre mascarado', d);
     const agora = Date.now();
     const goal: any = {
         currentPlan: [
-            { id: 's1', description: 'baixar o mod', status: 'completed' },
-            { id: 's2', description: 'SEM toolName (AgentLoop executa a skill x): habilitar o mod no mundo', status: 'completed' },
-            { id: 's3', description: 'reiniciar o servidor e conferir a porta', status: 'pending' },
+            { id: 's1', description: 'baixar o mod', resumoParaOUsuario: 'baixar o mod', status: 'completed' },
+            { id: 's2', description: 'SEM toolName (AgentLoop executa a skill x): habilitar o mod no mundo', resumoParaOUsuario: 'habilitar o mod no mundo', status: 'completed' },
+            { id: 's3', description: 'reiniciar o servidor e conferir a porta', resumoParaOUsuario: 'reiniciar o servidor e conferir a porta', status: 'pending' },
         ],
         attempts: [
             { planStepId: 's1', result: 'success', executedAt: agora - 9 * 60_000 },   // antes do último relato: não repete
@@ -66,7 +68,7 @@ async function main(): Promise<void> {
     assert(/Nenhum passo novo concluído/.test(nada), 'sem novidade, diz isso (não inventa progresso)', nada);
     // Teste real (23/10): o passo do agente termina 'partial' — antes nunca aparecia como concluído.
     const parcial = montarRelatoDeProgresso({
-        currentPlan: [{ id: 'p1', description: 'rodar o script longo.js', status: 'completed', executedAt: agora - 60_000 }],
+        currentPlan: [{ id: 'p1', description: 'rodar o script longo.js', resumoParaOUsuario: 'rodar o script longo.js', status: 'completed', executedAt: agora - 60_000 }],
         attempts: [{ planStepId: 'p1', result: 'partial', executedAt: agora - 60_000 }],
     } as any, agora - 6 * 60_000, agora - 5 * 60_000, agora);
     assert(/Concluído desde o último aviso: rodar o script longo\.js\./.test(parcial), 'passo concluído com tentativa "partial" aparece como concluído', parcial);
@@ -81,7 +83,7 @@ async function main(): Promise<void> {
         const { loop, goalStore } = makeLoop({ achieved: true, summary: 'mod instalado' }, { formatoDoMotor: true });
         const avisos: Array<{ sessao: string; texto: string }> = [];
         loop.setAvisoAoUsuario(async (sessao, texto) => { avisos.push({ sessao, texto }); });
-        const g = makeGoal(goalStore, [{ id: 's1', description: 'instalar o mod no servidor', toolName: TOOL, toolArgs: {}, status: 'pending', fallbackSteps: [] } as any], { toolsTried: [TOOL] });
+        const g = makeGoal(goalStore, [{ id: 's1', description: 'instalar o mod no servidor', resumoParaOUsuario: 'instalar o mod no servidor', toolName: TOOL, toolArgs: {}, status: 'pending', fallbackSteps: [] } as any], { toolsTried: [TOOL] });
         const emAndamento: boolean[] = [];
         const vigia = setInterval(() => emAndamento.push(loop.estaExecutando(g.id)), 200);
         const res: any = await (loop as any).runLoop(g, channelContext, undefined, 0, 0);
