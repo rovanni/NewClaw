@@ -33,6 +33,7 @@ import { gravarAvaliacao, novaAvaliacaoId, versaoDoPrompt, INSTRUCAO_FALTOU, INS
 import type { CallTelemetry } from '../core/providerTypes';
 import { obterMotor } from '../validation/motorPadrao';
 import type { DecisaoDeRisco } from '../validation/tipos/demaisTipos';
+import { campoDoResumoParaOUsuario } from './relatoDeProgresso';
 
 const log = createLogger('RiskAnalyzer');
 
@@ -724,7 +725,7 @@ export class RiskAnalyzer {
         rejectionReason?: string;
     }> {
         const stepsStr = plan
-            .map((s, i) => `${i + 1}. [${s.toolName ?? 'agentloop'}] ${s.description}`)
+            .map((s, i) => `${i + 1}. [${s.toolName ?? 'agentloop'}] ${s.description}${s.resumoParaOUsuario ? `\n   resumoParaOUsuario: ${s.resumoParaOUsuario}` : ''}`)
             .join('\n');
 
         // Origem dos logs desta revisão: no modo sombra nenhuma linha pode se passar por um efeito
@@ -796,7 +797,7 @@ ${INSTRUCAO_FALTOU}
 ${INSTRUCAO_DIFICULDADE}
 
 Responda APENAS com JSON válido (sem markdown, máximo 5 steps). Se incluir "faltou" ou "dificuldade", o valor precisa explicar o problema; não deixe o campo vazio nem use texto genérico:
-{"risks": ["risco 1"], "plan": [{"id": "step_1", "description": "...", "toolName": "...", "toolArgs": {...}}, ...], "faltou": "(omita ou descreva a lacuna)", "dificuldade": "(omita ou descreva o problema)"}
+{"risks": ["risco 1"], "plan": [{"id": "step_1", "description": "...", ${campoDoResumoParaOUsuario()}, "toolName": "...", "toolArgs": {...}}, ...], "faltou": "(omita ou descreva a lacuna)", "dificuldade": "(omita ou descreva o problema)"}
 OU
 {"risks": [], "plan": null, "faltou": "(omita ou descreva a lacuna)", "dificuldade": "(omita ou descreva o problema)"}`;
 

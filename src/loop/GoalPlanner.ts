@@ -12,6 +12,7 @@
  */
 
 import { indiceDeSkills } from '../skills/SkillLoader';
+import { campoDoResumoParaOUsuario } from './relatoDeProgresso';
 import path from 'path';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
@@ -212,6 +213,7 @@ Responda APENAS com JSON válido (sem markdown):
     {
       "id": "step_1",
       "description": "descrição curta do que este step faz",
+      ${campoDoResumoParaOUsuario()},
       "toolName": "write",
       "toolArgs": {
         "path": "index.html",
@@ -646,6 +648,7 @@ Responda APENAS com JSON válido (sem markdown):
     {
       "id": "step_1",
       "description": "descrição curta",
+      ${campoDoResumoParaOUsuario()},
       "toolName": "nome_da_ferramenta",
       "toolArgs": { "argumento": "valor" }
     }
@@ -1274,7 +1277,7 @@ Ferramentas disponíveis: ${toolNames.join(', ')}
 ${buildToolContracts(toolNames)}
 
 Decomponha em 2-3 steps executáveis. Responda APENAS com JSON válido (sem markdown):
-{"steps":[{"id":"step_1","description":"descrição","toolName":"nome_da_tool","toolArgs":{"arg":"valor"}}],"strategy":"estratégia em 1 linha"}
+{"steps":[{"id":"step_1","description":"descrição",${campoDoResumoParaOUsuario()},"toolName":"nome_da_tool","toolArgs":{"arg":"valor"}}],"strategy":"estratégia em 1 linha"}
 
 Regras:
 - Use EXATAMENTE os nomes de ferramenta listados acima

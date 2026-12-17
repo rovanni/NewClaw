@@ -181,6 +181,12 @@ export interface PlanStep {
      * ferramenta. Marca estrutural: uma etapa que o planejador escreveu, mesmo alimentando o áudio, não a tem.
      */
     escreveOTextoDoAudio?: boolean;
+    /**
+     * S531 (17/12/2026, D2): o que a etapa faz, numa frase curta para o usuário, escrita por quem planejou (o planejador ou o
+     * revisor de risco) no idioma configurado. É o que o relato de progresso mostra; `description` é instrução para o
+     * executor e nunca vai ao usuário. Sem resumo, o relato diz "etapa N de M".
+     */
+    resumoParaOUsuario?: string;
 }
 
 // ── Attempts ─────────────────────────────────────────────────────────────────
