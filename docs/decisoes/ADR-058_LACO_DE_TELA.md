@@ -367,7 +367,7 @@ preset dele também passa `--vision`.
 
 A primeira tentativa não chegou ao modelo. O servidor do Strata parou entre 13:22:38 (última linha do log, já
 carregado) e 13:23:51, sem erro no log. A janela dele estava aberta como aba do Windows Terminal, e o Windows Terminal
-inteiro tinha fechado. A causa não foi observada. As chamadas devolveram `fetch failed` em 3 ms, e o turno terminou
+inteiro tinha fechado: a operadora fechou as abas dele, sem saber que o servidor estava numa delas. As chamadas devolveram `fetch failed` em 3 ms, e o turno terminou
 em erro. Religado numa janela própria (`conhost`), o pedido foi refeito.
 
 **Plano:** 6 passos fixos de novo. `exec_command` em PowerShell (cria a pasta se faltar, recria o arquivo vazio e
