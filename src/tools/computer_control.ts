@@ -1,7 +1,7 @@
 /**
  * computer_control — Controle do próprio computador (tela, mouse, teclado e navegador)
  *
- * Roda EM PROCESSO na máquina onde o NewClaw está instalado (o PC do Luciano, Windows).
+ * Roda EM PROCESSO na máquina onde o NewClaw está instalado (o PC do dono, Windows).
  * Não depende de VPS, de agente HTTP remoto nem de porta aberta: é o NewClaw controlando
  * a sessão gráfica onde ele mesmo está rodando.
  *
@@ -18,6 +18,11 @@
  *    exec_command/ssh_exec: controlar mouse e teclado pode apagar arquivo, comprar, enviar.
  *  - Texto digitado NUNCA volta no resultado (só o tamanho), e `secret: true` mascara também
  *    o tamanho. Evita senha em log/transcript.
+ *  - O texto a digitar vai ao PowerShell pela entrada padrão, nunca pela linha de comando:
+ *    a linha de comando de um processo é legível por qualquer outro processo da máquina.
+ *  - O script .ps1 vive numa pasta própria do processo (mkdtemp) e é conferido byte a byte
+ *    antes de cada execução: se mudou (atualização do código ou alguém trocou o arquivo),
+ *    é regravado.
  *  - Conteúdo de página é DADO, não instrução: browser_text devolve texto cru delimitado,
  *    para o modelo tratar como untrusted.
  */
@@ -41,7 +46,14 @@ const MAX_TEXT = 20000;
 /* ------------------------------------------------------------------ */
 
 const PS_INPUT = String.raw`
-param([string]$Action, [int]$X = 0, [int]$Y = 0, [string]$Button = 'left', [string]$Text = '', [string]$Key = '', [string]$Out = '')
+param([string]$Action, [int]$X = 0, [int]$Y = 0, [string]$Button = 'left', [string]$Key = '', [string]$Out = '')
+$ErrorActionPreference = 'Stop'
+# Texto chega pela entrada padrao, em UTF-8 (nunca pela linha de comando).
+function Read-TextoDaEntrada {
+  $leitor = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), (New-Object System.Text.UTF8Encoding($false)))
+  return $leitor.ReadToEnd()
+}
+try {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -82,8 +94,14 @@ switch ($Action) {
     Write-Output 'ok'
   }
   'type' {
+    $Text = Read-TextoDaEntrada
     [System.Windows.Forms.SendKeys]::SendWait($Text)
     Write-Output 'ok'
+  }
+  'eco-entrada' {
+    # Diagnostico: devolve em base64 (UTF-8) o texto lido da entrada, sem digitar nada.
+    $t = Read-TextoDaEntrada
+    Write-Output ([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($t)))
   }
   'key' {
     $seq = $Key
@@ -119,33 +137,57 @@ switch ($Action) {
     $g.Dispose(); $bmp.Dispose()
     Write-Output 'ok'
   }
-  default { Write-Output "acao desconhecida: $Action" }
+  default { [Console]::Error.WriteLine("acao desconhecida: $Action"); exit 2 }
+}
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
 }
 `;
 
-/** Escreve o script .ps1 uma vez e chama com -File (evita inferno de quoting em -Command). */
-function psScriptPath(): string {
-    const dir = path.join(os.tmpdir(), 'newclaw-cc');
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, 'input.ps1');
-    if (!fs.existsSync(file)) fs.writeFileSync(file, PS_INPUT, 'utf8');
+/** Pasta própria deste processo para o script (criada uma vez, com nome imprevisível). */
+let scriptDir: string | null = null;
+
+/**
+ * Caminho do script .ps1, chamado com -File (evita inferno de quoting em -Command).
+ * Confere o conteúdo a cada chamada e regrava se diferir do PS_INPUT deste código.
+ * Exportada para o teste S530.
+ */
+export function psScriptPath(): string {
+    if (!scriptDir || !fs.existsSync(scriptDir)) {
+        scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'newclaw-cc-'));
+    }
+    const file = path.join(scriptDir, 'input.ps1');
+    // BOM UTF-8: o PowerShell 5.1 lê .ps1 sem BOM na codepage do sistema.
+    const esperado = '﻿' + PS_INPUT;
+    const atual = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    if (atual !== esperado) fs.writeFileSync(file, esperado, 'utf8');
     return file;
 }
 
-function runPowerShell(args: string[], timeoutMs = 20000): Promise<{ out: string; err: string; code: number }> {
+/**
+ * Roda o script. `stdinText` (quando houver) vai pela entrada padrão — nunca nos argumentos.
+ * Exportada para o teste S530.
+ */
+export function runPowerShell(args: string[], stdinText?: string, timeoutMs = 20000): Promise<{ out: string; err: string; code: number }> {
     return new Promise((resolve) => {
-        execFile(
+        const child = execFile(
             'powershell.exe',
             ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psScriptPath(), ...args],
             { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 * 8 },
             (err, stdout, stderr) => {
+                const codigo = err ? (err as NodeJS.ErrnoException).code : 0;
                 resolve({
                     out: (stdout || '').toString().trim(),
                     err: (stderr || '').toString().trim(),
-                    code: err ? (typeof (err as NodeJS.ErrnoException).code === 'number' ? Number((err as NodeJS.ErrnoException).code) : 1) : 0,
+                    code: typeof codigo === 'number' ? codigo : (err ? 1 : 0),
                 });
             }
         );
+        if (child.stdin) {
+            child.stdin.on('error', () => undefined); // processo que morre antes de ler não derruba o Node
+            child.stdin.end(stdinText ?? '', 'utf8');
+        }
     });
 }
 
@@ -197,8 +239,8 @@ export class ComputerControlTool implements ToolExecutor {
         'Controla ESTE computador (a máquina onde o NewClaw está rodando): tira screenshot, move/clica o ' +
         'mouse, digita texto e teclas, e opera um navegador Playwright isolado (abrir, clicar, digitar, ' +
         'extrair texto, screenshot, fechar). Use quando a tarefa exige ver a tela ou operar algo sem API ' +
-        '(sistema legado, portal, app desktop, teste de UI). Toda ação de navegador é verificada por ' +
-        'screenshot/URL antes de reportar sucesso.';
+        '(sistema legado, portal, app desktop, teste de UI). O resultado diz só o que a ação observou ' +
+        '(URL, status HTTP, título); ele não confirma o efeito na tela — para conferir, tire um screenshot.';
 
     parameters = {
         type: 'object',
@@ -284,6 +326,7 @@ export class ComputerControlTool implements ToolExecutor {
     private async cursorPos(): Promise<ToolResult> {
         this.ensureWindows();
         const r = await runPowerShell(['-Action', 'pos']);
+        if (r.code !== 0 || !r.out) throw new Error(r.err || 'falha ao ler a posição do cursor');
         return { success: true, output: `Cursor em: ${r.out}` };
     }
 
@@ -319,7 +362,8 @@ export class ComputerControlTool implements ToolExecutor {
         const secret = args.secret === true;
         // SendKeys: escapa caracteres reservados
         const escaped = text.replace(/([+^%~(){}[\]])/g, '{$1}');
-        const r = await runPowerShell(['-Action', 'type', '-Text', escaped]);
+        // Pela entrada padrão: na linha de comando o texto (senha inclusive) ficaria visível a outros processos.
+        const r = await runPowerShell(['-Action', 'type'], escaped);
         if (r.code !== 0) throw new Error(r.err || 'falha ao digitar');
         return {
             success: true,
