@@ -199,6 +199,10 @@ export class ContextBudget {
 
     buildMessages(params: {
         systemPrompt: string;
+        /** ADR-059 (D1-a): as preferências salvas, fixas no começo, logo depois do prompt-mestre. */
+        preferencesBlock?: string;
+        /** ADR-059: a lista de títulos das skills, fixa no começo (o corpo vem por `carregar_ferramenta`). */
+        skillsIndexBlock?: string;
         stateBlock?: string;
         memoryBlock?: string;
         skillsBlock?: string;
@@ -212,6 +216,18 @@ export class ContextBudget {
         const system = truncateToTokens(params.systemPrompt, this.config.systemMaxTokens);
         blocks.push({ role: 'system', content: system, priority: 10 });
         totalTokens += estimateTokens(system);
+
+        // ADR-059: o que não muda de um turno para outro vem logo depois do prompt-mestre, antes do [ESTADO] (que tem o minuto):
+        // assim o começo do contexto é o mesmo entre turnos e o cache de prefixo do provedor vale (ADR-052/053). Sem teto
+        // próprio: os dois têm tamanho conhecido e declarado; no estouro do contexto, o corte por prioridade é declarado.
+        if (params.preferencesBlock) {
+            blocks.push({ role: 'system', content: params.preferencesBlock, priority: 7 });
+            totalTokens += estimateTokens(params.preferencesBlock);
+        }
+        if (params.skillsIndexBlock) {
+            blocks.push({ role: 'system', content: params.skillsIndexBlock, priority: 6 });
+            totalTokens += estimateTokens(params.skillsIndexBlock);
+        }
 
         if (params.stateBlock) {
             const state = truncateToTokens(params.stateBlock, this.config.stateMaxTokens);

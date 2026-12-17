@@ -43,10 +43,13 @@ export class SessionContext {
     private sessionManager: SessionManager;
     private contextBuilder: ContextBuilder;
     private budgetConfig?: Partial<typeof DEFAULT_BUDGET>;
+    /** ADR-059: só para as preferências salvas, fixas no começo; o resto da memória vem por `memory_search`. */
+    private memory: MemoryManager;
 
     constructor(sessionManager: SessionManager, memory: MemoryManager, budgetConfig?: Partial<typeof DEFAULT_BUDGET>) {
         this.sessionManager = sessionManager;
         this.contextBuilder = new ContextBuilder(memory);
+        this.memory = memory;
         this.budgetConfig = budgetConfig;
     }
 
@@ -71,6 +74,8 @@ export class SessionContext {
         channelMetadata?: Record<string, unknown>,
         /** ADR-051: a janela MEDIDA do modelo deste turno (ProviderFactory.janelaMedida); ausente = não medida. */
         janelaDoModelo?: JanelaMedida,
+        /** ADR-059: a lista de títulos das skills (montada pelo AgentLoop, que tem o SkillLoader); vai fixa no começo. */
+        indiceDeSkills?: string,
     ): Promise<SessionContextResult> {
         // ADR-051 — o histórico literal do turno: 25% da janela medida (teto e piso no .env). O que passa disso vai para o
         // resumo ANTES de montar o contexto, com a mesma conta do histórico, então nada fica entre os dois.
@@ -110,14 +115,20 @@ export class SessionContext {
             log.warn(`SessionContext: no checkpoint for session with ${stats.totalTranscriptEntries} entries — historical context may be missing`);
         }
 
-        // 3. Get semantic memory context (compact, top-K — NOT full graph)
-        let memoryContext = '';
+        // 3. ADR-059 (decisão da operadora, 17/12/2026): a memória NÃO entra mais sozinha. Antes, `contextBuilder.buildContext`
+        // buscava nós sobre o texto do turno e mandava ~850 tokens em toda volta — na semana de 11 a 17/12, com
+        // contaminationRatio >= 0,5 em 60 de 88 turnos (cronograma acadêmico e CVE no health-check do Navidrome). Agora o
+        // agente busca com `memory_search` quando precisar, vê títulos e abre o que escolher. Ficam fixas no começo só as
+        // preferências salvas (D1-a), no mesmo formato de sempre (`ContextBuilder.blocoDePreferencias`).
+        let preferencesBlock = '';
         try {
-            memoryContext = await this.contextBuilder.buildContext(currentMessage, undefined, contextTier);
-            stats.semanticContextUsed = memoryContext.length > 0;
+            preferencesBlock = ContextBuilder.blocoDePreferencias(
+                this.memory.getPreferences().map(p => ({ nome: p.name, texto: p.content })),
+                Math.floor((this.budgetConfig?.memoryMaxTokens ?? DEFAULT_BUDGET.memoryMaxTokens) * 3.5));
         } catch (err) {
-            log.warn(`SessionContext: semantic context build failed (non-fatal): ${err}`);
+            log.warn(`SessionContext: preferências não lidas (segue sem elas): ${err}`);
         }
+        stats.semanticContextUsed = false;
 
         // 4. Build state block (short, essential info)
         const now = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'full', timeStyle: 'short' });
@@ -161,10 +172,9 @@ export class SessionContext {
         // 5. Build context using ContextBudget (modular, budgeted)
         const blocks: ContextBlock[] = budget.buildMessages({
             systemPrompt,
+            preferencesBlock: preferencesBlock || undefined,
+            skillsIndexBlock: indiceDeSkills || undefined,
             stateBlock,
-            memoryBlock: memoryContext
-                ? `[MEMÓRIA — CONTEXTO PESSOAL DO USUÁRIO]\nCRÍTICO: o bloco abaixo pode conter [PREFERÊNCIAS SALVAS DO USUÁRIO]. Leia-o ANTES de qualquer outra coisa: a preferência que trata do assunto do pedido SOBRESCREVE o conhecimento geral do modelo; as que não tratam do assunto não se aplicam.\n${memoryContext}`
-                : undefined,
             skillsBlock: skillsBlock ? `[HABILIDADES]\n${skillsBlock}` : undefined,
             checkpointBlock: checkpointSummary || undefined,
             recentMessages: transcriptMessages

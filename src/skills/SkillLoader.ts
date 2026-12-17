@@ -217,6 +217,53 @@ export function linhaDoCatalogo(s: Skill, recuo = ''): string {
     return `${recuo}- ${s.name}: ${s.description}${avisos}`;
 }
 
+/**
+ * ADR-059 (D da operadora, 17/12/2026): a skill é de outro sistema e fica FORA da lista deste — como o `platforms:` do Hermes.
+ * Só por fato do cabeçalho, nunca por palpite: `plataformas` declaradas sem este sistema; ou, sem `plataformas`, nascida em
+ * outro sistema (`sistema_origem`) e nunca validada neste (`validada_em`). Sem nenhum desses campos: fica (desconhecido não
+ * exclui). A skill continua instalada e editável no painel; só não aparece na lista do agente deste sistema.
+ */
+export function deOutroSistema(s: SkillMeta, plataforma: string = process.platform): boolean {
+    const plats = (s.plataformas ?? []).map(p => p.toLowerCase());
+    if (plats.length > 0) return !plats.includes('todas') && !plats.includes(plataforma);
+    if (!s.sistemaOrigem || s.sistemaOrigem.toLowerCase() === plataforma) return false;
+    return !(s.validadaEm ?? []).some(v => v.sistema === plataforma);
+}
+
+/**
+ * ADR-059 (D2 da operadora): quantos caracteres da descrição entram na lista de títulos. Padrão 60, o mesmo do
+ * `skills.index_desc_limit` do Hermes; `SKILLS_INDICE_DESCRICAO` muda (0 ou inválido = o padrão). O corte é declarado no
+ * cabeçalho da lista; a descrição inteira vem com o corpo, quando o modelo carrega a skill.
+ */
+export function limiteDaDescricaoNoIndice(env: NodeJS.ProcessEnv = process.env): number {
+    const n = parseInt(env.SKILLS_INDICE_DESCRICAO ?? '', 10);
+    return Number.isFinite(n) && n > 0 ? n : 60;
+}
+
+/**
+ * ADR-059 — a lista de títulos das skills (nome + para que serve, descrição cortada), a mesma para o agente, o planejador e
+ * o juiz de suficiência. Nada do corpo: ele vem quando o modelo pede (`carregar_ferramenta`). Ordem estável (a do
+ * carregador), para o começo do prompt continuar igual entre turnos e o cache do provedor valer (ADR-052/053).
+ * `fora`: as skills de outro sistema, que não entram (declarado no cabeçalho, com a contagem).
+ */
+export function indiceDeSkills(skills: Skill[], opcoes: { limite?: number; plataforma?: string; recuo?: string } = {}): { texto: string; fora: string[]; listadas: number } {
+    const limite = opcoes.limite ?? limiteDaDescricaoNoIndice();
+    const plataforma = opcoes.plataforma ?? process.platform;
+    const recuo = opcoes.recuo ?? '';
+    const fora = skills.filter(s => deOutroSistema(s, plataforma)).map(s => s.name);
+    const ficam = skills.filter(s => !deOutroSistema(s, plataforma));
+    const linhas = ficam.map(s => {
+        const d = (s.description || '').replace(/\s+/g, ' ').trim();
+        const desc = d.length > limite ? `${d.slice(0, limite).trimEnd()}…` : d;
+        const avisos = s.avisos?.curtos.length ? ` [${s.avisos.curtos.join('; ')}]` : '';
+        return `${recuo}- ${s.name}: ${desc}${avisos}`;
+    });
+    if (linhas.length === 0) return { texto: '', fora, listadas: 0 };
+    const cabecalho = `${recuo}(${linhas.length} skill(s); descrição cortada em ${limite} caracteres — o texto inteiro vem ao carregar` +
+        (fora.length ? `; ${fora.length} skill(s) de outro sistema não entram nesta lista` : '') + ')';
+    return { texto: `${cabecalho}\n${linhas.join('\n')}`, fora, listadas: linhas.length };
+}
+
 export class SkillLoader {
     private skillsDir: string;
     private cache: Map<string, Skill> = new Map();
@@ -444,13 +491,17 @@ export class SkillLoader {
     }
 
     /**
-     * Retorna resumo das skills para o router
+     * A lista de títulos das skills (ADR-059): nome + descrição cortada, sem as de outro sistema. A mesma fonte para o juiz de
+     * suficiência, o planejador e o agente.
      */
     getSkillSummaries(): string {
-        const skills = this.getAllSkills();
-        if (skills.length === 0) return '';
+        return indiceDeSkills(this.getAllSkills()).texto;
+    }
 
-        return skills.map(s => linhaDoCatalogo(s)).join('\n');
+    /** ADR-059: a skill pelo nome, para `carregar_ferramenta` entregar o corpo. De outro sistema: undefined (não está na lista). */
+    getSkillParaCarregar(nome: string): Skill | undefined {
+        const s = this.cache.get(nome) ?? this.getAllSkills().find(x => x.name === nome);
+        return s && !deOutroSistema(s) ? s : undefined;
     }
 
     /**
