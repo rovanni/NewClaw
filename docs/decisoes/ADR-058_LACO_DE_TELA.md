@@ -313,10 +313,51 @@ janelas sem árvore. Não medido: imagem recortada perto do alvo (zoom em dois p
 Durante a E0, nenhum processo escutava a 8090, então a VPS não tinha o modelo local de qualquer forma. A disputa entre
 o laço de tela e a VPS (um pedido de cada vez) não foi medida.
 
-### Linha de base A (não medida)
+### Linha de base A (medida em 17/12/2026, uma execução)
 
-Tokens por ação pelo AgentLoop exigem uma instância isolada com a ferramenta registrada e um modelo de planejamento
-escolhido pela operadora. Fica para antes da E1, com essa escolha.
+A operadora escolheu o Qwen4 do Strata como modelo de todos os perfis. Rodei uma instância isolada (porta 3197, banco,
+workspace e skills próprios, modo SAFE) no commit `94acd50`, o último em que a ferramenta estava registrada. A tarefa 3
+da D1 foi pedida pelo painel: abrir o Bloco de Notas pela tela, digitar um texto com acentos, salvar num arquivo da
+pasta de teste e conferir. Cada ação perigosa parou para aprovação. Antes de aprovar, eu lia os argumentos no banco e
+conferia a janela em primeiro plano.
+
+**Caminho.** O pedido virou objetivo (`route=goal`). O GoalPlanner montou 6 passos fixos de uma vez: screenshot →
+`exec_command` (criar o arquivo e abrir o Bloco de Notas com ele) → screenshot → `type` → `key ctrl+s` →
+`exec_command` (conferir).
+
+**Tokens.** Foram 4 chamadas ao modelo, todas antes da primeira ação:
+
+| Chamada | Entrada | Saída (raciocínio) | Tempo |
+|---|---|---|---|
+| GoalExtractor | 1677 | 289 (≈89) | 8,7 s |
+| UnifiedIntentRouter | 868 | 338 (≈310) | 9,1 s |
+| Suficiência do pedido | 5025 | 245 (≈102) | 10,3 s |
+| GoalPlanner (plano) | 7431 | 3257 (≈1872) | 69,6 s |
+| **Total** | **15 001** | **4129** | **97,8 s** |
+
+Entre os passos, **nenhuma** chamada. O custo por ação, depois do plano, foi zero. Os passos executam com argumentos
+decididos antes de a tela ser vista.
+
+**Resultado: falhou, e a falha é de laço aberto, não de custo.**
+- Passos 1 e 3: o `screenshot` salvou a imagem e devolveu só o caminho. Ninguém a leu: nenhuma chamada a
+  `read_document` nem ao modelo de visão.
+- Passo 2: o comando foi `if not exist "<pasta>" mkdir "<pasta>" && type nul > "<arquivo>" && start "" notepad
+  "<arquivo>"`. Como a pasta já existia, o `cmd` trata a cadeia `&&` inteira como corpo do `if` e não roda nada, com
+  saída 0 (reproduzido à parte). O `exec_command` relatou o código certo, mas o passo foi tomado por bem-sucedido, e o
+  arquivo e a guia do Bloco de Notas nunca existiram.
+- Passo 4: o `type` foi pedido com a janela "Strata - Painel de Controle" (Windows Terminal) em primeiro plano. Eu
+  recusei, e o objetivo foi encerrado sem digitar nada. Em modo DEVELOPER, o texto e o Ctrl+S iriam para o terminal.
+
+**Para a E1/E2:**
+- A alternativa A não paga o contexto por clique no caminho de objetivo. Ela não confere nada, e o problema que a
+  medida mostra é esse, não o custo. A hipótese "30 ações × contexto inteiro" da Fase 1 vale para o AgentLoop direto, não
+  para este caminho.
+- Toda ação de tela precisa devolver o "antes → depois" que a própria ferramenta observa: janela em foco, processo,
+  valor do campo. E precisa recusar sozinha a ação quando a janela em foco está fora da D3. Isso é a fronteira
+  determinística da D3, e ela teria barrado o passo 4 sem a minha leitura.
+- O screenshot sozinho não é evidência para o planejador: um caminho de imagem não diz nada a quem não a lê.
+
+Limite: foi uma execução só, de uma tarefa. Não medi o AgentLoop direto (sem objetivo) nem o modo DEVELOPER.
 
 ## Fontes
 
