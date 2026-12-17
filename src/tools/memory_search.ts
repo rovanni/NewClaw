@@ -90,14 +90,17 @@ export class MemorySearchTool implements ToolExecutor {
     description = 'Busca no que o NewClaw já sabe, em dois lugares: a memória interna (fatos e notas registrados) e as mensagens '
         + 'desta conversa, inclusive as que já saíram do contexto recente (o que o usuário disse ou mandou antes, como links, '
         + 'nomes e números). Use ANTES de procurar fora quando o pedido se refere a algo já dito ou enviado nesta conversa. '
-        + 'Devolve duas seções: "Na memória" (nós com score de similaridade) e "Na conversa" (mensagens com data e autor).';
+        + 'Devolve duas seções: "Na memória" (nós com score de similaridade) e "Na conversa" (mensagens com data e autor). '
+        + 'Na memória vem o título e o começo de cada item (200 caracteres); para ler o texto inteiro dos que servirem, chame de '
+        + 'novo com abrir: [títulos, como aparecem depois do 📌].';
     parameters = {
         type: 'object',
         properties: {
             query: { type: 'string', description: 'Termo de busca (palavras-chave ou frase)' },
-            limit: { type: 'number', description: 'Número máximo de resultados da memória (padrão: 5)' }
+            limit: { type: 'number', description: 'Número máximo de resultados da memória (padrão: 5)' },
+            abrir: { type: 'array', items: { type: 'string' }, description: 'ADR-059: títulos de itens já achados, para ler o texto inteiro deles (sem query: só abre)' }
         },
-        required: ['query']
+        required: []
     };
 
     private memoryManager: MemoryManager;
@@ -119,9 +122,13 @@ export class MemorySearchTool implements ToolExecutor {
         const conversa = conversaDoTurno() ?? this.conversa;
         const query = typeof args.query === 'string' ? args.query : '';
         const limit = (args.limit as number) || 5;
+        const abrir = (Array.isArray(args.abrir) ? args.abrir : args.abrir ? [args.abrir] : [])
+            .map(n => String(n ?? '').trim()).filter(Boolean);
 
+        // ADR-059: como escolher a música pelo nome e depois escutar — a busca mostra títulos e o começo; `abrir` lê inteiro.
+        if (abrir.length > 0) return this.abrirItens(abrir);
         if (!query) {
-            return { success: false, output: '', error: 'Query não fornecida.' };
+            return { success: false, output: '', error: 'Query não fornecida (informe query para buscar, ou abrir: [títulos] para ler itens já achados).' };
         }
 
         let naMemoria: string;
@@ -153,6 +160,25 @@ export class MemorySearchTool implements ToolExecutor {
             ? '\n\nNada encontrado nos dois lugares. Use memory_write (action=create) se precisar registrar esta informação.'
             : '';
         return { success: true, output: `${naMemoria}\n\n${naConversa}${dica}` };
+    }
+
+    /** ADR-059: o texto inteiro dos itens pelo título (o mesmo que a busca mostra). Título que não existe: dito, não inventado. */
+    private abrirItens(titulos: string[]): ToolResult {
+        const partes: string[] = [];
+        const naoAchados: string[] = [];
+        let abertos = 0;
+        for (const titulo of titulos) {
+            let nos: MemoryNode[] = [];
+            try { nos = this.memoryManager.getNodesByName(titulo); } catch (erro) {
+                partes.push(`📌 ${titulo}: a leitura falhou (${errorMessage(erro)}).`);
+                continue;
+            }
+            if (nos.length === 0) { naoAchados.push(titulo); continue; }
+            for (const n of nos) { partes.push(`📌 ${n.name} [${n.type}]:\n${n.content || ''}`); abertos++; }
+        }
+        if (naoAchados.length) partes.push(`Não existe item com o título: ${naoAchados.join(', ')} — use o título como a busca mostrou.`);
+        const output = partes.join('\n\n');
+        return abertos > 0 ? { success: true, output } : { success: false, output: '', error: output };
     }
 
     /** A busca na memória de antes da ADR-045, sem mudança: texto dos nós achados, ou null se nada. */
