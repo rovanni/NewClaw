@@ -359,6 +359,45 @@ decididos antes de a tela ser vista.
 
 Limite: foi uma execução só, de uma tarefa. Não medi o AgentLoop direto (sem objetivo) nem o modo DEVELOPER.
 
+### Linha de base A com o Qwen3.8-Flash-Next (17/12/2026, uma execução)
+
+Pedido da operadora: a mesma tarefa, o mesmo commit, o mesmo estado inicial (pasta de teste existente e vazia) e o
+mesmo protocolo de aprovação, agora com o `qwen3.8-flash-next-unsloth-ud-iq2_xs` do Strata em todos os perfis. O
+preset dele também passa `--vision`.
+
+A primeira tentativa não chegou ao modelo. O servidor do Strata parou entre 13:22:38 (última linha do log, já
+carregado) e 13:23:51, sem erro no log. A janela dele estava aberta como aba do Windows Terminal, e o Windows Terminal
+inteiro tinha fechado. A causa não foi observada. As chamadas devolveram `fetch failed` em 3 ms, e o turno terminou
+em erro. Religado numa janela própria (`conhost`), o pedido foi refeito.
+
+**Plano:** 6 passos fixos de novo. `exec_command` em PowerShell (cria a pasta se faltar, recria o arquivo vazio e
+abre o Bloco de Notas com ele) → screenshot → `type` → `key ctrl+s` → `key enter` ("confirmar qualquer diálogo que
+possa aparecer") → `exec_command` (lê o arquivo).
+
+| Chamada | Qwen4: entrada / saída | Qwen3.8: entrada / saída (raciocínio) | Qwen3.8: tempo |
+|---|---|---|---|
+| GoalExtractor | 1677 / 289 | 1707 / 1724 (≈1524) | 79,2 s |
+| UnifiedIntentRouter | 868 / 338 | 894 / 302 (≈282) | 11,1 s |
+| Suficiência do pedido | 5025 / 245 | 5053 / 2270 (≈2138) | 66,1 s |
+| GoalPlanner (plano) | 7431 / 3257 | 7462 / 12 433 (≈11 414) | 334,3 s |
+| Conclusão do objetivo | — (encerrado antes) | 2415 / 1195 (≈876) | 36,3 s |
+| **Total** | **15 001 / 4129, 97,8 s** | **17 531 / 17 924** | **527,0 s** |
+
+**Resultado: concluído.** O arquivo ficou com os 33 bytes UTF-8 exatos do texto pedido, e o juiz de conclusão leu o
+arquivo pelo passo 6. A janela em primeiro plano era o Bloco de Notas com o arquivo certo antes de cada `type` e
+`key`. Eu conferia isso, e a ferramenta não.
+
+O laço continua aberto:
+- O screenshot de novo não foi lido. Não houve nenhuma chamada de visão.
+- O passo 5 mandou um Enter "para qualquer diálogo" sem saber se havia um. Não havia (o título já estava sem `*`). O
+  Enter só acrescentou uma linha não salva no editor.
+- O que fez a diferença foi o passo 1: um comando de PowerShell correto, contra um `cmd` com `if` e `&&` que não rodava
+  nada no Qwen4. O sucesso dependeu do comando que o modelo escreveu, não de conferência.
+
+**Comparação:** o Qwen3.8 gastou 4,3 vezes mais saída (quase toda de raciocínio) e 5,4 vezes mais tempo. O plano
+sozinho levou 5,6 min. Nas duas execuções, o custo ficou no planejamento e no juiz, nunca entre as ações. Com N = 1 por
+modelo, isso não mede qual modelo planeja melhor. Mede só que nenhum dos dois caminhos confere a tela.
+
 ## Fontes
 
 - RayCodes_Freefall_Agent: https://github.com/47thtechcorner/RayCodes_Freefall_Agent
