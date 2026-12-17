@@ -1197,7 +1197,7 @@ export class AgentLoop {
             let contexto_do_agente = '';
             try {
                 contexto_do_agente = ContextBuilder.blocoDePreferencias(
-                    this.memory.getPreferences().map(p => ({ nome: p.name, texto: p.content })), Number.POSITIVE_INFINITY);
+                    this.memory.getPreferences().map(p => ({ nome: p.name, texto: p.content })), Number.POSITIVE_INFINITY, 'entrada do juiz de ação afirmada');
             } catch { /* sem preferências legíveis: o juiz decide com o resto */ }
             const { veredito } = await this.motorDeValidacao.validar('qualidade_da_resposta',
                 { pedido: userText, resposta: response, ferramentas, ...(contexto_do_agente ? { contexto_do_agente } : {}) },
@@ -2472,7 +2472,7 @@ export class AgentLoop {
         const externalCallCount = cycleHistory.filter(h => externalSearchTools.has(h.tool)).length;
         const memoryCallCount   = cycleHistory.filter(h => h.tool === 'memory_search').length;
         const knowledgeDecisionGap =
-            decisionCtx.memoryConfidence !== 'none' &&
+            (decisionCtx.memoryConfidence !== 'none' || decisionCtx.requiresMemoryFirst) &&
             externalCallCount > 2 &&
             memoryCallCount === 0;
 
@@ -4657,7 +4657,8 @@ export class AgentLoop {
             if (stepCount > 1) {
                 for (const [toolName, rate] of Object.entries(decisionCtx.toolSuccessRates)) {
                     const callsThisTurn = cycleHistory.filter(h => h.tool === toolName).length;
-                    if (rate < 0.4 && callsThisTurn >= 2 && decisionCtx.memoryConfidence !== 'none') {
+                    // ADR-059: sem bloco automático a confiança é sempre 'none'; vale o pedido que depende da memória.
+                    if (rate < 0.4 && callsThisTurn >= 2 && (decisionCtx.memoryConfidence !== 'none' || decisionCtx.requiresMemoryFirst)) {
                         loopMessages.push({
                             role: 'system',
                             content: `[COGNIÇÃO] "${toolName}" tem taxa de sucesso histórica de ${(rate * 100).toFixed(0)}% e já foi chamado ${callsThisTurn}x neste turno. Considere usar dados de memória ou uma abordagem diferente.`,

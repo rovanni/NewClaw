@@ -209,7 +209,8 @@ export class SessionContext {
         );
 
         // [FINAL-CONTEXT] — auditoria do contexto final enviado ao LLM
-        const memBlock = blocks.find(b => b.content.includes('[MEMÓRIA'));
+        // ADR-059: o único bloco de memória que entra sozinho é o das preferências (o prompt-mestre também cita "[MEMÓRIA").
+        const memBlock = blocks.find(b => b.content.startsWith(ContextBuilder.CABECALHO_PREFERENCIAS));
         if (memBlock) {
             const memChars = memBlock.content.length;
             // Verificar se termos de alto risco aparecem no bloco de memória — mesma feature de

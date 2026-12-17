@@ -236,6 +236,7 @@ Feitos os incrementos 1 a 3 e a D3. Testes: `S530` (novo) e `S477` (ajustado).
 **Incremento 2:**
 - `SessionContext` não chama mais `ContextBuilder.buildContext`.
 - Entram fixas no começo as preferências salvas (`blocoDePreferencias`, o formato de sempre), antes da lista de skills e do `[ESTADO]`.
+- As preferências entram em todo turno, inclusive em saudações (antes, `buildContext` não mandava nada num "oi"). O custo é o tamanho do bloco (até ~3,5 mil caracteres), fixo e cacheável. É o preço da D1-a.
 - Ordem nova: prompt-mestre → preferências → lista de skills → `[ESTADO]` → … O que não muda entre turnos fica antes do minuto.
 - `memory_search` mostra título e começo, como antes, e aceita `abrir: [títulos]`.
   - Os títulos são os que a busca já mostra; sem expor ids internos, que o código escondia de propósito.
@@ -264,7 +265,7 @@ Instância separada (porta, banco, workspace e cópia das skills próprios), 67 
 |---|---|
 | Preferência ("que cidade você usa no clima?") | **1ª rodada errada:** o juiz de ação afirmada reprovou "uso Maringá, sua preferência salva" como ação sem ferramenta. Ele não via as preferências que o agente recebe fixas. **Corrigido:** o juiz ganhou a entrada `contexto_do_agente`. 2ª rodada: resposta certa. |
 | Dado só na memória, com "procure na memória" | O agente chamou `memory_search` e respondeu certo. |
-| Dado só na memória, sem a palavra "memória" | O juiz de suficiência, que tem a busca de memória dele, achou o dado e devolveu uma pergunta de confirmação em vez de deixar o agente responder. Caminho separado, não mudado aqui; fica para revisão à parte. |
+| Dado só na memória, sem a palavra "memória" | **1ª rodada:** o juiz de suficiência devolveu uma pergunta. Não era defeito: o dado de teste tinha sido gravado com o acento quebrado ("C\uFFFDdigo"), e a citação certa do juiz ("Código da sala") não batia com a fonte. A conferência da citação fez o que devia. Com o dado regravado em UTF-8, o juiz deixou seguir, o agente chamou `memory_search` e respondeu certo. |
 | Skill como assunto (procedimento de slides) | O agente leu a lista e carregou as 2 skills de PowerPoint certas (`carregar_ferramenta`, 2,4 e 2,9 mil caracteres). Fez também 2 buscas na web desnecessárias. |
 | Objetivo pequeno (arquivo e envio) | Concluído: 0 replanos, arquivo criado e enviado. |
 
