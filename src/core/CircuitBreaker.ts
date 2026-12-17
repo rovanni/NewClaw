@@ -270,6 +270,34 @@ export class CircuitBreaker {
     }
 
     /**
+     * Estado que precisa sobreviver a um reinício (ADR-056: disjuntor por fonte, salvo em `vigia_fontes`).
+     * Os provedores não usam; só acrescenta leitura, sem mudar o comportamento.
+     */
+    exportarEstado(): { estado: CircuitState; falhasSeguidas: number; sucessosSeguidos: number; ultimaFalhaEm: number } {
+        return {
+            estado: this.state, falhasSeguidas: this.consecutiveFailures, sucessosSeguidos: this.consecutiveSuccesses,
+            ultimaFalhaEm: this.lastFailureTime,
+        };
+    }
+
+    /**
+     * Restaura o estado salvo, sem emitir evento de transição (não houve transição: é o mesmo circuito depois do
+     * reinício). Recusa estado desconhecido em vez de adivinhar.
+     */
+    restaurarEstado(e: { estado: string; falhasSeguidas: number; sucessosSeguidos: number; ultimaFalhaEm?: number }): void {
+        if (e.estado !== 'CLOSED' && e.estado !== 'OPEN' && e.estado !== 'HALF_OPEN') {
+            throw new Error(`[${this.config.name}] estado do circuito desconhecido: ${String(e.estado)}`);
+        }
+        this.state = e.estado;
+        this.consecutiveFailures = Math.max(0, Math.floor(e.falhasSeguidas) || 0);
+        this.failureCount = this.consecutiveFailures;
+        this.consecutiveSuccesses = Math.max(0, Math.floor(e.sucessosSeguidos) || 0);
+        this.lastFailureTime = e.ultimaFalhaEm ?? 0;
+        this.halfOpenAttempts = 0;
+        this.nextAttemptAt = this.state === 'OPEN' ? this.lastFailureTime + this.config.resetTimeoutMs : 0;
+    }
+
+    /**
      * Force open (for admin commands or manual circuit break).
      */
     forceOpen(): void {

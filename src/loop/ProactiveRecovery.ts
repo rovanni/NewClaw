@@ -416,7 +416,7 @@ export class ProactiveRecovery {
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
             if (signal?.aborted) break;
             if (attempt > 0) {
-                const delay = Math.min(400 * Math.pow(2, attempt - 1), 2000);
+                const delay = esperaDeRetentativaMs(attempt);
                 log.info(`[RECOVERY] Retry ${attempt}/${maxRetries} for "${toolName}" after ${delay}ms`);
                 await sleep(delay, signal).catch(() => {});
                 if (signal?.aborted) break;
@@ -440,6 +440,14 @@ export class ProactiveRecovery {
 
         return { result: lastResult, finalToolName: toolName, finalArgs: args };
     }
+}
+
+/**
+ * Espera antes da retentativa `tentativa` (1, 2, ...): crescente, com teto de 2 s. Exportada para a vigia das
+ * responsabilidades (ADR-056, seção 8, item 4) usar a mesma espera, sem uma segunda fórmula.
+ */
+export function esperaDeRetentativaMs(tentativa: number): number {
+    return Math.min(400 * Math.pow(2, tentativa - 1), 2000);
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

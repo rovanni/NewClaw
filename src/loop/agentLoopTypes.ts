@@ -25,6 +25,22 @@ export interface ToolResult {
      */
     exitCode?: number;
     /**
+     * Status HTTP da resposta, quando a tool fez uma requisição e recebeu resposta (hoje só api_request). Dado
+     * estruturado, como `exitCode`: quem precisa do status (ADR-056, fonte das responsabilidades) lê daqui, não do texto
+     * do erro. Ausente quando não houve resposta (rede, DNS, tempo).
+     */
+    statusHttp?: number;
+    /**
+     * A chamada passou do teto pedido (`timeout` da `api_request` ou do `exec_command`) e foi interrompida sem resposta.
+     * Dado estruturado, como `exitCode`: quem classifica a falha (ADR-056, seção 8) lê daqui, nunca do texto do erro.
+     */
+    prazoEsgotado?: true;
+    /**
+     * Código do erro de rede quando a requisição não recebeu resposta (`ECONNREFUSED`, `ENOTFOUND`, `ECONNRESET`...).
+     * Hoje só a `api_request`. Ausente quando houve resposta (veja `statusHttp`) ou quando o erro não trouxe código.
+     */
+    erroDeRede?: string;
+    /**
      * ADR-047: o despacho recusou os argumentos pelo esquema (`validateToolArgs`) e `tool.execute()` NÃO foi chamado.
      * Fato estruturado do despacho, como `exitCode`: quem lê decide por ele, nunca pela frase "Nada foi feito" do texto.
      * Uma recusa não é evidência sobre a ferramenta — não conta como falha dela (`ReflectionMemory`, `StrategyDiversityGuard`).
@@ -212,6 +228,13 @@ export interface ChannelContext {
      * passos seguintes ("carregada fica carregada"). O GoalExecutionLoop mantém o mesmo Set em todos os passos do goal.
      */
     ferramentasCarregadas?: Set<string>;
+    /**
+     * ADR-056, RD-4 (seção 10, itens 3 e 4): as únicas ferramentas que ESTE turno vê e executa. Ausente = sem filtro (o turno do
+     * dono, como sempre). Lista vazia = nenhuma: o turno de nível 2 de uma responsabilidade com escopo "avisar". O filtro vale
+     * na lista do turno, no catálogo da ADR-021, no `carregar_ferramenta` e em todo caminho de execução (nativo, protocolo
+     * JSON, entrega, atalho do roteador e retentativa): o modelo que pede uma ferramenta de fora recebe a recusa, nunca o efeito.
+     */
+    ferramentasPermitidas?: readonly string[];
     /**
      * Só observabilidade (`[GROUNDING-TRACE]`, S-E/issue 048): a qual goal/step este turno pertence.
      * Nenhuma decisão lê isto — existe para o log do juiz de grounding poder dizer QUAL passo do
