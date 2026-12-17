@@ -188,7 +188,7 @@ export function render(container) {
               <td style="padding:6px 8px;color:var(--text-soft)">${esc(b.sizeHuman)}</td>
               <td style="padding:6px 8px;color:var(--text-soft)">${fmtDate(b.createdAt)}</td>
               <td style="padding:6px 8px;white-space:nowrap">
-                <a href="${backupDownloadUrl(b.name)}" download="${esc(b.name)}"
+                <a href="#" data-download="${esc(b.name)}"
                    style="font-size:.78rem;color:var(--accent);text-decoration:none;margin-right:12px">${t('backup_download')}</a>
                 <a href="#" data-restore="${esc(b.name)}"
                    style="font-size:.78rem;color:var(--warning,#f59e0b);text-decoration:none">${t('backup_restore_btn')}</a>
@@ -204,6 +204,24 @@ export function render(container) {
     try { renderList(await listBackups()); }
     catch { listEl.innerHTML = `<div style="font-size:.85rem;color:var(--danger)">${t('backup_load_error')}</div>`; }
   }
+
+  // ── Download (achado A1: a URL leva um ticket de um minuto, pedido no clique) ──
+  listEl.addEventListener('click', async (e) => {
+    const link = e.target.closest('[data-download]');
+    if (!link) return;
+    e.preventDefault();
+    const name = link.dataset.download;
+    try {
+      const a = document.createElement('a');
+      a.href = await backupDownloadUrl(name);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (err) {
+      showToast('❌ ' + err.message, 'error');
+    }
+  });
 
   // ── Restore ───────────────────────────────────────────────────────────────
   // ── Importar (mesclar) — ADR-020 Sprint B ────────────────────────────────

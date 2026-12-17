@@ -222,9 +222,12 @@ console.log('\n=== S71-10 [invariante] — role=assistant na transcript só exis
     // `await this.messageBus.sendToChat(...)` — entrega real, aceita na janela abaixo.
     // 4º call site (ADR-046, D8, 08/12/2026, revisado): o lembrete entregue como gravado pelo agendador, gravado logo depois
     // de `await this.messageBus.sendToChat(...)` — entrega real, aceita na janela abaixo.
-    // 5º call site (ADR-057, 15/12/2026, revisado): o lembrete único da pergunta de um goal parado, gravado logo depois de
+    // 5º call site (ADR-056, RD-4, 14/12/2026, revisado): o aviso de responsabilidade, gravado pelo `registrarNoHistorico`
+    // que a `EntregaDosAvisos` só chama depois do envio confirmado. A entrega fica no serviço, fora da janela abaixo; a prova
+    // estrutural desse ponto é feita no próprio serviço (logo depois do laço).
+    // 6º call site (ADR-057, 15/12/2026, revisado): o lembrete único da pergunta de um goal parado, gravado logo depois de
     // `await this.messageBus.sendToChat(...)` — entrega real, aceita na janela abaixo.
-    assert(agentControllerCalls.length === 5, `AgentController.ts tem exatamente 5 call sites de recordAssistantMessage (encontrado: ${agentControllerCalls.length})`);
+    assert(agentControllerCalls.length === 6, `AgentController.ts tem exatamente 6 call sites de recordAssistantMessage (encontrado: ${agentControllerCalls.length})`);
 
     // Para cada ocorrência, verifica que "adapter.send(" aparece ANTES dela dentro de uma janela
     // curta de código (mesmo bloco de função) — prova estrutural de "send antes de record".
@@ -235,6 +238,7 @@ console.log('\n=== S71-10 [invariante] — role=assistant na transcript só exis
             if (found === -1) break;
             const windowStart = Math.max(0, found - 1200);
             const window = src.slice(windowStart, found);
+            if (/registrarNoHistorico: async/.test(src.slice(Math.max(0, found - 400), found))) { idx = found + 1; continue; }
             assert(
                 // `this.responder(` (ADR-050, 10/12/2026): a entrega do MessageBus na conversa da mensagem — `send` com o
                 // contexto vivo, `sendToChat` sem ele. Ponto único de entrega, aguardado antes de gravar.
@@ -245,6 +249,23 @@ console.log('\n=== S71-10 [invariante] — role=assistant na transcript só exis
             idx = found + 1;
         }
     }
+
+    // O 5º call site do AgentController (aviso de responsabilidade): dentro de `EntregaDosAvisos.enviar`, a gravação no
+    // histórico vem depois do envio aguardado, de um `catch` que retorna e da marca `entregue`.
+    const entregaSrc = readSrc('services/EntregaDosAvisos.ts');
+    const inicioEnviar = entregaSrc.indexOf('private async enviar(');
+    const fimEnviar = entregaSrc.indexOf('private registrarFalhaDeEnvio(', inicioEnviar);
+    const corpo = entregaSrc.slice(inicioEnviar, fimEnviar);
+    const posEnvio = corpo.indexOf('await this.deps.enviar(');
+    const posCatch = corpo.indexOf('this.registrarFalhaDeEnvio(');
+    const posReturn = corpo.indexOf('return;', posCatch);
+    const posEntregue = corpo.indexOf("estado = 'entregue'");
+    const posHistorico = corpo.indexOf('this.deps.registrarNoHistorico(');
+    assert(inicioEnviar > 0 && fimEnviar > inicioEnviar && posEnvio > 0 && posCatch > posEnvio && posReturn > posCatch
+        && posEntregue > posReturn && posHistorico > posEntregue,
+        `EntregaDosAvisos.enviar grava no histórico só depois do envio confirmado (envio ${posEnvio}, falha+return ${posCatch}/${posReturn}, entregue ${posEntregue}, histórico ${posHistorico})`);
+    assert((entregaSrc.match(/registrarNoHistorico\(/g) ?? []).length === 1,
+        'EntregaDosAvisos.ts chama registrarNoHistorico num lugar só');
 }
 
 console.log('\n=== S71-11 [Etapa 4 — auditoria de gates lexicais] — "continue"/"isso"/"agora"/"faça" isolados NÃO batem no gate determinístico ===');

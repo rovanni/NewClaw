@@ -794,12 +794,13 @@ export class ExecCommandTool implements ToolExecutor {
                 // falha aparecia só com os avisos do programa e o planejador concluía "aviso tomado por erro" (teste real
                 // 16/10/2026: npm install cortado em 60 s, saída = avisos de "deprecated" + "[exit code: unknown]").
                 // O fato vem PRIMEIRO: a saída é cortada em 16 mil caracteres e ele não pode ser o pedaço que some.
-                const rejeitarComFato = (fato: string) => {
+                const rejeitarComFato = (fato: string, extra: { prazoEsgotado?: true } = {}) => {
                     if (encerrado) return;
                     encerrado = true;
                     pararRelogios();
                     const saida = saidaAteAgora().trim();
                     reject(Object.assign(new Error(fato), {
+                        ...extra,
                         combinedOutput: saida ? `${fato}
 Saída até a interrupção (final):
 ${saida.slice(-12000)}` : fato,
@@ -829,7 +830,7 @@ ${saida.slice(-12000)}` : fato,
                 filho.on('close', (code, signal) => {
                     if (encerradoPeloAgente) { rejeitarComFato(fatoDoEncerramentoPedido()); return; }
                     if (cancelado) { rejeitarComFato(fatoDoCancelamento()); return; }
-                    if (estourouPrazo) { rejeitarComFato(fatoDoPrazo()); return; }
+                    if (estourouPrazo) { rejeitarComFato(fatoDoPrazo(), { prazoEsgotado: true }); return; }
                     if (parado) { rejeitarComFato(fatoParado()); return; }
                     if (estourouSaida) { rejeitarComFato(fatoDaSaida); return; }
                     if (encerrado) return;
@@ -861,7 +862,7 @@ ${saida.slice(-12000)}` : fato,
                     log.warn(`[EXEC-PRAZO] limite de ${timeout} ms atingido — encerrando a árvore do processo pid=${filho.pid}`);
                     encerrarArvore(filho.pid);
                     // Se algo da árvore escapou e segura a saída aberta, o retorno não fica preso esperando por ela.
-                    setTimeout(() => rejeitarComFato(fatoDoPrazo()), 5000).unref();
+                    setTimeout(() => rejeitarComFato(fatoDoPrazo(), { prazoEsgotado: true }), 5000).unref();
                 }, timeout);
 
                 // "Ainda está trabalhando?" (ADR-023): a cada segundo, a árvore do comando produziu saída, OU usou CPU, OU leu/
@@ -936,9 +937,14 @@ ${saida.slice(-12000)}` : fato,
                 ...(artifactPaths.length > 0 ? { artifactPaths } : {}),
             };
         } catch (err) {
-            const e = err as NodeJS.ErrnoException & { combinedOutput?: string; exitCode?: number };
+            const e = err as NodeJS.ErrnoException & { combinedOutput?: string; exitCode?: number; prazoEsgotado?: true };
             const msg = (e.combinedOutput || errorMessage(err)).slice(0, 16000);
-            return { success: false, output: msg, error: msg, ...(e.exitCode !== undefined ? { exitCode: e.exitCode } : {}) };
+            return {
+                success: false, output: msg, error: msg,
+                ...(e.exitCode !== undefined ? { exitCode: e.exitCode } : {}),
+                // O teto pedido estourou: fato estruturado para quem classifica a falha (ADR-056, seção 8).
+                ...(e.prazoEsgotado ? { prazoEsgotado: true as const } : {}),
+            };
         }
         })();
 

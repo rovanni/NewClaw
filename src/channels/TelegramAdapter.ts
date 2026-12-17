@@ -8,7 +8,7 @@
  * Todo output recebe NormalizedResponse.
  */
 
-import { Bot, Context, InputFile, InlineKeyboard } from 'grammy';
+import { Bot, Context, InputFile, InlineKeyboard, GrammyError, HttpError } from 'grammy';
 import { errorMessage } from '../shared/errors';
 import {
     ChannelAdapter,
@@ -17,7 +17,8 @@ import {
     NormalizedMessage,
     NormalizedResponse,
     ChannelConfig,
-    ResponseAttachment
+    ResponseAttachment,
+    ErroDeEnvio,
 } from './ChannelAdapter';
 import { MessageBus } from './MessageBus';
 import { mdToTelegramHTML } from '../shared/TelegramFormatter';
@@ -56,6 +57,49 @@ interface PendingAlbum {
     timer: NodeJS.Timeout;
 }
 
+/**
+ * ADR-056, P13, decisão da operadora em 14/12/2026: quanto uma chamada à API do Telegram pode ficar sem resposta.
+ *
+ * Num `sendMessage` não existe sinal de progresso entre o pedido e a resposta (a resposta é um JSON curto, de uma vez só): a
+ * API demorando e a API travada não se distinguem. A conexão morta, o TCP detecta sozinho e a chamada falha antes. Para o
+ * servidor que segura a conexão viva sem responder, este prazo faz o papel do prazo do primeiro pedaço da ADR-027 (a
+ * resposta sem nenhum progresso), não de um limite de duração do trabalho. O valor é o padrão do grammY (500 s), que já
+ * valia antes desta constante; cada envio grava quanto durou (`vigia_entregas_tentativas.duracao_ms`), para trocar o valor
+ * por medição.
+ */
+export const PRAZO_DA_RESPOSTA_DO_TELEGRAM_S = 500;
+
+/** Códigos de rede em que a conexão nem chegou a abrir: o pedido não saiu. */
+const CONEXAO_NAO_ABRIU = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH']);
+
+/**
+ * P13: o desfecho de um envio que falhou, pelo sinal que só este adaptador vê (os erros do grammY).
+ *   - alguma parte da mensagem já foi entregue → `desconhecido` (o reenvio repete a parte que chegou);
+ *   - o Telegram respondeu com erro (`GrammyError`) → `recusado`, com o `retry_after` que ele pediu;
+ *   - a conexão não abriu (DNS, recusada, sem rota) → `recusado`;
+ *   - o resto (conexão caída no meio, prazo da resposta, erro sem classificação) → `desconhecido`.
+ */
+export function classificarFalhaDoTelegram(err: unknown, partesEntregues: number): ErroDeEnvio {
+    const msg = errorMessage(err);
+    if (partesEntregues > 0) {
+        return new ErroDeEnvio(`${msg} (depois de ${partesEntregues} parte(s) da mensagem entregue(s))`, 'desconhecido');
+    }
+    if (err instanceof GrammyError) {
+        const segundos = err.parameters?.retry_after;
+        return new ErroDeEnvio(msg, 'recusado', typeof segundos === 'number' ? segundos * 1000 : undefined);
+    }
+    const interno = err instanceof HttpError ? (err.error as { code?: unknown; message?: unknown } | undefined) : undefined;
+    const codigo = interno?.code;
+    if (typeof codigo === 'string' && CONEXAO_NAO_ABRIU.has(codigo)) {
+        return new ErroDeEnvio(`${msg} (${codigo}: a conexão não abriu)`, 'recusado');
+    }
+    if (typeof codigo === 'string') return new ErroDeEnvio(`${msg} (${codigo})`, 'desconhecido');
+    // O prazo do grammY chega embrulhado num HttpError de mensagem genérica. Só a mensagem do prazo, de formato fixo, sobe
+    // para o log: a de outros erros internos pode trazer a URL, que leva o token do bot.
+    const prazo = typeof interno?.message === 'string' && /^Request to '\w+' timed out after \d+ seconds$/.test(interno.message) ? interno.message : undefined;
+    return new ErroDeEnvio(prazo ? `${msg} (${prazo})` : msg, 'desconhecido');
+}
+
 export class TelegramAdapter implements ChannelAdapter {
     readonly channelType: ChannelType = 'telegram';
     readonly displayName: string = 'Telegram';
@@ -87,7 +131,7 @@ export class TelegramAdapter implements ChannelAdapter {
             audioRate: '+0%',
             ...config
         };
-        this.bot = new Bot(config.botToken);
+        this.bot = new Bot(config.botToken, { client: { timeoutSeconds: PRAZO_DA_RESPOSTA_DO_TELEGRAM_S } });
         this.supervisor = new TelegramPollingSupervisor(
             this.bot,
             config.allowedUserIds,
@@ -346,26 +390,33 @@ export class TelegramAdapter implements ChannelAdapter {
             ? mdToTelegramHTML(response.text)
             : response.text;
 
+        let partesEntregues = 0;
+        const enviarParte = async (html: string, puro: string): Promise<void> => {
+            try {
+                await this.bot.api.sendMessage(chatId, html, { parse_mode: 'HTML' });
+            } catch (e) {
+                // P13: texto puro só quando o Telegram recusou o pedido como malformado (400, o HTML que ele não leu). Erro de rede
+                // pode ter entregue a mensagem, e mandar de novo duplicava; 429/403 recusariam o texto puro do mesmo jeito.
+                if (!(e instanceof GrammyError) || e.error_code !== 400) throw e;
+                await this.bot.api.sendMessage(chatId, puro);
+            }
+            partesEntregues++;
+        };
         try {
             if (text.length <= maxLen) {
-                try {
-                    await this.bot.api.sendMessage(chatId, text, { parse_mode: 'HTML' });
-                } catch {
-                    await this.bot.api.sendMessage(chatId, response.text);
-                }
+                await enviarParte(text, response.text);
             } else {
                 const chunks = this.splitIntoChunks(text, maxLen);
                 for (const chunk of chunks) {
-                    try {
-                        await this.bot.api.sendMessage(chatId, chunk, { parse_mode: 'HTML' });
-                    } catch {
-                        await this.bot.api.sendMessage(chatId, chunk);
-                    }
+                    await enviarParte(chunk, chunk);
                     await new Promise(r => setTimeout(r, 100));
                 }
             }
         } catch (e) {
             log.error('send_to_chat_failed', e);
+            // ADR-056, RD-4: a fila de entrega precisa saber que não saiu, e P13: se pode ter saído. Os outros chamadores seguem
+            // sem a exceção.
+            if (response.confirmarEntrega) throw classificarFalhaDoTelegram(e, partesEntregues);
         }
     }
 

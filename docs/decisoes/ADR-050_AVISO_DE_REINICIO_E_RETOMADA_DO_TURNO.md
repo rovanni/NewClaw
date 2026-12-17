@@ -11,7 +11,7 @@ Relacionadas: ADR-049 (canal dos avisos do dono), ADR-045 (complemento reprocess
 - 09:00:10: chega por voz no Telegram "Consegue listar essas peças que você falou que eu procure na internet não achei."
   A transcrição funciona e o agente começa a pesquisar.
 - 09:00:01: a tarefa agendada do sistema (`apt-get upgrade -y`) atualiza o `nodejs`. O `needrestart` do Ubuntu roda
-  `systemctl restart pm2-venus.service`.
+  `systemctl restart pm2-<usuário>.service`.
 - 09:02:24: o NewClaw recebe SIGINT no passo 2 do AgentLoop. Às 09:02:31 está de volta.
 - A mensagem ficou gravada na conversa, sem resposta. Ninguém avisou. Às 09:28 a pessoa perguntou "Cadê a resposta?".
 
