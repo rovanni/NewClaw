@@ -255,3 +255,23 @@ Feitos os incrementos 1 a 3 e a D3. Testes: `S530` (novo) e `S477` (ajustado).
   - as 4 skills antigas só do banco (`auto_skills` não exportadas, até 261 caracteres cada), casadas pelo roteador;
   - a dica de falha por categoria (`ReflectionMemory`);
   - nos objetivos, as skills que a descoberta do objetivo escolheu (`GoalOrchestrator.ts:703`). Esta sai no incremento 4.
+
+## Etapa 4 — instância isolada, modelo real (17/12/2026, `glm-5.3-flash:cloud`)
+
+Instância separada (porta, banco, workspace e cópia das skills próprios), 67 skills na lista e 2 de fora (aprendidas no Linux).
+
+| Caso | Resultado |
+|---|---|
+| Preferência ("que cidade você usa no clima?") | **1ª rodada errada:** o juiz de ação afirmada reprovou "uso Maringá, sua preferência salva" como ação sem ferramenta. Ele não via as preferências que o agente recebe fixas. **Corrigido:** o juiz ganhou a entrada `contexto_do_agente`. 2ª rodada: resposta certa. |
+| Dado só na memória, com "procure na memória" | O agente chamou `memory_search` e respondeu certo. |
+| Dado só na memória, sem a palavra "memória" | O juiz de suficiência, que tem a busca de memória dele, achou o dado e devolveu uma pergunta de confirmação em vez de deixar o agente responder. Caminho separado, não mudado aqui; fica para revisão à parte. |
+| Skill como assunto (procedimento de slides) | O agente leu a lista e carregou as 2 skills de PowerPoint certas (`carregar_ferramenta`, 2,4 e 2,9 mil caracteres). Fez também 2 buscas na web desnecessárias. |
+| Objetivo pequeno (arquivo e envio) | Concluído: 0 replanos, arquivo criado e enviado. |
+
+**Entrada do agente na 1ª volta:** 6,6 a 7,3 mil tokens. Isso inclui prompt-mestre, preferências, lista de 67 skills (6,3 mil caracteres) e ~10,5 mil caracteres de ferramentas.
+
+**Cache:**
+- Dentro do turno, a partir da 2ª volta: 6,4 a 8,4 mil de 7,0 a 8,8 mil tokens.
+- Na 1ª volta de cada turno: 0. As definições de ferramentas e o prompt-mestre mudam com a categoria do pedido e vêm antes de tudo. O ganho entre turnos depende da ADR-053 (ordem estável das ferramentas), como previsto no incremento 5.
+
+**Consumo do teste:** ~150 mil tokens de entrada em todas as chamadas.

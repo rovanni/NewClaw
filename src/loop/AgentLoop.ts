@@ -43,6 +43,7 @@ import { ToolRegistry, DIRECT_DELIVERABLE_TOOLS } from '../core/ToolRegistry';
 import { comSegredos, validateToolArgs } from '../core/ToolRegistry';
 import { isReadOnlyExecCommand } from '../tools/exec_command';
 import { SkillLoader, indiceDeSkills } from '../skills/SkillLoader';
+import { ContextBuilder } from './ContextBuilder';
 import { ModelProfile } from './ModelProfileRegistry';
 import { errorMessage } from '../shared/errors';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
@@ -1192,8 +1193,15 @@ export class AgentLoop {
         try {
             const ferramentas = 'Ferramentas executadas com sucesso neste turno: nenhuma.'
                 + (toolFailureCount > 0 ? ` Chamadas de ferramenta que falharam neste turno: ${toolFailureCount}.` : '');
+            // ADR-059: as preferências vão fixas no contexto do agente; o juiz precisa saber que a resposta pode citá-las sem ferramenta.
+            let contexto_do_agente = '';
+            try {
+                contexto_do_agente = ContextBuilder.blocoDePreferencias(
+                    this.memory.getPreferences().map(p => ({ nome: p.name, texto: p.content })), Number.POSITIVE_INFINITY);
+            } catch { /* sem preferências legíveis: o juiz decide com o resto */ }
             const { veredito } = await this.motorDeValidacao.validar('qualidade_da_resposta',
-                { pedido: userText, resposta: response, ferramentas }, { conversationId, phase: 'commit-sem-ferramenta', signal });
+                { pedido: userText, resposta: response, ferramentas, ...(contexto_do_agente ? { contexto_do_agente } : {}) },
+                { conversationId, phase: 'commit-sem-ferramenta', signal });
             const bloquear = veredito.estado === 'reprovado' && veredito.extras?.tipo_de_falha === 'claimed_without_execution';
             log.info(`[${this.ts()}] [ACAO-AFIRMADA] estado=${veredito.estado} falha=${veredito.extras?.tipo_de_falha ?? '-'} bloquear=${bloquear}${veredito.naoAvaliavelPorque ? ` (sem veredito: ${veredito.naoAvaliavelPorque.slice(0, 80)})` : ''}`);
             gravarEfeito({

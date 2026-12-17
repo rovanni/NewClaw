@@ -106,6 +106,13 @@ async function main(): Promise<void> {
         assert(!/contextBuilder\.buildContext\(/.test(sessao) && !/MEMÓRIA — CONTEXTO PESSOAL/.test(sessao),
             'o turno não busca nem injeta memória sozinho');
         assert(/blocoDePreferencias\(/.test(sessao), 'as preferências entram pelo formato de sempre (blocoDePreferencias)');
+        // Teste real 17/12: "uso Maringá, como na sua preferência salva" foi reprovado como ação afirmada sem ferramenta — o
+        // juiz não via as preferências que o agente recebe fixas.
+        const { descritorQualidadeDaResposta } = await import('../../validation/tipos/demaisTipos');
+        assert(descritorQualidadeDaResposta.entradas.some(e => e.nome === 'contexto_do_agente' && e.papel === 'contexto_da_execucao'),
+            'o juiz de ação afirmada tem a entrada do contexto que o agente já recebeu');
+        assert(/contexto_do_agente\s*\}\s*:\s*\{\}\)/.test(agentLoop) && /ContextBuilder\.blocoDePreferencias\(/.test(agentLoop),
+            'e o portão sem ferramenta passa as preferências para ele');
 
         console.log('\n=== S530-5 — memory_search: títulos primeiro, abrir o escolhido ===');
         const nos = [{ id: 'n1', name: 'navidrome_acesso', type: 'fact', content: 'A'.repeat(300) + ' FIM-DO-TEXTO' }];
