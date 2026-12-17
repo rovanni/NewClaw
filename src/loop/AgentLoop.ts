@@ -463,6 +463,18 @@ export interface TurnState {
     alteracoes?: string[];
 }
 
+/**
+ * O que o agente lê depois de pedir um áudio dentro de um objetivo (entrega adiada). D1 da operadora (16/12/2026): o áudio
+ * fala a resposta final em texto, depois de conferida pelo juiz — o texto posto no `send_audio` não é falado. Por isso a
+ * resposta em texto é o próprio conteúdo a ser falado, no formato pedido (resumo pedido = resumo), nunca um aviso de que o
+ * áudio foi enviado. Fonte única dos dois caminhos
+ * (tool-calling nativo e ação JSON).
+ */
+export const MENSAGEM_DO_AUDIO_ADIADO = '[DIFERIDO] Áudio registrado para entrega após validação do objetivo. O áudio vai falar a sua resposta final em texto, ' +
+    'depois de conferida — o mesmo conteúdo no texto e na voz. Não gere nem envie outro áudio agora; se não há mais tarefas pendentes, ' +
+    'conclua com a resposta final em texto, no formato que o usuário pediu (completa, resumo, ditado, outro idioma): é ' +
+    'exatamente esse texto que será falado. Não escreva apenas que enviou um áudio.';
+
 /** S5: marca literal da linha em que a resposta parcial avisa o que NÃO foi confirmado (o resto da resposta é o que foi sustentado). */
 export const MARCA_DO_AVISO_PARCIAL = '⚠️';
 
@@ -3069,7 +3081,7 @@ export class AgentLoop {
                     );
                     loopMessages.push({
                         role: 'tool',
-                        content: '[DIFERIDO] Áudio registrado para entrega após validação do objetivo. Não gere nem envie outro áudio agora; se não há mais tarefas pendentes, conclua com a resposta final em texto.',
+                        content: MENSAGEM_DO_AUDIO_ADIADO,
                     });
                     cycleHistory.push({ step: stepCount, tool: 'send_audio', input: JSON.stringify(audioArgs), status: 'deferred' });
                     usedToolInputs.add(inputKey);
@@ -3925,7 +3937,7 @@ export class AgentLoop {
             );
             loopMessages.push({
                 role: 'tool',
-                content: '[DIFERIDO] Áudio registrado para entrega após validação do objetivo. Não gere nem envie outro áudio agora; se não há mais tarefas pendentes, conclua com a resposta final em texto.',
+                content: MENSAGEM_DO_AUDIO_ADIADO,
                 tool_call_id: toolCall.id,
             });
             cycleHistory.push({ step: stepCount, tool: 'send_audio', input: JSON.stringify(audioArgs), status: 'deferred' });

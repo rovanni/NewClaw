@@ -168,6 +168,16 @@ export function interpretarGatilhos(bruta: string): { gatilhos: string[] } | { e
     return gatilhos.length ? { gatilhos } : { erro: 'nenhum gatilho na forma (2–40 caracteres, sem vírgula)' };
 }
 
+/**
+ * S529 (17/12/2026, D1): a resposta é uma só, em texto e em áudio. Skills aprendidas copiavam da trajetória "responder com
+ * send_audio" com um texto próprio (7 na VPS, 1 no Windows) e uma ensinou a gerar um 2º áudio por exec_command (E2E real).
+ * Fato para o LLM ponderar ao escrever a skill, no mesmo canal das outras regras.
+ */
+export const REGRA_DO_AUDIO_NA_SKILL =
+    'Áudio: a resposta ao usuário é a resposta final em texto. Se ele pediu em áudio, o áudio fala essa mesma resposta (inteira, ' +
+    'ou o resumo que ele pediu) com send_audio — não ensine a escrever um texto à parte para o áudio, nem a gerar áudio por outro ' +
+    'caminho (ex.: TTS por exec_command, MP3 próprio), nem a fixar uma voz.';
+
 export interface EntradaDoAprendizado {
     pedido: string;
     objetivo: string;
@@ -209,6 +219,7 @@ export function montarPedidoDeAprendizado(e: EntradaDoAprendizado): string {
         '- Nunca escreva senhas, tokens, chaves ou dados pessoais; onde a tarefa usou um, escreva <SEGREDO> e diga onde ele fica configurado.',
         `- A skill vale para ${e.plataforma}; diga isso na descrição se os comandos forem específicos do sistema.`,
         '- Escreva como conhecimento (o que funcionou e por quê), não como ordem absoluta.',
+        `- ${REGRA_DO_AUDIO_NA_SKILL}`,
         `- ${REGRA_DOS_GATILHOS}`,
         ...(e.diretivaDeIdioma ? [`- ${e.diretivaDeIdioma.trim()} (vale para todos os textos do JSON)`] : []),
         '',
