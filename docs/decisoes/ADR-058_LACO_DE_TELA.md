@@ -1,7 +1,7 @@
 # ADR-058 — Laço de tela no PC da operadora: árvore de acessibilidade primeiro, visão como reserva, conferência por fato
 
-Data: 17/12/2026. Status: **proposta**. As decisões D1 a D6 são da operadora. D1, D2 e D3 escolhidas em 17/12/2026 (ver
-"Decisões para a operadora"); D4, D5 e D6 pendentes.
+Data: 17/12/2026. Status: **aceita** (17/12/2026). A operadora escolheu D1 a D6 (ver "Decisões para a operadora");
+D4-a, D5-a e D6-a como recomendado.
 
 Relacionadas: ADR-005 (gate de ação perigosa), ADR-018 e `docs/ARCHITECTURE/SOBERANIA_DA_CONFIGURACAO.md` (só o
 modelo que o usuário escolheu), ADR-027 (só para por travamento), ADR-055 (motor do navegador), S501 (ferramenta
@@ -218,12 +218,27 @@ pelo modelo de visão não foi medida.
     fazer.
   - **D3-b:** aprovação por ação, como hoje (seguro, mas cansativo).
   - **D3-c:** só prévia, sem execução (como o Freefall hoje).
-- **D4 — Os `browser_*` e o Playwright.** **D4-a (recomendada):** sair do `computer_control`. Navegador é com a
+- **D4 — Os `browser_*` e o Playwright. Escolhida: D4-a.** **D4-a (recomendada):** sair do `computer_control`. Navegador é com a
   ferramenta `browser` (S501, ADR-055). **D4-b:** manter os dois.
-- **D5 — Screenshot para a nuvem.** **D5-a (recomendada):** nunca. A visão de tela só por modelo local. **D5-b:**
+- **D5 — Screenshot para a nuvem. Escolhida: D5-a.** **D5-a (recomendada):** nunca. A visão de tela só por modelo local. **D5-b:**
   permitido, com aviso no resultado.
-- **D6 — Onde a ferramenta aparece.** **D6-a (recomendada):** só nas instalações em Windows com sessão gráfica, para
+- **D6 — Onde a ferramenta aparece. Escolhida: D6-a.** **D6-a (recomendada):** só nas instalações em Windows com sessão gráfica, para
   não ocupar o contexto de todo turno na VPS. **D6-b:** em todas, como hoje.
+
+## A ferramenta saiu do main (17/12/2026)
+
+Em outra conversa, a operadora decidiu tirar o `computer_control` do main antes de publicar a D1 (#108): o PR #109
+reverte o `4af798b` inteiro. O PR #107, que corrigia a ferramenta no lugar (lock, S530, S235), deixa de ser o
+caminho. O trabalho dele fica no ramo `fix/main-lock-computer-control` e é o ponto de partida da E1, que reintroduz
+a ferramenta por PR já com as decisões desta ADR:
+
+- sem `browser_*` e sem `playwright` (D4-a): some também a dependência que quebrou o lock;
+- registrada só em Windows com sessão gráfica (D6-a);
+- com as correções do S530 (texto pela entrada padrão, script conferido, códigos de saída, tecla sozinha, quebra de
+  linha recusada) e o rótulo do S235;
+- com a fronteira da D3 (aplicativos permitidos, campo de senha) e as ações `ui_tree`, `click_control` e `set_value`.
+
+Antes da E1, a E0 mede (escala, árvore, Qwen4 com imagem real, linha de base).
 
 ## Fontes
 
