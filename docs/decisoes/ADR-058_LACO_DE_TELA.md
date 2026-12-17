@@ -1,7 +1,7 @@
 # ADR-058 — Laço de tela no PC da operadora: árvore de acessibilidade primeiro, visão como reserva, conferência por fato
 
-Data: 17/12/2026. Status: **proposta**. As decisões D1 a D6 são da operadora. D1 e D3 escolhidas em 17/12/2026 (ver
-"Decisões para a operadora"); D2, D4, D5 e D6 pendentes.
+Data: 17/12/2026. Status: **proposta**. As decisões D1 a D6 são da operadora. D1, D2 e D3 escolhidas em 17/12/2026 (ver
+"Decisões para a operadora"); D4, D5 e D6 pendentes.
 
 Relacionadas: ADR-005 (gate de ação perigosa), ADR-018 e `docs/ARCHITECTURE/SOBERANIA_DA_CONFIGURACAO.md` (só o
 modelo que o usuário escolheu), ADR-027 (só para por travamento), ADR-055 (motor do navegador), S501 (ferramenta
@@ -192,7 +192,19 @@ pelo modelo de visão não foi medida.
   Os três níveis de autorização propostos pela operadora (leitura; execução reversível em tarefas autorizadas;
   execução sensível só com aprovação explícita: excluir arquivos, enviar mensagens, instalar programas, alterar
   configurações, operações financeiras) entram como entrada da D3.
-- **D2 — Qual modelo de visão para a reserva (E2).** Nenhum está escolhido. Opções:
+- **D2 — Qual modelo de visão para a reserva (E2). Escolhida em 17/12/2026:** o Qwen4-35B-A3B (UD-Q4_K_XL) servido
+  pelo Strata da operadora, local. Ela o prefere por ser rápido (o painel do Strata indica ~61 tokens/s). Fatos
+  conferidos sem ligar o modelo:
+  - o preset `strata-qwen4-35b-a3b-ud-q4_k_xl.json` passa `--vision`, e o log do motor registra a torre de visão
+    carregada a cada partida (`qwen3vl_merger`, 27 camadas, na CPU, ~2 s); há um `mmproj-F16.gguf` junto do modelo;
+  - o NewClaw já manda imagem a servidores compatíveis com OpenAI (`OpenAIProvider.ts`, partes `image_url` em base64),
+    o caminho que o `processVision` usaria com o perfil `vision` apontado para o Strata.
+
+  - licença: o cabeçalho do GGUF declara `general.license = apache-2.0` (`general.name = Qwen4-35B-A3B`).
+
+  Ainda não medido: se ele localiza controles numa captura de tela (qualidade e tempo por imagem). O mesmo servidor atende a VPS pela rede, então o laço de tela e a produção disputam o modelo (um de cada
+  vez); a E0 mede isso também. Ligar o Strata para o teste depende de aviso a ela. As opções originais ficam abaixo
+  como registro:
   - **D2-a:** um local Apache 2.0, como o `qwen2.5vl:7b` (~6 GB; cabe na GPU, a medir). A tela não sai do PC.
   - **D2-b:** o `qwen2.5vl:3b`, mais leve, mas com licença só para pesquisa.
   - **D2-c:** um de nuvem já instalado (`gemma4:cloud`). Gasta cota e a tela sai do PC (ver D5).
