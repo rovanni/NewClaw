@@ -235,12 +235,57 @@ if (process.env.DASHBOARD_PASSWORD) {
     authSource = 'environment';
 }
 
+// ── Autorização de download pela URL (achado A1, ADR-056 Fase 0) ──────────────────────────────────────────────────────
+// Antes, o token da sessão era aceito em `?token=`. Ele não expira (a assinatura sobrevive ao reinício) e na URL
+// fica no histórico do navegador, nos logs de proxy e no Referer: quem o lesse teria o painel inteiro. O único uso
+// legítimo era o link de download de backup (o cookie SameSite=Strict não acompanha todo download, por exemplo o
+// "tentar de novo" da barra de downloads). Agora a URL leva um ticket: assinado com o mesmo segredo, válido por um
+// minuto e só para o caminho exato que foi pedido. O token da sessão não é mais aceito na URL em caminho nenhum.
+
+/** Prefixos de caminho que aceitam ticket na URL. Fora deles, o ticket não é emitido nem aceito. */
+const PREFIXOS_COM_TICKET = ['/api/maintenance/backup/'];
+/** Validade do ticket. O navegador usa o link logo depois de recebê-lo; um minuto cobre a espera sem virar acesso. */
+export const VALIDADE_DO_TICKET_MS = 60_000;
+
+function assinarTicket(carga: string): string {
+    // Prefixo de domínio: a assinatura de um ticket nunca coincide com a de um token de sessão (que assina o hex cru).
+    return crypto.createHmac('sha256', getEffectiveSecret()).update(`download-ticket:${carga}`).digest('hex');
+}
+
+function caminhoAceitaTicket(caminho: string): boolean {
+    return PREFIXOS_COM_TICKET.some(prefixo => caminho.startsWith(prefixo) && caminho.length > prefixo.length);
+}
+
+/** Emite um ticket para `caminho`, ou `null` se o caminho não aceita ticket. */
+export function criarTicketDeDownload(caminho: string, agora: number = Date.now()): string | null {
+    if (!caminhoAceitaTicket(caminho)) return null;
+    const carga = Buffer.from(JSON.stringify({ p: caminho, e: agora + VALIDADE_DO_TICKET_MS }), 'utf8').toString('base64url');
+    return `${carga}.${assinarTicket(carga)}`;
+}
+
+/** O ticket é íntegro, está no prazo e foi emitido para exatamente este caminho? */
+export function ticketValeParaCaminho(ticket: string, caminho: string, agora: number = Date.now()): boolean {
+    const partes = ticket.split('.');
+    if (partes.length !== 2) return false;
+    const [carga, assinatura] = partes;
+    const esperada = assinarTicket(carga);
+    try {
+        if (!crypto.timingSafeEqual(Buffer.from(assinatura, 'hex'), Buffer.from(esperada, 'hex'))) return false;
+    } catch { return false; }
+    let conteudo: { p?: unknown; e?: unknown };
+    try { conteudo = JSON.parse(Buffer.from(carga, 'base64url').toString('utf8')); } catch { return false; }
+    return typeof conteudo.p === 'string' && typeof conteudo.e === 'number'
+        && conteudo.p === caminho && caminhoAceitaTicket(caminho) && agora <= conteudo.e;
+}
+
 export function authMiddleware(req: Request, res: Response, next: express.NextFunction): void {
     if (!dashboardAuth.enabled) { next(); return; }
-    const headerToken = req.headers.authorization?.replace('Bearer ', '') || req.query.token;
+    const headerToken = req.headers.authorization?.replace('Bearer ', '');
     const cookieToken = req.cookies?.newclaw_session;
     const token = headerToken || cookieToken;
     if (token && verifySignedToken(String(token))) { next(); return; }
+    const ticket = req.query.ticket;
+    if (typeof ticket === 'string' && ticketValeParaCaminho(ticket, req.path)) { next(); return; }
     const normalizedPath = req.path.endsWith('/') && req.path.length > 1 ? req.path.slice(0, -1) : req.path;
     const allowedPaths = ['/', '/config', '/help', '/traces', '/memory', '/memory-graph', '/memory-review', '/shared.js', '/shared.css', '/favicon.ico', '/api/auth/login', '/health'];
     if (allowedPaths.includes(normalizedPath) || normalizedPath.endsWith('.html') || normalizedPath.endsWith('.js') || normalizedPath.endsWith('.css')) {
@@ -288,6 +333,18 @@ export function createAuthRouter(): Router {
     router.post('/logout', (_req: Request, res: Response) => {
         res.clearCookie('newclaw_session', { path: '/' });
         res.json({ success: true });
+    });
+
+    // Ticket de download (achado A1). A rota passa pelo authMiddleware como qualquer /api/*: só quem já está
+    // autenticado recebe um ticket, e só para um caminho que aceita ticket.
+    router.post('/download-ticket', (req: Request, res: Response) => {
+        const caminho = typeof req.body?.path === 'string' ? req.body.path : '';
+        const ticket = criarTicketDeDownload(caminho);
+        if (!ticket) {
+            res.status(400).json({ success: false, error: `Caminho não aceita ticket de download: "${caminho}"` });
+            return;
+        }
+        res.json({ success: true, ticket, validadeMs: VALIDADE_DO_TICKET_MS });
     });
 
     router.get('/status', (_req: Request, res: Response) => {

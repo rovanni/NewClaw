@@ -337,13 +337,17 @@ export async function createDatabaseBackup() {
   return d.backup;
 }
 
-export function backupDownloadUrl(filename) {
-  // Include the auth token in the URL so the browser's native <a download> request
-  // is authenticated without relying on the SameSite:strict cookie, which is not
-  // sent in all download contexts (e.g. retrying from the download bar).
-  const token = window.newclawGetToken?.();
+export async function backupDownloadUrl(filename) {
+  // O download nativo do navegador nem sempre leva o cookie SameSite=Strict (ex.: "tentar de novo" na barra de
+  // downloads). A URL leva um ticket de um minuto, válido só para este arquivo — nunca o token da sessão, que não
+  // expira e ficaria no histórico e nos logs (achado A1, ADR-056).
   const base = `/api/maintenance/backup/${encodeURIComponent(filename)}`;
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+  const d = await json(f('/api/auth/download-ticket', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: base }),
+  }));
+  return `${base}?ticket=${encodeURIComponent(d.ticket)}`;
 }
 
 export async function getBackupConfig() {
