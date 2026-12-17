@@ -1,6 +1,7 @@
 # ADR-058 — Laço de tela no PC da operadora: árvore de acessibilidade primeiro, visão como reserva, conferência por fato
 
-Data: 17/12/2026. Status: **proposta**. As decisões D1 a D6 são da operadora.
+Data: 17/12/2026. Status: **proposta**. As decisões D1 a D6 são da operadora. D1 escolhida em 17/12/2026 (ver
+"Decisões para a operadora"); D2 a D6 pendentes.
 
 Relacionadas: ADR-005 (gate de ação perigosa), ADR-018 e `docs/ARCHITECTURE/SOBERANIA_DA_CONFIGURACAO.md` (só o
 modelo que o usuário escolheu), ADR-027 (só para por travamento), ADR-055 (motor do navegador), S501 (ferramenta
@@ -162,8 +163,35 @@ pelo modelo de visão não foi medida.
 
 ## Decisões para a operadora
 
-- **D1 — Quais tarefas no PC.** São necessárias para E0 medir a árvore e a linha de base. Exemplos: "abrir tal
-  programa e exportar um relatório", "preencher um formulário de um sistema", "organizar arquivos no Explorer".
+- **D1 — Quais tarefas no PC. Escolhida em 17/12/2026.** Escopo inicial: ler a interface (janelas, aplicativos,
+  campos, botões), navegar entre aplicativos e menus, interagir com controles, digitar, pesquisar no navegador e
+  manipular arquivos de forma básica. Ficam para depois: documentos (P1), configurações do Windows e automações
+  compostas (P2). O objetivo declarado pela operadora: o NewClaw entende o estado da interface, age e confere se o
+  resultado aconteceu, não só reproduz movimentos de mouse. E nenhuma ação sensível sem autorização, mesmo quando o
+  agente acha que sabe o que está fazendo.
+
+  Três ressalvas registradas junto com a escolha:
+  - **Navegador e arquivos já têm ferramenta.** Pesquisar e preencher formulário na web é da ferramenta `browser`
+    (S501). Copiar, mover e organizar arquivos é das ferramentas de arquivo (`write`, `edit`, `organize_workspace`,
+    `exec_command`). Pela tela, essas tarefas entram só como **medida** da UI Automation (o Explorer expõe 270 a 476
+    elementos), não como o caminho de produção.
+  - **"Reversível" não é propriedade do clique.** Um Enter num chat envia a mensagem. A ferramenta não sabe sozinha
+    que um botão "exclui" ou "envia": o nome do controle é texto, e ler texto para decidir risco é interpretação
+    semântica (LLM), não regra. Como a operadora não quer confiar no julgamento do agente, a fronteira determinística
+    é a lista de aplicativos e janelas autorizados (D3): dentro dela, ações de leitura, navegação e digitação; fora
+    dela, ou em campo de senha, para e pergunta.
+  - **D1 precisa de tarefas concretas para a E0 medir.** Bateria proposta, numa pasta de teste vazia:
+    1. listar as janelas abertas e dizer qual está em foco;
+    2. trazer para a frente uma janela pelo nome;
+    3. abrir o Bloco de Notas, digitar um texto com acentos e salvar na pasta de teste;
+    4. no Explorer, navegar até a pasta de teste e abrir o arquivo salvo;
+    5. num aplicativo com menu, abrir Arquivo → Salvar como e cancelar;
+    6. no Chrome já aberto, pesquisar um termo pela barra de endereço (mede a árvore de um app Chromium, que expõe
+       pouco).
+
+  Os três níveis de autorização propostos pela operadora (leitura; execução reversível em tarefas autorizadas;
+  execução sensível só com aprovação explícita: excluir arquivos, enviar mensagens, instalar programas, alterar
+  configurações, operações financeiras) entram como entrada da D3.
 - **D2 — Qual modelo de visão para a reserva (E2).** Nenhum está escolhido. Opções:
   - **D2-a:** um local Apache 2.0, como o `qwen2.5vl:7b` (~6 GB; cabe na GPU, a medir). A tela não sai do PC.
   - **D2-b:** o `qwen2.5vl:3b`, mais leve, mas com licença só para pesquisa.
