@@ -240,6 +240,84 @@ a ferramenta por PR já com as decisões desta ADR:
 
 Antes da E1, a E0 mede (escala, árvore, Qwen4 com imagem real, linha de base).
 
+## E0 — medido em 17/12/2026 no Júpiter
+
+Scripts de medição fora do repositório (PowerShell 5.1, o mesmo que o `computer_control` abre). Os alvos foram uma
+janela de teste própria, uma pasta de teste vazia e o Bloco de Notas, o Explorer e o Chrome. Só a janela de teste
+recebeu cliques.
+
+### Escala e clique
+
+Janela-alvo DPI-aware em posição física conhecida (400,300, 900x500) e um marcador no canto inferior direito físico da
+tela principal (3440x1440, 125%).
+
+| Processo | `PrimaryScreen.Bounds` | Screenshot (`CopyFromScreen`) | Clique (`SetCursorPos` + `mouse_event`) |
+|---|---|---|---|
+| Sem DPI-awareness (como o `computer_control` hoje) | 2752x1152 | 2752x1152, **cortado**: os pixels físicos do canto superior esquerdo, sem redução (o alvo aparece em 400..1299; o marcador do canto não aparece) | em coordenada **lógica**: pedido 560,320 caiu em 700,400; pedido 700,400 caiu em 875,500 |
+| Per-monitor DPI-aware (`SetProcessDpiAwarenessContext(-4)`) | 3440x1440 | 3440x1440, inteiro | em pixel físico: pedido 700,400 caiu em 700,400; pedido 1100,700 caiu em 1100,700 |
+
+Consequências medidas:
+- Sem DPI-awareness, o screenshot e o clique usam espaços diferentes. Quem lê a posição na imagem e clica nela erra
+  em 25%. E 20% da direita e de baixo da tela principal nunca aparecem na imagem.
+- Com DPI-awareness, a imagem e o clique coincidem pixel a pixel.
+- No processo sem DPI-awareness, as outras duas telas aparecem com o tamanho físico (1920x1080 em 3440,189 e em
+  -1920,243), enquanto a principal aparece reduzida. As coordenadas sem DPI-awareness não formam um espaço único.
+
+**Para a E1:** o script PowerShell do `computer_control` declara per-monitor DPI-awareness antes de qualquer
+captura ou clique.
+
+### Árvore (UI Automation) nas tarefas da D1
+
+| Tarefa | Medido |
+|---|---|
+| 1. Janelas e foco | 23 janelas de topo em 166 ms; o elemento em foco e o processo dele são lidos direto. |
+| 2. Trazer janela para a frente | `SetForegroundWindow` pelo `NativeWindowHandle` da UIA devolveu verdadeiro. `SetFocus` da UIA na janela do Bloco de Notas falhou ("não pode receber o foco"). |
+| 3. Bloco de Notas (11.2609) | 69 elementos, 57 com nome, 96 ms. O texto do documento ("Editor de texto", `ValuePattern`) foi escrito por `SetValue` com acentos e relido igual. Arquivo → Salvar pelo `ExpandCollapse` + `Invoke` do menu gravou o arquivo igual ao texto (37 bytes, UTF-8). Nenhuma tecla foi enviada. |
+| 4. Explorer na pasta de teste | 99 elementos, 75 com nome, 262 ms. O item `e0-teste.txt` foi achado pelo nome, com retângulo e `InvokePattern`. A janela foi fechada por `WindowPattern.Close`. |
+| 5. Arquivo → Salvar como → cancelar | O diálogo comum expõe 182 elementos (167 com nome, campo "Nome do arquivo" presente), mas **não expõe os botões Salvar e Cancelar** na árvore. Ele foi fechado por `WindowPattern.Close`. |
+| 6. Chrome (só leitura) | 883 elementos, 696 com nome, 612 ms; a barra de endereço ("Barra de endereço e de pesquisa") tem `ValuePattern`. Na medição anterior, as janelas Chrome/Electron expunham de 15 a 85 elementos. A causa da diferença não foi medida. |
+
+Nenhum campo com `IsPassword` apareceu nessas janelas.
+
+**Um erro da própria medição, registrado para a E1.** Para achar o Cancelar, procurei o `AutomationId` "2" (o
+IDCANCEL dos diálogos clássicos). O primeiro elemento com esse id era um **item da lista de pastas** do diálogo, e
+invocá-lo apenas abriu a pasta. Nada foi gravado, movido ou apagado, e a pasta ficou com as datas de antes. Para a E1:
+`click_control` só age em um controle identificado por tipo **e** nome, dentro da janela permitida, e nunca só por
+`AutomationId`.
+
+### Qwen4-35B-A3B com imagem real (D2)
+
+O servidor do Strata em 127.0.0.1:8080 anuncia `input_modalities: ["text","image"]` e ficou pronto em 112 s. A
+chamada usou o mesmo formato do `OpenAIProvider` (`image_url` com PNG em base64), com o raciocínio ligado, como no
+preset. A verdade foram os retângulos da UIA na mesma captura. As capturas foram da janela do Bloco de Notas
+(1917x1032) e da tela onde ela estava (1920x1080). Os alvos foram três itens de menu (cerca de 55 a 70 px de largura)
+e a área de texto (cerca de 1900x920 px).
+
+| Execução | Tempo | Entrada / saída (tokens) | Menus dentro do retângulo | Área de texto |
+|---|---|---|---|---|
+| janela, pedindo pixels | 10,0 s | 430 / 280 | 0/3 | sim |
+| janela, pedindo 0–1000 | 8,3 s | 456 / 461 | 1/3 | sim |
+| janela, pedindo 0–1000 (repetição) | 6,2 s | 456 / 560 | 2/3 | sim |
+| tela, pedindo pixels | 20,4 s | 430 / 1409 | 1/3 | sim |
+| tela, pedindo 0–1000 | 8,1 s | 456 / 607 | 0/3 | sim |
+
+Medido: **4 de 15** itens pequenos e **5 de 5** áreas grandes. Entre duas execuções idênticas, o resultado mudou (de
+1/3 para 2/3). As coordenadas pedidas em pixels vieram em outra escala: os menus saíram entre 15 e 80 em x, numa imagem
+de 1917 px. Erro típico nos menus: de 7 a 120 px. A entrada ficou em 430 a 456 tokens por imagem nos dois tamanhos.
+
+Conclusão para a E2: o Qwen4 serve para achar regiões grandes (qual janela, qual painel), não para clicar num controle
+pequeno pela coordenada. Isso reforça a C: onde há árvore, o alvo vem da UIA; a visão fica para regiões grandes e
+janelas sem árvore. Não medido: imagem recortada perto do alvo (zoom em dois passos), raciocínio desligado.
+
+**Disputa com a produção:** o teste subiu só o servidor (8080, 127.0.0.1), sem o proxy de rede 8090 que a VPS usa.
+Durante a E0, nenhum processo escutava a 8090, então a VPS não tinha o modelo local de qualquer forma. A disputa entre
+o laço de tela e a VPS (um pedido de cada vez) não foi medida.
+
+### Linha de base A (não medida)
+
+Tokens por ação pelo AgentLoop exigem uma instância isolada com a ferramenta registrada e um modelo de planejamento
+escolhido pela operadora. Fica para antes da E1, com essa escolha.
+
 ## Fontes
 
 - RayCodes_Freefall_Agent: https://github.com/47thtechcorner/RayCodes_Freefall_Agent
