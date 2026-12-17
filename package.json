@@ -68,7 +68,6 @@
     "music-metadata": "^11.16.0"
   },
   "optionalDependencies": {
-    "puppeteer-core": "^25.18.1",
-    "playwright": "^1.49.0"
+    "puppeteer-core": "^25.18.1"
   }
 }
