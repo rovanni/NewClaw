@@ -1,7 +1,8 @@
 # ADR-058 — Laço de tela no PC da operadora: árvore de acessibilidade primeiro, visão como reserva, conferência por fato
 
 Data: 17/12/2026. Status: **aceita** (17/12/2026). A operadora escolheu D1 a D6 (ver "Decisões para a operadora");
-D4-a, D5-a e D6-a como recomendado.
+D4-a, D5-a e D6-a como recomendado. A E0 foi feita em 17/12/2026 (seções "E0" e "Linha de base A", no fim); a E1
+não começou.
 
 Relacionadas: ADR-005 (gate de ação perigosa), ADR-018 e `docs/ARCHITECTURE/SOBERANIA_DA_CONFIGURACAO.md` (só o
 modelo que o usuário escolheu), ADR-027 (só para por travamento), ADR-055 (motor do navegador), S501 (ferramenta
@@ -202,7 +203,8 @@ pelo modelo de visão não foi medida.
 
   - licença: o cabeçalho do GGUF declara `general.license = apache-2.0` (`general.name = Qwen4-35B-A3B`).
 
-  Ainda não medido: se ele localiza controles numa captura de tela (qualidade e tempo por imagem). O mesmo servidor atende a VPS pela rede, então o laço de tela e a produção disputam o modelo (um de cada
+  Medido depois, na E0 (seção "E0 — medido em 17/12/2026"): se ele localiza controles numa captura de tela
+  (qualidade e tempo por imagem). O mesmo servidor atende a VPS pela rede, então o laço de tela e a produção disputam o modelo (um de cada
   vez); a E0 mede isso também. Ligar o Strata para o teste depende de aviso a ela. As opções originais ficam abaixo
   como registro:
   - **D2-a:** um local Apache 2.0, como o `qwen2.5vl:7b` (~6 GB; cabe na GPU, a medir). A tela não sai do PC.
@@ -228,9 +230,9 @@ pelo modelo de visão não foi medida.
 ## A ferramenta saiu do main (17/12/2026)
 
 Em outra conversa, a operadora decidiu tirar o `computer_control` do main antes de publicar a D1 (#108): o PR #109
-reverte o `4af798b` inteiro. O PR #107, que corrigia a ferramenta no lugar (lock, S530, S235), deixa de ser o
-caminho. O trabalho dele fica no ramo `fix/main-lock-computer-control` e é o ponto de partida da E1, que reintroduz
-a ferramenta por PR já com as decisões desta ADR:
+reverte o `4af798b` inteiro. O PR #107, que corrigia a ferramenta no lugar (lock, S530, S235), foi fechado sem merge.
+O trabalho dele fica no commit `94acd50` do ramo `fix/main-lock-computer-control`, mantido para que o commit continue
+alcançável. Esse commit é o ponto de partida da E1, que reintroduz a ferramenta por PR já com as decisões desta ADR:
 
 - sem `browser_*` e sem `playwright` (D4-a): some também a dependência que quebrou o lock;
 - registrada só em Windows com sessão gráfica (D6-a);
