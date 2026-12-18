@@ -4912,6 +4912,13 @@ export class AgentLoop {
                     this.persistTrace(trace, stepCount, 'completed', lastBestContent, channelContext);
                     return { text: lastBestContent };
                 }
+                // Achado B, code-review (18/12/2026): o único texto é a narração de antes da ação. Sem esta saída, as respostas
+                // vazias seguintes não trocam a flag e o laço gastava os passos restantes só com o prompt de recuperação. A
+                // síntese depois do laço (runSynthesisAndFallbackPhase) já trata esse caso.
+                if (consecutiveNonProgressSteps >= 2 && lastBestContentAntesDaAcao) {
+                    log.info(`[${this.ts()}] [PROTOCOL-EXIT] ${consecutiveNonProgressSteps} non-progress steps e só há narração de antes da ação → síntese`);
+                    break;
+                }
 
                 if (consecutiveNonProgressSteps >= 2 && isDegenerated) {
                     const fallbackDegenerado = 'Não consegui gerar uma resposta válida nesta tentativa porque o modelo produziu uma saída corrompida. Pode tentar novamente?';

@@ -104,6 +104,10 @@ async function main(): Promise<void> {
         assert(/intentDecision\.requiresReasoning, lastBestContentAntesDaAcao,\s*\n\s*\);/.test(src), 'o laço passa o sinal à fase de síntese');
         assert(/consecutiveNonProgressSteps >= 2 && lastBestContent\.length > 0 && !lastBestContentAntesDaAcao\)/.test(src),
             'a saída por passos sem progresso também não entrega a narração');
+        // Code-review (18/12): sem esta saída, respostas vazias depois da ação mantinham a flag e o laço gastava os passos
+        // restantes só com o prompt de recuperação. A saída leva à síntese (break), não à narração (return).
+        assert(/if \(consecutiveNonProgressSteps >= 2 && lastBestContentAntesDaAcao\) \{\n[^\n]*\n\s*break;\n\s*\}/.test(src),
+            'passos sem progresso com só a narração de antes da ação → sai do laço para a síntese');
     }
 
     console.log(`\nS535 RESULTADO: ${passed} passou | ${failed} falhou`);
