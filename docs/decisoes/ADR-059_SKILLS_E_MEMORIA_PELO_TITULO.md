@@ -314,3 +314,22 @@ Ficam fora desta etapa.
 - Os critérios escritos pelo modelo nunca chegam ao `GoalExecutionLoop`, que só tem os garantidos pelo sistema (entrega, contrato de resposta).
 - O ajuste de roadmap nunca acontece.
 - Ligar isso muda a validação dos objetivos; a decisão fica com a operadora.
+
+### Etapa 4 do incremento 4 — instância isolada, modelo local (17/12/2026)
+
+Modelo: Qwen4-35B-A3B UD-Q4_K_XL no Strata (proxy 8090, raciocínio ligado), escolhido pela operadora. Sem nuvem: o único provedor ativo da instância era o local. Instância isolada, com porta, banco, workspace e cópia das 67 skills próprios.
+
+Pedido: organizar uma pasta com 8 documentos soltos em subpastas numeradas por assunto, sem apagar nada.
+
+| O que se mediu | Resultado |
+|---|---|
+| Escolha no plano | `[SKILLS-DO-PLANO] escolhidas=organizar-pasta-documentos-soltos-windows`: a skill certa, entre 67. |
+| Passo do agente | `[SKILLS-DO-OBJETIVO] … chars=3894`: o texto da skill chegou nos dois passos de agente (plano e replano), sem `carregar_ferramenta`. |
+| Replano | Houve 1 replano: a 1ª resposta afirmou uma organização que não tinha acontecido, e o juiz de conclusão pegou. O replano manteve a mesma skill. |
+| Persistência | `skills_do_plano = ["organizar-pasta-documentos-soltos-windows"]` no banco. |
+| Resultado em disco | 8 de 8 arquivos em 4 subpastas, nenhum solto na raiz, nada apagado. Ficou uma subpasta vazia, `05_Outros`. |
+| Custo | 20 chamadas, ~80 mil tokens de entrada e ~38 mil de saída, em ~7 min. Plano: 8,8 mil de entrada; replano: 8,6 mil. |
+
+**Achados fora do incremento, registrados:**
+- O primeiro plano usou a ferramenta `organize_workspace` em vez do procedimento da skill. O passo de resposta afirmou o que não aconteceu.
+- A resposta final ao usuário ainda diz "o próximo passo do plano é enviar o relatório". É linguagem interna (D3/D4 do texto durante objetivos).
