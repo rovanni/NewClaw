@@ -42,13 +42,19 @@ const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
     try { return await fn(); } finally { process.stdout.write = orig; }
 };
 
-/** Servidor que só "pensa" até a requisição ser abortada. */
-function fetchQueSoPensa(): typeof fetch {
+/**
+ * Servidor que só "pensa" até a requisição ser abortada. `aposPedacos` é chamado depois de cada pedaço entregue: o
+ * teste aborta pela contagem, nunca por relógio — com um prazo fixo, sob carga, o "Parar" chegava antes do 1º pedaço
+ * (suíte de 18/12/2026: "FAILED after 0 chunks, 43ms") e o teste reprovava código certo.
+ */
+function fetchQueSoPensa(aposPedacos?: (n: number) => void): typeof fetch {
     return (async (_url: string, init?: { body?: string; signal?: AbortSignal }) => {
+        let entregues = 0;
         const stream = new ReadableStream<Uint8Array>({
             start(controller) {
                 const t = setInterval(() => {
-                    try { controller.enqueue(new TextEncoder().encode(JSON.stringify({ message: { thinking: 'relendo a evidência E9... ' } }) + '\n')); } catch { clearInterval(t); }
+                    try { controller.enqueue(new TextEncoder().encode(JSON.stringify({ message: { thinking: 'relendo a evidência E9... ' } }) + '\n')); } catch { clearInterval(t); return; }
+                    aposPedacos?.(++entregues);
                 }, 20);
                 init?.signal?.addEventListener('abort', () => { clearInterval(t); try { controller.error(Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })); } catch { /* já encerrado */ } });
             },
@@ -89,10 +95,10 @@ async function main(): Promise<void> {
     // ADR-027: o prazo de quem chama não interrompe mais um modelo que gera — quem interrompe aqui é o "Parar" (sinal externo).
     console.log('\n=== S352-1 — raciocínio de uma chamada interrompida chega à telemetria ===');
     const original = global.fetch;
-    global.fetch = fetchQueSoPensa();
     const tele: CallTelemetry = { attempts: [] };
     const parar = new AbortController();
-    setTimeout(() => parar.abort(), 600);
+    // "Parar" depois de 5 pedaços de raciocínio entregues — há texto para preservar, qualquer que seja a carga da máquina.
+    global.fetch = fetchQueSoPensa(n => { if (n >= 5 && !parar.signal.aborted) setTimeout(() => parar.abort(), 30); });
     try {
         const pf = new ProviderFactory({ defaultProvider: 'ollama', ollamaUrl: 'http://fake-ollama.invalid', ollamaModel: 'modelo-que-pensa' } as any);
         await quiet(() => pf.chatWithFallback([{ role: 'user', content: 'julgue' }], undefined, 'ollama', 400, parar.signal, undefined, { telemetry: tele }));
