@@ -1161,6 +1161,22 @@ export class AgentLoop {
             || (atomicData?.action?.type === 'tool' && !!atomicData?.action?.name);
     }
 
+    /**
+     * Achado A (medição de 18/12/2026, 4 de 4 execuções): "como faço para adicionar as músicas novas na playlist?" foi
+     * respondido FAZENDO — o agente editou a playlist sem ninguém pedir. O roteador já tinha decidido a pergunta semântica
+     * (`information`: "o usuário pergunta COMO, não pede que você faça"), mas o agente não recebia esse fato. Aqui ele
+     * recebe — evidência do roteador, não bloqueio: as ferramentas continuam lá, e quem decide o que fazer é o agente.
+     * Fora do passo de objetivo (o planejador já decidiu que o passo age) e quando o roteador não tem certeza (< 0.65,
+     * mesmo corte de `buildToolDefs`).
+     */
+    static diretivaDoPedidoDeInformacao(intent: Pick<IntentDecision, 'category' | 'confidence'>, channelContext: ChannelContext | undefined): string {
+        if (intent.category !== 'information' || intent.confidence < 0.65 || channelContext?.goalTrace) return '';
+        return '[PEDIDO DE INFORMAÇÃO] O roteador classificou esta mensagem como pedido de informação ou de orientação ' +
+            '("como faço…?"): o usuário quer saber, não pediu que você faça. Responda com a explicação ou os passos. Pode ler e ' +
+            'consultar o que precisar para responder certo, mas não altere arquivos, serviços nem configurações dele. Se entender ' +
+            'que ele também quer que você faça, pergunte antes de fazer.';
+    }
+
     static pulaJuizDeQualidade(channelContext: ChannelContext | undefined, response: string): boolean {
         const g = channelContext?.goalTrace;
         if (!g || g.respostaFinal) return false;
@@ -4258,6 +4274,11 @@ export class AgentLoop {
         const reflectionHintInjected = reflectionHint.length > 0;
         if (reflectionHint) {
             skillContext = skillContext ? `${skillContext}\n\n${reflectionHint}` : reflectionHint;
+        }
+        const diretivaDeInformacao = AgentLoop.diretivaDoPedidoDeInformacao(intentDecision, channelContext);
+        // No começo: o bloco [HABILIDADES] é cortado pelo fim quando passa do teto (blocoDeSkillsNoLimite).
+        if (diretivaDeInformacao) {
+            skillContext = skillContext ? `${diretivaDeInformacao}\n\n${skillContext}` : diretivaDeInformacao;
         }
 
         // ADR-059 (decisão da operadora, 17/12/2026): nenhuma skill entra mais por palavra casada no texto do turno. O agente
