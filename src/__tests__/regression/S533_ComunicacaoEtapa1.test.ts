@@ -129,14 +129,19 @@ async function main(): Promise<void> {
         const linhas = r.split('\n').filter(l => l.startsWith('• '));
         assert(linhas.length === 5, `7 alterações viram 5 linhas (foram ${linhas.length})`, r);
         assert(r.includes('Atualizou: "status da playlist" (3 vezes)'), 'as 3 atualizações iguais viram uma linha com a contagem', r);
-        assert(r.includes('• `Atualizou: "servidor de música"`\n'), 'alteração única fica sem contagem', r);
+        assert(r.includes('• Atualizou: "servidor de música"\n'), 'alteração única fica sem contagem', r);
+        // Medição de 18/12: linha sem caractere de formatação sai como texto (crase virava fonte de código no Telegram).
+        assert(!/`/.test(r), 'nomes comuns: o recibo sai sem crases', r);
+        const comFormatacao = AgentLoop.comAlteracoes('Ok.', ['Guardou: "senha_do_wifi em *config*"', 'Guardou: "a<b"', 'Apagou: "rascunho"']);
+        assert(comFormatacao.includes('• `Guardou: "senha_do_wifi em *config*"`') && comFormatacao.includes('• `Guardou: "a<b"`') && comFormatacao.includes('• Apagou: "rascunho"'),
+            'só a linha com caractere de formatação continua entre crases', comFormatacao);
         assert(linhas[0].includes('Guardou: "status da playlist"') && linhas[1].includes('Atualizou: "status') && linhas[4].includes('Ligou'), 'a ordem da 1ª ocorrência é mantida', linhas);
         assert(AgentLoop.comAlteracoes('Ok.', []) === 'Ok.', 'sem alteração, sem recibo');
         const repetida = AgentLoop.comAlteracoes('Ok.', ['Atualizou: "servidor"', 'Atualizou: "servidor"', 'Apagou: "rascunho"']);
         assert(repetida.split('\n').filter(l => l.startsWith('• ')).length === 2 && repetida.includes('Atualizou: "servidor" (2 vezes)'), 'a mesma linha repetida vira uma, com a contagem', repetida);
         // Dois nós DIFERENTES de mesmo nome (o caso do S448): a contagem mostra as duas criações, nada some.
         const homonimos = AgentLoop.comAlteracoes('Ok.', ['Guardou: "Slides da aula"', 'Guardou: "Slides da aula"', 'Atualizou: "Slides da aula"']);
-        assert(homonimos.includes('Guardou: "Slides da aula" (2 vezes)') && homonimos.includes('• `Atualizou: "Slides da aula"`'), 'nós de mesmo nome: nenhuma alteração some do recibo', homonimos);
+        assert(homonimos.includes('Guardou: "Slides da aula" (2 vezes)') && homonimos.includes('• Atualizou: "Slides da aula"'), 'nós de mesmo nome: nenhuma alteração some do recibo', homonimos);
 
         const db = new (Database as any)(':memory:');
         new EmbeddingService(db);

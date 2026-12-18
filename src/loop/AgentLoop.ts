@@ -25,7 +25,7 @@ import { MemoryManager, descreverNoDaMemoria } from '../memory/MemoryManager';
 import { SkillLearner } from './SkillLearner';
 import { AgentStateManager } from '../core/AgentStateManager';
 import { extractText } from './ResponseAdapter';
-import { AuthorizationManager, literalNoMarkdown } from './AuthorizationManager';
+import { AuthorizationManager, textoOuLiteral } from './AuthorizationManager';
 import { ProtocolParser } from './ProtocolParser';
 import { createLogger } from '../shared/AppLogger';
 import { intervaloDoRelatoMs, montarRelatoDoTurno } from './relatoDeProgresso';
@@ -1197,7 +1197,7 @@ export class AgentLoop {
         for (const a of alteracoes) vezes.set(a, (vezes.get(a) ?? 0) + 1);
         const lista = [...vezes].map(([a, n]) => (n > 1 ? `${a} (${n} vezes)` : a));
         const MOSTRAR = 20;
-        const linhas = lista.slice(0, MOSTRAR).map(a => `• ${literalNoMarkdown(a)}`);
+        const linhas = lista.slice(0, MOSTRAR).map(a => `• ${textoOuLiteral(a)}`);
         if (lista.length > MOSTRAR) linhas.push(`• …e mais ${lista.length - MOSTRAR}`);
         return `${texto.trimEnd()}\n\n📝 O que foi alterado ${onde}:\n${linhas.join('\n')}`;
     }
