@@ -365,6 +365,12 @@ export interface Goal {
      */
     deliveryToolsEverPromised?: string[];
     /**
+     * ADR-059, incremento 4: os nomes das skills que o planejador escolheu para o plano vigente (lista de títulos). O texto
+     * delas vai em cada passo, sem nova escolha; o replano pode trocar. Ausente ou vazio = nenhuma (o passo ainda vê a lista
+     * e pode carregar com `carregar_ferramenta`).
+     */
+    skillsDoPlano?: string[];
+    /**
      * ADR-048: o pedido que criou este goal foi falado (`metadata.modalidade` do turno) e a resposta vai ser ouvida. Gravado
      * para valer também depois de uma aprovação (`resumeFromAuth` reconstrói o contexto do turno a partir do goal). Ausente =
      * texto, o de sempre.

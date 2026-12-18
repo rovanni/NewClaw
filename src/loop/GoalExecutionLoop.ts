@@ -395,6 +395,7 @@ export class GoalExecutionLoop {
      * mais antigos saem primeiro); um reinício só custa pedir de novo.
      */
     private readonly ferramentasPorGoal = new Map<string, Set<string>>();
+
     private ferramentasCarregadasDoGoal(goalId: string): Set<string> {
         let s = this.ferramentasPorGoal.get(goalId);
         if (!s) {
@@ -403,6 +404,14 @@ export class GoalExecutionLoop {
             if (this.ferramentasPorGoal.size > 50) this.ferramentasPorGoal.delete(this.ferramentasPorGoal.keys().next().value as string);
         }
         return s;
+    }
+
+    /**
+     * ADR-059, incremento 4: o que o plano adotado grava das skills escolhidas. O planejador disse (`skills`, mesmo `[]`) →
+     * passa a valer; não disse (campo ausente: plano mínimo, plano de emergência) → ficam as do plano anterior.
+     */
+    static skillsDoPlanoAdotado(planResult: { skills?: string[] }): { skillsDoPlano?: string[] } {
+        return planResult.skills ? { skillsDoPlano: planResult.skills } : {};
     }
 
     private registrarAprendizados(goalId: string): void {
@@ -621,6 +630,8 @@ export class GoalExecutionLoop {
             cycleFocus: planResult.strategy || undefined,
             successCriteria: initialCriteria,
             deliveryToolsEverPromised: promisedDeliveryTools,
+            // ADR-059, incremento 4: as skills que o planejador escolheu vão em cada passo deste plano.
+            ...GoalExecutionLoop.skillsDoPlanoAdotado(planResult),
         });
         const currentGoal = this.goalStore.getById(goal.id)!;
 
@@ -964,6 +975,8 @@ export class GoalExecutionLoop {
             retryBudget: GOAL_LIMITS.MAX_RETRY_BUDGET,
             successCriteria: replanCriteria,
             deliveryToolsEverPromised: promisedDeliveryTools,
+            // ADR-059, incremento 4: o replano pode trocar as skills; sem o campo, ficam as do plano anterior.
+            ...GoalExecutionLoop.skillsDoPlanoAdotado(planResult),
             // Sprint de Provenance: currentPlan está sendo SUBSTITUÍDO inteiro aqui — os `id`s de
             // step da nova chamada de GoalPlanner podem colidir com os da geração anterior (o LLM
             // reusa "step_1"/"step_2" em toda chamada). Incrementar aqui, no único ponto real de
@@ -1690,6 +1703,7 @@ export class GoalExecutionLoop {
                 currentPlan: initialPlan,
                 status: 'executing',
                 cycleFocus: planResult.strategy || undefined,
+                ...GoalExecutionLoop.skillsDoPlanoAdotado(planResult),
                 // Sprint de Provenance: avanço de marco gera um plano inteiramente novo (nova
                 // chamada de `GoalPlanner.plan()`), estruturalmente idêntico a um replan mesmo
                 // sem passar por `planWithSpiral` — os `id`s de step do marco anterior podem
@@ -3133,6 +3147,8 @@ export class GoalExecutionLoop {
             ...channelContext,
             goalTrace: { goalId: goal.id, stepId: step.id, stepDescription: (step.description ?? '').slice(0, 120), planGeneration: currentGeneration, userRequest: goal.userIntent },
             ferramentasCarregadas: this.ferramentasCarregadasDoGoal(goal.id),
+            // ADR-059, incremento 4: o texto das skills que o plano escolheu vai neste passo, sem nova escolha.
+            skillsDoObjetivo: this.goalStore.getById(goal.id)?.skillsDoPlano ?? goal.skillsDoPlano ?? [],
             priorStepEvidence,
             deliveryTracking: {
                 deferSendDocument: (args) => {
@@ -4281,44 +4297,9 @@ export class GoalExecutionLoop {
             log.warn('[GoalLoop] Q1 memory search error:', String(err));
         }
 
-        // Sprint 3.7A — Q1 Skill Discovery: informa o planner sobre skills relevantes.
-        // ADR-040: pela mesma regra do agente (gatilho em frase). O casamento por palavra de etiqueta/descrição saiu; o
-        // planejador já tem o catálogo de todas as skills. Aqui vai FATO (quais casaram), não ordem ("Priorize-as").
-        try {
-            const { discoverSkills } = await import('../skills/SkillDiscovery');
-            const availableSkills = this.planner.getAvailableSkills();
-            const relevantSkills = discoverSkills(availableSkills, goal.userIntent);
-            if (relevantSkills.length > 0) {
-                const names = relevantSkills.map(s => s.name).join(', ');
-                parts.push(
-                    `Skills cujos gatilhos aparecem no pedido: ${names}.\n` +
-                    `As instruções delas já estão no contexto do planejamento.`
-                );
-                log.info(
-                    `[SKILL-DISCOVERY]` +
-                    ` goal=${goal.id}` +
-                    ` matched_by=trigger` +
-                    ` matched_skills=${relevantSkills.map(s => s.name).join(',')}` +
-                    ` source=local` +
-                    ` cycle=${cycleNumber}`
-                );
-            } else {
-                // Nenhuma skill local — sugerir skill-manager se o objetivo é especializado
-                const hasComplexIntent = goal.userIntent.split(/\s+/).length >= 4;
-                if (hasComplexIntent && availableSkills.length > 0) {
-                    log.info(
-                        `[SKILL-DISCOVERY]` +
-                        ` goal=${goal.id}` +
-                        ` matched_skills=none` +
-                        ` source=local` +
-                        ` cycle=${cycleNumber}` +
-                        ` note=no_local_skill_for_domain`
-                    );
-                }
-            }
-        } catch (err) {
-            log.warn('[GoalLoop] Q1 skill discovery error:', String(err));
-        }
+        // ADR-059, incremento 4: saiu daqui a "descoberta" de skills por gatilho no pedido (Sprint 3.7A / ADR-040), que dizia
+        // ao planejador "as instruções delas já estão no contexto". O planejador recebe a lista de títulos e escolhe ele mesmo
+        // (campo `skills` do plano); o texto das escolhidas vai em cada passo.
 
         // Padrões de falha conhecidos (tools já tentadas) — ARCH-006: findToolFailures()
         // agrega por tool_used real (não por `pattern` livre), então falhas do mesmo tool

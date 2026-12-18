@@ -117,7 +117,8 @@ export class GoalOrchestrator {
         const reflectionMemory = new ReflectionMemory(memory);
         const caseMemory = new CaseMemory(memory);
         const operationalKnowledge = new OperationalKnowledge(memory);
-        const planner = new GoalPlanner(providerFactory, reflectionMemory, undefined, operationalKnowledge, caseMemory);
+        // ADR-059, incremento 4: o planejador escolhe skills pelo nome — na mesma pasta de skills do agente que vai usá-las.
+        const planner = new GoalPlanner(providerFactory, reflectionMemory, undefined, operationalKnowledge, caseMemory, agentLoop.getSkillLoader?.());
 
         this.executionLoop = new GoalExecutionLoop(
             agentLoop,
@@ -699,12 +700,11 @@ export class GoalOrchestrator {
             log.info(`[GOAL-INTENT] goal=${goal.id} chars=${message.length} text=${JSON.stringify(message.slice(0, 4000))}`);
         }
 
-        // ── Injetar skill context no planner (sempre, para limpar contexto anterior) ──
-        const skillContext = this.agentLoop.getSkillContextForQuery(message);
-        this.executionLoop.setSkillContext(skillContext);
-        if (skillContext) {
-            log.info(`[GoalOrchestrator] skill context injected into planner (${skillContext.length} chars)`);
-        }
+        // ── Limpar o contexto de skill do planejador deixado pelo goal anterior ──
+        // ADR-059, incremento 4: saiu daqui o texto das skills casadas por gatilho no pedido ("INSTRUÇÕES DE SKILL ATIVAS"). O
+        // planejador escolhe as skills na lista de títulos (campo `skills` do plano) e o texto delas vai em cada passo. Fica só
+        // a limpeza: as dicas do RiskAnalyzer de um goal anterior (`setSkillContext` no GoalExecutionLoop) não valem para este.
+        this.executionLoop.setSkillContext('');
 
         // ── Executar via GoalExecutionLoop ────────────────────────────────
         // routerCategory vem do UnifiedIntentRouter já chamado acima (linha ~307) — mesma

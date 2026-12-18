@@ -229,6 +229,11 @@ export interface ChannelContext {
      */
     ferramentasCarregadas?: Set<string>;
     /**
+     * ADR-059, incremento 4: nomes das skills que o planejador escolheu para o plano vigente deste goal. O texto delas entra no
+     * passo junto com a lista de títulos, sem nova escolha. Ausente ou vazio = nenhuma (fora de goal, sempre ausente).
+     */
+    skillsDoObjetivo?: string[];
+    /**
      * ADR-056, RD-4 (seção 10, itens 3 e 4): as únicas ferramentas que ESTE turno vê e executa. Ausente = sem filtro (o turno do
      * dono, como sempre). Lista vazia = nenhuma: o turno de nível 2 de uma responsabilidade com escopo "avisar". O filtro vale
      * na lista do turno, no catálogo da ADR-021, no `carregar_ferramenta` e em todo caminho de execução (nativo, protocolo

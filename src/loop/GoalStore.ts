@@ -57,6 +57,7 @@ interface GoalRow {
     delivery_tools_ever_promised: string | null;
     modalidade: string | null;
     pergunta_pendente: string | null;
+    skills_do_plano: string | null;
 }
 
 export class GoalStore {
@@ -142,6 +143,8 @@ export class GoalStore {
         try { this.db.exec('ALTER TABLE goals ADD COLUMN modalidade TEXT'); } catch { /* já existe */ }
         // ADR-057: a pergunta de um goal parado à espera do usuário (senha recusada, autorização, uma escolha).
         try { this.db.exec('ALTER TABLE goals ADD COLUMN pergunta_pendente TEXT'); } catch { /* já existe */ }
+        // ADR-059, incremento 4: as skills que o plano vigente escolheu (JSON). NULL = nenhuma (goal legado ou plano sem skill).
+        try { this.db.exec('ALTER TABLE goals ADD COLUMN skills_do_plano TEXT'); } catch { /* já existe */ }
         log.info('[GoalStore] schema ready');
     }
 
@@ -343,6 +346,7 @@ export class GoalStore {
         if (patch.sentArtifacts !== undefined)         { sets.push('sent_artifacts = ?');         values.push(JSON.stringify(patch.sentArtifacts)); }
         if (patch.planGeneration !== undefined)        { sets.push('plan_generation = ?');        values.push(patch.planGeneration); }
         if (patch.deliveryToolsEverPromised !== undefined) { sets.push('delivery_tools_ever_promised = ?'); values.push(JSON.stringify(patch.deliveryToolsEverPromised)); }
+        if (patch.skillsDoPlano !== undefined)     { sets.push('skills_do_plano = ?');    values.push(JSON.stringify(patch.skillsDoPlano)); }
         if (patch.retryBudget !== undefined)       { sets.push('retry_budget = ?');       values.push(patch.retryBudget); }
         if (patch.replanBudget !== undefined)      { sets.push('replan_budget = ?');      values.push(patch.replanBudget); }
         if (patch.confidence !== undefined)        { sets.push('confidence = ?');         values.push(patch.confidence); }
@@ -711,6 +715,7 @@ export class GoalStore {
             completedAt: row.completed_at ?? undefined,
             sentArtifacts: this.parseJson<string[]>(row.sent_artifacts, []),
             deliveryToolsEverPromised: this.parseJson<string[]>(row.delivery_tools_ever_promised, []),
+            skillsDoPlano: this.parseJson<string[]>(row.skills_do_plano, []),
             ...(row.modalidade === 'fala' ? { modalidade: 'fala' as const } : {}),
         };
     }
