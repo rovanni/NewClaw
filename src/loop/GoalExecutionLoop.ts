@@ -554,11 +554,7 @@ export class GoalExecutionLoop {
         }
 
         // Se o roadmap foi ajustado pelo planner durante o planejamento inicial
-        if (goal.isConstruction && planResult.adjustedRoadmap && planResult.adjustedRoadmap.length > 0) {
-            log.info(`[GoalLoop] roadmap adjusted during initial planning.`);
-            this.goalStore.update(goal.id, { roadmap: planResult.adjustedRoadmap });
-            goal = this.goalStore.getById(goal.id)!;
-        }
+        goal = this.aplicarRoadmapAjustado(goal, planResult.adjustedRoadmap, 'initial planning');
 
         let rawPlan = planResult.steps;
 
@@ -786,11 +782,7 @@ export class GoalExecutionLoop {
         const planResult = await this.planner.replan(goal, blocker, q1Context ?? '', capSummary, activeMilestone, state.progressModel ?? undefined);
 
         // Se o roadmap foi ajustado pelo planner durante o replanejamento
-        if (goal.isConstruction && planResult.adjustedRoadmap && planResult.adjustedRoadmap.length > 0) {
-            log.info(`[GoalLoop] roadmap adjusted during replanning.`);
-            this.goalStore.update(goal.id, { roadmap: planResult.adjustedRoadmap });
-            goal = this.goalStore.getById(goal.id)!;
-        }
+        goal = this.aplicarRoadmapAjustado(goal, planResult.adjustedRoadmap, 'replanning');
 
         let rawPlan = planResult.steps;
 
@@ -943,15 +935,7 @@ export class GoalExecutionLoop {
             log.info(`[DELIVERY-CARRY] goal=${goal.id} carried="${enviosMantidos.map(s => String(s.toolArgs?.file_path ?? s.toolArgs?.path ?? '')).join(',')}" reason=pending_deferred_send_kept_across_replan`);
         }
 
-        const preservedCriteria = (goal.successCriteria ?? []).filter(c =>
-            c.id !== AUTO_DELIVERY_CRITERION_IDS.send_document &&
-            c.id !== AUTO_DELIVERY_CRITERION_IDS.send_audio &&
-            c.id !== AUTO_DELIVERY_CRITERION_IDS.delivery_not_abandoned
-        );
-        const mergedCriteria = [...preservedCriteria];
-        for (const c of (planResult.successCriteria ?? [])) {
-            if (!mergedCriteria.some(existing => existing.id === c.id)) mergedCriteria.push(c);
-        }
+        const mergedCriteria = GoalExecutionLoop.criteriosDoPlanoNovo(goal.successCriteria ?? [], planResult.successCriteria ?? [], 'replano');
         // Campanha "O8 — Contrato de Modalidade": send_document/send_audio pode sumir do plano
         // final SEM que nenhum critério restante force a passagem pelo validador LLM (achado real:
         // categorias fora de RESPONSE_CONTRACT_CATEGORIES, ex. system_operation/destructive, não têm
@@ -1674,6 +1658,7 @@ export class GoalExecutionLoop {
             this.goalStore.update(goal.id, {
                 currentMilestoneIndex: nextIndex,
                 currentPlan: [],
+                marcoIniciadoEm: Date.now(),
             });
             goal = this.goalStore.getById(goal.id)!;
 
@@ -1684,11 +1669,7 @@ export class GoalExecutionLoop {
             const planResult = await this.planner.plan(goal, q1Context ?? '', capSummary, nextMilestone);
 
             // Permite atualizar o roadmap se o planner retornou um ajustado
-            if (goal.isConstruction && planResult.adjustedRoadmap && planResult.adjustedRoadmap.length > 0) {
-                log.info(`[GoalLoop] roadmap adjusted during milestone planning transition.`);
-                this.goalStore.update(goal.id, { roadmap: planResult.adjustedRoadmap });
-                goal = this.goalStore.getById(goal.id)!;
-            }
+            goal = this.aplicarRoadmapAjustado(goal, planResult.adjustedRoadmap, 'milestone planning transition');
 
             let initialPlan = planResult.steps;
 
@@ -1707,10 +1688,22 @@ export class GoalExecutionLoop {
                 initialPlan = riskReport.planAdjusted ? riskReport.adjustedPlan : initialPlan;
             }
 
+            // Code-review (18/12/2026): os critérios do marco novo. Antes ficavam os do marco anterior — já cumpridos — e o juiz
+            // do marco novo os recebia como "cumprido" (blocoDosCriteriosDoPlano); os de entrega já cumpridos ainda podiam fechar
+            // o marco novo pelo atalho sem LLM. Mesma composição do replano.
+            const promessasDoMarco = trackPromisedDeliveryTools(initialPlan, goal.deliveryToolsEverPromised ?? []);
+            const criteriosDoMarco = ensureDeliveryNotAbandonedCriterion(
+                detectAbandonedDeliveryTools(promessasDoMarco, initialPlan, goal.sentArtifacts ?? []),
+                ensureDeliverySuccessCriteria(initialPlan, GoalExecutionLoop.criteriosDoPlanoNovo(goal.successCriteria ?? [], planResult.successCriteria ?? [], 'marco_novo')),
+            );
+            log.info(`[GoalLoop] successCriteria do marco ${nextIndex}: ${criteriosDoMarco.map(c => `${c.id}(${c.check})`).join(', ') || '(nenhum)'}`);
+
             this.goalStore.update(goal.id, {
                 currentPlan: initialPlan,
                 status: 'executing',
                 cycleFocus: planResult.strategy || undefined,
+                successCriteria: criteriosDoMarco,
+                deliveryToolsEverPromised: promessasDoMarco,
                 ...GoalExecutionLoop.skillsDoPlanoAdotado(planResult),
                 // Sprint de Provenance: avanço de marco gera um plano inteiramente novo (nova
                 // chamada de `GoalPlanner.plan()`), estruturalmente idêntico a um replan mesmo
@@ -4373,10 +4366,12 @@ export class GoalExecutionLoop {
         // Injetado em plan() e replan() para garantir consistência de paths entre ciclos.
         // Sem este bloco o replanner não sabe que landing-page/index.html existe e cria
         // index.html na raiz, gerando path drift.
-        const priorWrittenPaths = goal.attempts
-            .filter(a => a.result === 'success' && ['write', 'edit'].includes(a.toolName))
-            .map(a => String(a.args['path'] ?? a.args['file_path'] ?? ''))
-            .filter(Boolean);
+        // Rodada com o Qwen4 (18/12/2026): a lista vinha só de `write`/`edit` diretos com sucesso; o README escrito dentro de
+        // uma etapa do agente (marco 4) não aparecia, e o ajuste do roteiro criou o marco 6 "Garantir que o README.md exista"
+        // (~3 min a mais). Mesma fonte da evidência do juiz (producedArtifactPaths: inclui o que a etapa do agente escreveu),
+        // com as tentativas parciais — a escrita aconteceu — e só o que existe em disco agora (fato medido, não alegação).
+        const priorWrittenPaths = GoalExecutionLoop.producedArtifactPaths(goal.attempts, { incluirParciais: true })
+            .filter(p => { try { return fs.existsSync(resolvePath(p).resolved); } catch { return false; } });
         if (priorWrittenPaths.length > 0) {
             const unique = [...new Set(priorWrittenPaths)];
             parts.push(
@@ -4450,7 +4445,10 @@ export class GoalExecutionLoop {
         }
 
         const updated: SuccessCriterion[] = goal.successCriteria.map(c => ({ ...c }));
-        const successAttempts = goal.attempts.filter(a => a.result === 'success');
+        // Os critérios são do marco atual: as tentativas de marcos anteriores não os cumprem (um `send_document` do marco 1
+        // fechava o critério de entrega do marco 2 antes de o marco 2 enviar nada; code-review de 18/12/2026).
+        const desdeOMarco = goal.marcoIniciadoEm ?? 0;
+        const successAttempts = goal.attempts.filter(a => a.result === 'success' && a.executedAt >= desdeOMarco);
 
         for (const criterion of updated) {
             if (criterion.status === 'met') continue; // já confirmado anteriormente
@@ -4743,6 +4741,90 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         }
     }
 
+    /**
+     * Os critérios de um plano novo (replano ou marco novo), antes de recalcular os de entrega (`ensureDeliverySuccessCriteria`).
+     * Os de entrega do plano anterior saem sempre: são refeitos sobre o plano novo. Os do planejador valem para o plano que os
+     * declarou. Code-review (18/12/2026): o merge só acrescentava id que ainda não existia, e o prompt dá "c1" de exemplo —
+     * o c1 do plano abandonado ficava e o c1 novo sumia sem log.
+     *  - replano com critérios próprios: os do planejador anterior são trocados pelos novos; sem critérios novos, ficam
+     *    (comportamento de antes).
+     *  - marco novo: os do planejador anterior saem sempre — eram do marco concluído.
+     * Os automáticos que não são de entrega (contrato de resposta, desvio estrutural) ficam: são do pedido, não do plano.
+     */
+    static criteriosDoPlanoNovo(
+        anteriores: readonly SuccessCriterion[],
+        doPlanejador: readonly SuccessCriterion[],
+        quando: 'replano' | 'marco_novo',
+    ): SuccessCriterion[] {
+        const automaticos = new Set<string>(Object.values(AUTO_DELIVERY_CRITERION_IDS));
+        const deEntrega = new Set<string>([
+            AUTO_DELIVERY_CRITERION_IDS.send_document,
+            AUTO_DELIVERY_CRITERION_IDS.send_audio,
+            AUTO_DELIVERY_CRITERION_IDS.delivery_not_abandoned,
+        ]);
+        const trocaOsDoPlanejador = quando === 'marco_novo' || doPlanejador.length > 0;
+        const mantidos = anteriores.filter(c => !deEntrega.has(c.id) && (automaticos.has(c.id) || !trocaOsDoPlanejador));
+        const resultado = [...mantidos];
+        for (const c of doPlanejador) {
+            if (!resultado.some(existing => existing.id === c.id)) resultado.push(c);
+        }
+        return resultado;
+    }
+
+    /** Todos os critérios são os automáticos (ids de `AUTO_DELIVERY_CRITERION_IDS`), nenhum escrito pelo planejador. */
+    static soCriteriosAutomaticos(criterios: readonly SuccessCriterion[]): boolean {
+        const automaticos = new Set<string>(Object.values(AUTO_DELIVERY_CRITERION_IDS));
+        return criterios.every(c => automaticos.has(c.id));
+    }
+
+    /**
+     * O roadmap que o planejador ajustou, aplicado sem quebrar o índice do marco atual. O prompt pede só os marcos que
+     * FALTAM, a partir do atual; os concluídos (antes de `currentMilestoneIndex`) ficam como estão e o índice continua
+     * apontando para o primeiro dos novos. Antes (até 18/12/2026 nunca chegou aqui: o plano descartava o campo) o laço
+     * trocava a lista inteira — um roadmap mais curto deixaria o índice fora dela. Fora de construção, nada muda.
+     */
+    static roadmapAjustado(goal: Pick<Goal, 'isConstruction' | 'roadmap' | 'currentMilestoneIndex'>, ajustado: string[] | undefined): string[] | undefined {
+        if (!goal.isConstruction) return undefined;
+        let novos = (ajustado ?? []).map(m => String(m).trim()).filter(m => m.length > 0);
+        const concluidos = (goal.roadmap ?? []).slice(0, goal.currentMilestoneIndex ?? 0);
+        // Code-review (18/12/2026): o modelo pode devolver a lista inteira (o prompt antigo pedia isso). Fato de forma: se
+        // ela começa pelos mesmos textos dos marcos concluídos, esse começo sai — senão eles entrariam duas vezes e o
+        // índice apontaria para um marco já feito.
+        if (concluidos.length > 0 && concluidos.every((m, i) => novos[i] === m.trim())) novos = novos.slice(concluidos.length);
+        if (novos.length === 0) return undefined;
+        // Code-review (18/12/2026): o marco atual fica em primeiro. Os passos que vieram na mesma resposta foram planejados
+        // para ele; outro marco no lugar dele seria julgado sobre passos que não eram seus. Integridade entre plano e
+        // marco, não estratégia: o planejador continua reordenando os que vêm depois. Comparação por texto exato (forma).
+        const atual = goal.roadmap?.[goal.currentMilestoneIndex ?? 0]?.trim();
+        if (atual) novos = [atual, ...novos.filter(m => m !== atual)];
+        const roadmap = [...concluidos, ...novos];
+        const igual = roadmap.length === (goal.roadmap ?? []).length && roadmap.every((m, i) => m === goal.roadmap![i].trim());
+        return igual ? undefined : roadmap;
+    }
+
+    private aplicarRoadmapAjustado(goal: Goal, ajustado: string[] | undefined, quando: string): Goal {
+        const roadmap = GoalExecutionLoop.roadmapAjustado(goal, ajustado);
+        if (!roadmap) return goal;
+        log.info(`[GoalLoop] roadmap adjusted during ${quando}: ${goal.roadmap?.length ?? 0} → ${roadmap.length} marcos (atual=${goal.currentMilestoneIndex ?? 0}).`);
+        this.goalStore.update(goal.id, { roadmap });
+        return this.goalStore.getById(goal.id)!;
+    }
+
+    /**
+     * Os critérios que o planejador escreveu, com o resultado da checagem determinística, para o juiz de conclusão ponderar
+     * (Evidence Provider: fato, não decisão). Os automáticos já têm bloco próprio (contrato de resposta, entrega
+     * abandonada) ou são a entrega comprovada. Vazio quando o planejador não escreveu nenhum.
+     */
+    static blocoDosCriteriosDoPlano(criterios: readonly SuccessCriterion[]): string {
+        const automaticos = new Set<string>(Object.values(AUTO_DELIVERY_CRITERION_IDS));
+        const doPlano = criterios.filter(c => !automaticos.has(c.id));
+        if (doPlano.length === 0) return '';
+        const estado = (c: SuccessCriterion) => c.status === 'met' ? 'cumprido' : c.status === 'unverifiable' ? 'não verificável por checagem' : 'não cumprido';
+        const checagem = (c: SuccessCriterion) => `${c.check}${c.tool ? ` ${c.tool}` : ''}${c.value ? ` "${c.value}"` : ''}`;
+        return '\n- CRITÉRIOS QUE O PLANO DECLAROU (checagem determinística, só o que ela vê — você decide se o pedido foi atendido): ' +
+            doPlano.map(c => `${c.description} [${checagem(c)}: ${estado(c)}]`).join('; ') + '.';
+    }
+
     private async validateGoalCompletion(goal: Goal, activeMilestone: string | undefined, state: GoalExecutionState): Promise<{
         achieved: boolean;
         summary?: string;
@@ -4762,7 +4844,10 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
     }> {
         // ── 1. Verificação determinística via checklist (sem LLM) ─────────────────
         const criteriaEval = this.evaluateCriteria(goal);
-        if (criteriaEval.result === 'all_met' && criteriaEval.metCount > 0) {
+        // 18/12/2026 (decisão da operadora): o atalho "tudo cumprido → concluído sem o juiz" vale só para os critérios
+        // automáticos de entrega (a entrega comprovada). Os do planejador ("exec_command rodou", "arquivo existe") não
+        // provam que o pedido foi atendido: vão ao juiz como fato (blocoDosCriteriosDoPlano).
+        if (criteriaEval.result === 'all_met' && criteriaEval.metCount > 0 && GoalExecutionLoop.soCriteriosAutomaticos(criteriaEval.updated)) {
             // Persiste o estado atualizado dos critérios no store
             this.goalStore.update(goal.id, { successCriteria: criteriaEval.updated });
             log.info(`[GoalLoop] LLM validation: todos os critérios cumpridos — achieved=true sem LLM`);
@@ -4943,7 +5028,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                 alvo: validationTarget,
                 resultados: `PASSOS EXECUTADOS:\n${stepsContext || '(nenhum)'}\n\nRESULTADOS DAS FERRAMENTAS:\n${attemptsContext || '(nenhum)'}`,
                 artefatos: `${artifactBlock}${deliveredArtifactsBlock}`.trim() || undefined,
-                contratos: `${progressBlock}${responseContractBlock}${abandonedDeliveryBlock}${entregasDepoisBlock}`.trim() || undefined,
+                contratos: `${progressBlock}${responseContractBlock}${abandonedDeliveryBlock}${entregasDepoisBlock}${GoalExecutionLoop.blocoDosCriteriosDoPlano(criteriaEval.updated)}`.trim() || undefined,
                 // ADR-032: `resposta_ao_usuario` pode ser a mensagem final; vai no idioma da instalação, a mesma diretiva do AgentLoop.
                 idioma: buildLanguageDirective(process.env.APP_LANG || 'pt-BR'),
                 // ADR-048: pedido falado → `resposta_ao_usuario` também é escrita para o ouvido. Ausente no pedido escrito.
@@ -5632,10 +5717,10 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         return { remaining, supersededCount };
     }
 
-    static producedArtifactPaths(attempts: GoalAttempt[]): string[] {
+    static producedArtifactPaths(attempts: GoalAttempt[], opcoes: { incluirParciais?: boolean } = {}): string[] {
         const paths: string[] = [];
         for (const a of attempts) {
-            if (a.result !== 'success') continue;
+            if (a.result === 'failure' || (a.result === 'partial' && !opcoes.incluirParciais)) continue;
             if (['write', 'edit'].includes(a.toolName)) paths.push(String(a.args?.['path'] ?? a.args?.['file_path'] ?? ''));
             if (a.toolName === 'agentloop') paths.push(...(a.subToolWrites ?? []));
         }

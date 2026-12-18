@@ -31,6 +31,7 @@ import { GoalExecutionLoop } from '../../loop/GoalExecutionLoop';
 import { GoalStore } from '../../loop/GoalStore';
 import { ToolRegistry } from '../../core/ToolRegistry';
 import { Goal, SuccessCriterion } from '../../loop/GoalTypes';
+import { AUTO_DELIVERY_CRITERION_IDS } from '../../loop/planning/ensureDeliverySuccessCriteria';
 import { vereditoConclusao, tipoDaPerguntaDoMotor, orcamentoDeTeste } from './_fixtures/veredito';
 
 // Sprint 0.6, Front A: validateGoalCompletion() passou a receber o GoalExecutionState
@@ -114,7 +115,8 @@ async function main() {
         let llmCalled = false;
         const loop = makeLoop(makeFakeProviderFactory(async () => { llmCalled = true; throw new Error('não deveria ser chamado'); }));
         const store = (loop as any).goalStore as GoalStore;
-        const goal = makeGoal(store, { successCriteria: [metCriterion('c1')] });
+        // S534 (18/12/2026): o atalho vale só para os critérios automáticos de entrega (os do planejador vão ao juiz).
+        const goal = makeGoal(store, { successCriteria: [metCriterion(AUTO_DELIVERY_CRITERION_IDS.send_audio)] });
         const result = await (loop as any).validateGoalCompletion(goal, undefined, emptyState());
         assert(result.achieved === true, 'achieved=true via checklist determinístico');
         assert(llmCalled === false, 'LLM de validação NÃO foi chamado — fast path determinístico evita chamada desnecessária');
