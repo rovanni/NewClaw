@@ -97,11 +97,11 @@ async function main(): Promise<void> {
         await quieto(() => escrita.execute({ action: 'create', id: 'n_a', type: 'fact', name: 'servidor de música', content: 'x' }));
         await quieto(() => escrita.execute({ action: 'create', id: 'n_b', type: 'fact', name: 'playlist', content: 'y' }));
         const ligou = await quieto(() => escrita.execute({ action: 'connect', from: 'n_a', to: 'n_b', relation: 'related_to' }));
-        assert(ligou.alteracao === 'Ligou "servidor de música" a "playlist" (related_to)', 'a linha diz os dois nomes e a relação', ligou.alteracao);
+        assert(ligou.alteracao === 'Ligou "servidor de música" a "playlist" (relação: relacionado)', 'a linha diz os dois nomes e a relação', ligou.alteracao);
         assert(!/não vale/.test(ligou.output), 'relação válida: sem aviso de troca', ligou.output);
         // "hosts" não vale de fact para fact: o grafo grava related_to. O recibo diz a gravada, não a pedida.
         const trocada = await quieto(() => escrita.execute({ action: 'connect', from: 'n_b', to: 'n_a', relation: 'hosts' }));
-        assert(trocada.alteracao === 'Ligou "playlist" a "servidor de música" (related_to)', 'relação inválida: o recibo diz a que foi gravada', trocada.alteracao);
+        assert(trocada.alteracao === 'Ligou "playlist" a "servidor de música" (relação: relacionado)', 'relação inválida: o recibo diz a que foi gravada', trocada.alteracao);
         assert(/\[related_to\]/.test(trocada.output) && /"hosts" não vale para esses tipos de nó; gravada como "related_to"/.test(trocada.output),
             'a saída para o agente diz a troca', trocada.output);
         const gravada = (db.prepare('SELECT relation FROM memory_edges WHERE from_node = ? AND to_node = ?').get('n_b', 'n_a') as { relation: string } | undefined)?.relation;

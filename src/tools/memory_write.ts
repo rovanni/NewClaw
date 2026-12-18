@@ -466,7 +466,11 @@ export class MemoryWriteTool implements ToolExecutor {
         await this.regenerateEmbedding(from, fromNode);
 
         const trocada = gravada !== relation ? ` (a relação "${relation}" não vale para esses tipos de nó; gravada como "${gravada}")` : '';
-        return { success: true, output: `✅ Conectado: ${from} → [${gravada}] → ${to}.${trocada}`, alteracao: `Ligou ${nomeDoNo(fromNode)} a ${nomeDoNo(toNode)} (${gravada})` };
+        // No recibo, a relação pelo rótulo da ontologia ("hospeda", "relacionado"), não pelo nome técnico: `related_to` é
+        // jargão para quem é leigo e o `_` punha a linha inteira entre crases (rodada com o Qwen4, 18/12/2026). Relação
+        // fora da ontologia (o grafo aceita) sai pelo nome, sem o `_`.
+        const rotulo = MemoryManager.RELATION_ONTOLOGY[gravada]?.label ?? gravada.replace(/_/g, ' ');
+        return { success: true, output: `✅ Conectado: ${from} → [${gravada}] → ${to}.${trocada}`, alteracao: `Ligou ${nomeDoNo(fromNode)} a ${nomeDoNo(toNode)} (relação: ${rotulo})` };
     }
 
     // ── DELETE ────────────────────────────────────────────────

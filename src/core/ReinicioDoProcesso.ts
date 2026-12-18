@@ -239,7 +239,7 @@ export class ReinicioDoProcesso {
      * pedido feito no painel tem outro destino. Zero vira uma frase: sem ela, quem lê não sabe se havia trabalho em
      * andamento (pedido de 17/12/2026).
      */
-    static avisoDeVolta(agora: Date, anterior: CicloAnterior, pedidosNoMeio = 0): string {
+    static avisoDeVolta(agora: Date, anterior: CicloAnterior, pedidosNoMeio = 0, comFuso = true): string {
         // O tempo fora só existe quando o desligamento foi registrado — sem ele, não há de onde medir.
         const fora = anterior.desligadoEm ? ReinicioDoProcesso.tempoFora(anterior.desligadoEm, agora) : '';
         const desligou = anterior.desligadoEm
@@ -248,7 +248,8 @@ export class ReinicioDoProcesso {
             : `O desligamento anterior não ficou registrado: o processo parou sem passar pelo desligamento normal. Tinha ligado ${quandoParaOUsuario(anterior.iniciadoEm, agora)}.`;
         const nadaNoMeio = pedidosNoMeio === 0 ? ' Nenhum pedido ficou pela metade.' : '';
         // 18/12/2026 (medição): hora sem data no mesmo dia, sem parêntese dentro de parêntese; o fuso sai uma vez, no fim.
-        return `▶️ Voltei ${quandoParaOUsuario(agora, agora)}${fora ? `, depois de ${fora} fora` : ''}. ${desligou}${nadaNoMeio} ${ReinicioDoProcesso.linhaDoFuso(agora)}`;
+        // `comFuso` falso: quem junta este aviso a outros (planoDaVolta) põe o fuso uma vez, no fim da mensagem inteira.
+        return `▶️ Voltei ${quandoParaOUsuario(agora, agora)}${fora ? `, depois de ${fora} fora` : ''}. ${desligou}${nadaNoMeio}${comFuso ? ` ${ReinicioDoProcesso.linhaDoFuso(agora)}` : ''}`;
     }
 
     /** O fuso dos horários do aviso, dito uma vez: a hora é a desta máquina, que pode não ser a de quem lê. */
@@ -300,11 +301,12 @@ export class ReinicioDoProcesso {
         const avisos: Aviso[] = [];
         for (const { destino, dono: ehDono, turnos } of ReinicioDoProcesso.porConversa(dono, interrompidos)) {
             const linhas: string[] = [];
-            if (anterior && ehDono) linhas.push(ReinicioDoProcesso.avisoDeVolta(agora, anterior, interrompidos.length));
+            if (anterior && ehDono) linhas.push(ReinicioDoProcesso.avisoDeVolta(agora, anterior, interrompidos.length, false));
             for (const t of turnos) linhas.push(ReinicioDoProcesso.avisoDeRetomada(t, t.retomadas < 1, agora));
-            // O aviso de volta já diz o fuso; sem ele, a conversa que só tem retomadas o recebe uma vez, no fim.
-            // Só quando algum aviso mostra hora: o de repetição ("Fui reiniciado de novo…") não mostra nenhuma.
-            if (!(anterior && ehDono) && turnos.some(t => t.retomadas < 1)) linhas.push(ReinicioDoProcesso.linhaDoFuso(agora));
+            // O fuso uma vez, no fim da mensagem inteira — antes ia no fim do aviso de volta e as retomadas vinham depois,
+            // deixando-o no meio (rodada com o Qwen4, 18/12/2026). Só quando algum aviso mostra hora: o de volta sempre
+            // mostra; o de repetição ("Fui reiniciado de novo…") não mostra nenhuma.
+            if ((anterior && ehDono) || turnos.some(t => t.retomadas < 1)) linhas.push(ReinicioDoProcesso.linhaDoFuso(agora));
             if (linhas.length > 0) avisos.push({ destino, texto: linhas.join('\n') });
         }
         const motivo = anterior?.desligadoEm ? descreverMotivo(anterior.motivo) : 'parada sem o desligamento normal';

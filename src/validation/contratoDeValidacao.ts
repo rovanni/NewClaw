@@ -173,9 +173,12 @@ const ESTADOS: ReadonlySet<string> = new Set(['aprovado', 'reprovado']);
  * juiz ficava sem veredito (achado ao vivo, 09/10/2026: 6 de 12 casos). Varre os objetos de nível superior, com contagem de
  * chaves que respeita strings, e fica com o ÚLTIMO que é um objeto de veredito (tem `estado` ou `itens`). Estrutural: só
  * forma — o texto do modelo não é interpretado.
+ * O texto é varrido como veio: cercas de código em volta do objeto não atrapalham a varredura, e apagá-las antes apagava
+ * também as que estão DENTRO das strings (rodada com o Qwen4, 18/12/2026: a `resposta_ao_usuario` do juiz de conclusão
+ * chegava ao usuário sem as cercas de "Ran 17 tests…" e de um bloco `bat`).
  */
 export function extrairObjetoDoVeredito(texto: string): Record<string, unknown> | null {
-    const limpo = texto.replace(/```json\n?/gi, '').replace(/```\n?/g, '');
+    const limpo = texto;
     let achado: Record<string, unknown> | null = null;
     let i = 0;
     while (i < limpo.length) {

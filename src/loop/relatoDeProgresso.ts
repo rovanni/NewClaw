@@ -118,7 +118,12 @@ function coletarConcluidosDesde(goal: Goal, desde: number): string[] {
     for (const s of goal.currentPlan) if (s.status === 'completed' && (s.executedAt ?? 0) >= desde) anotar(s);
     for (const a of goal.attempts ?? []) {
         if (a.result === 'failure' || a.executedAt < desde) continue;
-        anotar(porId.get(a.planStepId));
+        // A tentativa só vale quando a etapa terminou de fato: depois de um 'partial' a etapa volta a pendente e é repetida
+        // (handlePartialOutcome), e o relato a dava como concluída e como "▶ Agora" ao mesmo tempo (rodada com o Qwen4,
+        // 18/12/2026: "✔ Concluído…: Anotar a lição técnica…" e "▶ Agora: Anotar a lição técnica…").
+        const etapa = porId.get(a.planStepId);
+        if (etapa?.status !== 'completed') continue;
+        anotar(etapa);
     }
     return concluidos;
 }

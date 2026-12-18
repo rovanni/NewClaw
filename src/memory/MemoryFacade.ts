@@ -54,9 +54,28 @@ export function descreverNo(node: { name?: string; type?: string; content?: stri
  * levava ao recibo alias de SSH, comandos e horário em UTC (goal real, 17/12). O pedido de confirmação antes de apagar
  * continua com `descreverNo`: ali ela precisa reconhecer o que vai sair.
  */
-export function nomeDoNo(node: { name?: string }): string {
+export function nomeDoNo(node: { id?: string; name?: string }): string {
+    const doSistema = node.id ? NOS_DO_SISTEMA_PARA_A_PESSOA[node.id] : undefined;
+    if (doSistema) return doSistema;
     return `"${(node.name || '(sem nome)').replace(/\s+/g, ' ').trim()}"`;
 }
+
+/**
+ * Rodada com o Qwen4 (18/12/2026): o recibo dizia `Ligou "…" a "USER"` e `a "TOOLS"` — o nome interno dos nós que o
+ * grafo cria na instalação (`graphRepository`, `coreNodes`). Para esses ids fixos, o recibo diz o que o nó é. Tabela
+ * de ids conhecidos, não interpretação de texto; nó fora dela sai pelo nome, como antes.
+ */
+const NOS_DO_SISTEMA_PARA_A_PESSOA: Readonly<Record<string, string>> = {
+    core_user: 'o seu perfil',
+    user_identity: 'o seu perfil',
+    core_identity: 'a identidade do assistente',
+    core_agent: 'o perfil do assistente',
+    core_soul: 'a personalidade do assistente',
+    core_tools: 'as ferramentas do assistente',
+    core_heartbeat: 'o histórico do sistema',
+    core_memory: 'a memória do assistente',
+    core_workspace: 'a lista de arquivos do workspace',
+};
 
 export interface EdgeRow {
     from_node: string;
