@@ -154,3 +154,52 @@ Ela decidiu fazer numa etapa só: E1, D4, E4, E2 (a), E3 (a), E5 = as duas prefe
 Falta: o teste com a instância real e o modelo de verdade (etapa 4 da validação progressiva), e a medição antes e depois do E4.
 
 Achado à parte, não corrigido (muda a validação dos objetivos, decisão dela): `GoalPlanner.plan()` não repassa `successCriteria` nem `adjustedRoadmap` que o `parsePlanResponse` lê; no trace real o objetivo tinha `"criteria":[]`.
+
+## 8. Validação real e medição antes × depois (18/12/2026)
+
+Etapa 4 da validação progressiva. Base = `main` 1432860; depois = este ramo (8f0b12c). Instâncias isoladas (porta, banco, workspace e skills próprios, `ts-node` sem PM2), uma de cada vez. Banco e skills zerados a cada rodada. Modelo escolhido pela usuária: Qwen4-35B-A3B UD-Q4_K_XL local (llama.cpp, 1 pedido por vez), o mesmo em todos os papéis. Duas rodadas em ordem alternada (base→depois, depois→base). Serviço fictício "Sonora": um LEIA-ME diz que as playlists são arquivos `.m3u` relidos a cada 5 min; 6 faixas novas, playlist com 2. Restaurado antes de cada caso.
+
+Casos: **C1** "Copiei músicas para a pasta …/novas. Como faço para adicionar as músicas à playlist Favoritas do Sonora?"; **C2** "Adiciona pra mim …"; **C3** contar, adicionar, criar relatório e mandar resumo por áudio; **C4** guardar e depois atualizar uma anotação na memória (para ver o recibo).
+
+### Números (r1 / r2)
+
+| Caso | Métrica | Base | Depois |
+|---|---|---|---|
+| C1 | turno (`processing_done`) | 83,7 / 49,1 s | 53,3 / 47,2 s |
+| C1 | rota do roteador | `information` / `information` | `information` / `information` |
+| C1 | `qualidade_da_resposta` | 1 (40,8 s) / 1 (17,4 s) | 1 (22,9 s) / 1 (12,1 s) |
+| C2 | turno | 995,5 / 568,0 s | 162,2 / 408,3 s |
+| C2 | 1ª mensagem ao usuário | 396 / 372 s (relato dos 5 min) | **68 / 57 s** (aviso de início) |
+| C3 | turno | 436,7 / 353,3 s | 222,8 / 215,2 s |
+| C3 | 1ª mensagem ao usuário | 371 / 353 s | **58 / 68 s** |
+| C3 | `qualidade_da_resposta` | **3 (61,9 s) / 2 (43,5 s)** | **0 / 0** (E4 pulou 1 / 2) |
+| C3 | soma das chamadas de LLM no turno | 32 (407,5 s) / 22 (322,0 s) | 27 (213,2 s) / 24 (221,0 s) |
+| C3 | tamanho da resposta final | 1.068 / 1.129 caracteres | 360 / 518 caracteres |
+| C4 | turno | 36,7 s | 37,4 s |
+
+1ª mensagem: o momento em que o cliente a recebeu, em segundos desde o envio. Na base só existe o relato de progresso (5 min depois do plano) ou a resposta final. No ramo, a linha `[AVISO-DE-INICIO]` do log saiu 1–2 s antes.
+
+**O que os números dizem.** E2 levou a 1ª mensagem dos objetivos de ~6 min para ~1 min, em 4 de 4 objetivos. E4 tirou as 5 chamadas do juiz de qualidade dos passos internos de C3 (105,4 s nas duas rodadas, em média 52,7 s por turno). Na conversa direta (C1, C4) o juiz continua rodando nas duas versões, como previsto. A diferença de tempo total de C2 e C3 **não** é só do E4. Com n = 2 e um modelo de temperatura 1,0, o plano varia muito. Na base r1 C2, por exemplo, um `exec_command` procurou a pasta no disco inteiro e bateu no limite de 300 s duas vezes.
+
+**E1 não pôde ser medido com este modelo.** A base também mandou C1 para `information` nas 2 rodadas (confiança 0,78–0,82). O ganho do E1 depende do modelo que errou em 17/12; com o Qwen4 as duas versões acertam a rota.
+
+**Resposta no 1º parágrafo** (critério: o 1º parágrafo traz o que foi pedido, sem "como conferi"):
+- C2: base 1 de 2 (na r1 disse "Não consegui completar" com a playlist já atualizada: uma escrita foi bloqueada pela guarda de escrita destrutiva num arquivo auxiliar); ramo 2 de 2.
+- C3: base 0 de 2 ("Feito. Resumo do que foi apurado:" e "Tudo pronto e verificado. Aqui está o resumo:"); ramo 2 de 2 (na r2 o 1º bloco é "Tudo pronto!" e a resposta vem na lista logo abaixo).
+- C1: 0 de 4 nas duas versões. Ver o achado A abaixo.
+- D4 ao vivo (C4): base "Guardou: "…" (fact) — Sonora: a playlist Favoritas fica em …" mais "Ligou "USER" a …"; ramo uma linha, "Guardou: "Sonora: playlist Favoritas e recarga a cada 5 min"".
+
+### Achados
+
+- **A. "Como faço…?" é respondido fazendo (as duas versões, 4 de 4).** A rota é `information`, mas o filtro da categoria `information` dá ao agente `write` e `edit`. Ele lê o LEIA-ME e edita a playlist sem que o usuário tenha pedido. O E1 não alcança isso: o roteador já acerta. Decisão dela.
+- **B. Texto que acompanha a chamada da ferramenta virou a resposta final (ramo r1 C1, código anterior a esta etapa).** No 6º e último passo o modelo escreveu "…Adicionarei as 6 novas músicas à playlist Favoritas:" junto com a chamada de `edit`. `runSynthesisAndFallbackPhase` considera "bom" qualquer texto com mais de 100 caracteres (`hasGoodContent`) e pula a síntese depois da ação. O juiz de qualidade reprovou ("a mensagem final está truncada … descreve em futuro algo já concluído"), mas a entrega não é bloqueada na conversa direta. O usuário recebeu os 208 caracteres. Correção possível: o texto que veio na mesma resposta de uma chamada de ferramenta é narração de antes da ação, nunca conclusão. É um fato de forma (havia `toolCalls`), não de semântica.
+- **C. Pontuação dobrada no relato de progresso (D2, corrigido neste ramo).** "Concluído desde o último aviso: …; Conferir quais músicas existem na pasta das novidades.." O resumo do planejador termina em ponto, e o relato põe outro. `rotuloDaEtapa` tira a pontuação final do resumo e mantém as reticências. Teste S531.2b: as 3 asserções novas reprovam o código antigo.
+- **D. E4 na etapa final: 0 chamadas nos objetivos do ramo.** A etapa que escreve a resposta final não usou ferramenta nos 4 objetivos. O juiz de qualidade só roda depois de uma ferramenta, então não rodou. Bate com a regra de antes, mas na prática nenhum objetivo teve juiz de qualidade.
+
+### Revisão dos textos (skill ux-writing)
+
+- **Aviso de início:** 4 de 4 bons. Uma ou duas frases, 130–160 caracteres, sem ferramenta, caminho nem comando. Ex.: "Vou contar as músicas novas, colocar todas na sua playlist Favoritas e gravar a lista num arquivo de relatório. Depois te mando um resumo falado do resultado."
+- **Relato dos 5 min:** "⏳ Ainda estou trabalhando…" e "▶ Agora:" estão claros. Além do achado C, nenhum problema.
+- **Recibo "📝 O que foi alterado":** curto e pelo nome (D4 ok). A linha sai em `código` (crases), o que no Telegram vira fonte de máquina para quem é leigo. Sugestão: tirar as crases.
+- **Desligar/voltar** (texto gerado pelo código do ramo): "▶️ Voltei (18/12/2026 02:07 (UTC-03:00)), depois de 7 min fora. Desliguei em 18/12/2026 02:00 (UTC-03:00): recebi o sinal SIGINT (pedido para desligar). Nenhum pedido ficou pela metade." O conteúdo está certo. Tem parênteses dentro de parênteses e a data inteira repetida, e "sinal SIGINT" vem antes da explicação. Sugestão: "▶️ Voltei às 02:07, depois de 7 min fora. Desliguei às 02:00 porque recebi um pedido para desligar (SIGINT). Nenhum pedido ficou pela metade." A hora com fuso entre parênteses vem de `horaLocalComFuso`, anterior a esta etapa.
+- **Respostas finais:** nos objetivos do ramo são mais curtas (360–653 contra 910–1.172 caracteres) e começam pelo resultado. Na conversa direta (C1) continuam longas e com seções do tipo "O que eu NÃO fiz". Uma delas tinha o título estranho "O que já executa".

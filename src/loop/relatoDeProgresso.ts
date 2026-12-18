@@ -48,7 +48,11 @@ export function textoDoAvisoDeInicio(aviso: unknown, max = 400): string | undefi
  * e nunca é mostrada. Sem resumo, só a posição — "etapa N de M": um fato, sem adivinhar o que a etapa faz.
  */
 export function rotuloDaEtapa(etapa: PlanStep, plano: readonly PlanStep[], max = 140): string {
-    const resumo = typeof etapa.resumoParaOUsuario === 'string' ? etapa.resumoParaOUsuario.replace(/\s+/g, ' ').trim() : '';
+    // O rótulo entra no meio de uma frase do relato, que já põe a pontuação ("…: A; B." / "▶ Agora: A."). O ponto final que o
+    // planejador escreve no resumo saía dobrado ("Conferir as músicas.." — validação real, 18/12/2026). As reticências ficam.
+    const resumo = typeof etapa.resumoParaOUsuario === 'string'
+        ? etapa.resumoParaOUsuario.replace(/\s+/g, ' ').trim().replace(/(?<!\.)\.$|[;,:]+$/, '').trim()
+        : '';
     if (resumo) return mascararSegredos(resumo.length > max ? `${resumo.slice(0, max - 1)}…` : resumo);
     return `etapa ${plano.findIndex(s => s.id === etapa.id) + 1} de ${plano.length}`;
 }
