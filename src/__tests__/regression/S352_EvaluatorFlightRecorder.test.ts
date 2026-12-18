@@ -98,7 +98,8 @@ async function main(): Promise<void> {
     const tele: CallTelemetry = { attempts: [] };
     const parar = new AbortController();
     // "Parar" depois de 5 pedaços de raciocínio entregues — há texto para preservar, qualquer que seja a carga da máquina.
-    global.fetch = fetchQueSoPensa(n => { if (n >= 5 && !parar.signal.aborted) setTimeout(() => parar.abort(), 30); });
+    let pararMarcado = false;
+    global.fetch = fetchQueSoPensa(n => { if (n >= 5 && !pararMarcado) { pararMarcado = true; setTimeout(() => parar.abort(), 30); } });
     try {
         const pf = new ProviderFactory({ defaultProvider: 'ollama', ollamaUrl: 'http://fake-ollama.invalid', ollamaModel: 'modelo-que-pensa' } as any);
         await quiet(() => pf.chatWithFallback([{ role: 'user', content: 'julgue' }], undefined, 'ollama', 400, parar.signal, undefined, { telemetry: tele }));

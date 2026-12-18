@@ -178,24 +178,23 @@ const ESTADOS: ReadonlySet<string> = new Set(['aprovado', 'reprovado']);
  * chegava ao usuário sem as cercas de "Ran 17 tests…" e de um bloco `bat`).
  */
 export function extrairObjetoDoVeredito(texto: string): Record<string, unknown> | null {
-    const limpo = texto;
     let achado: Record<string, unknown> | null = null;
     let i = 0;
-    while (i < limpo.length) {
-        const inicio = limpo.indexOf('{', i);
+    while (i < texto.length) {
+        const inicio = texto.indexOf('{', i);
         if (inicio < 0) break;
         let profundidade = 0, emTexto = false, escape = false, j = inicio;
-        for (; j < limpo.length; j++) {
-            const ch = limpo[j];
+        for (; j < texto.length; j++) {
+            const ch = texto[j];
             if (escape) { escape = false; continue; }
             if (emTexto) { if (ch === '\\') escape = true; else if (ch === '"') emTexto = false; continue; }
             if (ch === '"') emTexto = true;
             else if (ch === '{') profundidade++;
             else if (ch === '}') { profundidade--; if (profundidade === 0) break; }
         }
-        if (profundidade === 0 && j < limpo.length) {
+        if (profundidade === 0 && j < texto.length) {
             try {
-                const o = JSON.parse(limpo.slice(inicio, j + 1)) as unknown;
+                const o = JSON.parse(texto.slice(inicio, j + 1)) as unknown;
                 if (o && typeof o === 'object' && !Array.isArray(o) && ('estado' in o || 'itens' in o)) achado = o as Record<string, unknown>;
             } catch { /* não é JSON: segue procurando */ }
             i = j + 1;

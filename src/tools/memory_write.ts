@@ -470,7 +470,7 @@ export class MemoryWriteTool implements ToolExecutor {
         // jargão para quem é leigo e o `_` punha a linha inteira entre crases (rodada com o Qwen4, 18/12/2026). Relação
         // fora da ontologia (o grafo aceita) sai pelo nome, sem o `_`.
         const rotulo = MemoryManager.RELATION_ONTOLOGY[gravada]?.label ?? gravada.replace(/_/g, ' ');
-        return { success: true, output: `✅ Conectado: ${from} → [${gravada}] → ${to}.${trocada}`, alteracao: `Ligou ${nomeDoNo(fromNode)} a ${nomeDoNo(toNode)} (relação: ${rotulo})` };
+        return { success: true, output: `✅ Conectado: ${from} → [${gravada}] → ${to}.${trocada}`, alteracao: `Ligou ${nomeDoNo(fromNode)} ${nomeDoNo(toNode, { comA: true })} (relação: ${rotulo})` };
     }
 
     // ── DELETE ────────────────────────────────────────────────

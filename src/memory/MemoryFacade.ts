@@ -54,27 +54,34 @@ export function descreverNo(node: { name?: string; type?: string; content?: stri
  * levava ao recibo alias de SSH, comandos e horário em UTC (goal real, 17/12). O pedido de confirmação antes de apagar
  * continua com `descreverNo`: ali ela precisa reconhecer o que vai sair.
  */
-export function nomeDoNo(node: { id?: string; name?: string }): string {
+export function nomeDoNo(node: { id?: string; name?: string }, opcoes: { comA?: boolean } = {}): string {
     const doSistema = node.id ? NOS_DO_SISTEMA_PARA_A_PESSOA[node.id] : undefined;
-    if (doSistema) return doSistema;
-    return `"${(node.name || '(sem nome)').replace(/\s+/g, ' ').trim()}"`;
+    if (doSistema) return opcoes.comA ? doSistema.comA : doSistema.nome;
+    const nome = `"${(node.name || '(sem nome)').replace(/\s+/g, ' ').trim()}"`;
+    return opcoes.comA ? `a ${nome}` : nome;
 }
 
 /**
  * Rodada com o Qwen4 (18/12/2026): o recibo dizia `Ligou "…" a "USER"` e `a "TOOLS"` — o nome interno dos nós que o
  * grafo cria na instalação (`graphRepository`, `coreNodes`). Para esses ids fixos, o recibo diz o que o nó é. Tabela
  * de ids conhecidos, não interpretação de texto; nó fora dela sai pelo nome, como antes.
+ * `comA`: o nó depois da preposição "a", já contraída ("ao seu perfil", "às ferramentas") — o recibo da ligação diz
+ * "Ligou X a Y", e "a o seu perfil" não é português (code-review de 18/12/2026). Escrita aqui, junto do nome, para as
+ * duas formas nunca divergirem; o nome entre aspas não contrai (`a "playlist"`).
  */
-const NOS_DO_SISTEMA_PARA_A_PESSOA: Readonly<Record<string, string>> = {
-    core_user: 'o seu perfil',
-    user_identity: 'o seu perfil',
-    core_identity: 'a identidade do assistente',
-    core_agent: 'o perfil do assistente',
-    core_soul: 'a personalidade do assistente',
-    core_tools: 'as ferramentas do assistente',
-    core_heartbeat: 'o histórico do sistema',
-    core_memory: 'a memória do assistente',
-    core_workspace: 'a lista de arquivos do workspace',
+const NOS_DO_SISTEMA_PARA_A_PESSOA: Readonly<Record<string, { nome: string; comA: string }>> = {
+    core_user: { nome: 'o seu perfil', comA: 'ao seu perfil' },
+    user_identity: { nome: 'o seu perfil', comA: 'ao seu perfil' },
+    core_identity: { nome: 'a identidade do assistente', comA: 'à identidade do assistente' },
+    core_agent: { nome: 'o perfil do assistente', comA: 'ao perfil do assistente' },
+    core_soul: { nome: 'a personalidade do assistente', comA: 'à personalidade do assistente' },
+    core_tools: { nome: 'as ferramentas do assistente', comA: 'às ferramentas do assistente' },
+    core_heartbeat: { nome: 'o histórico do sistema', comA: 'ao histórico do sistema' },
+    core_memory: { nome: 'a memória do assistente', comA: 'à memória do assistente' },
+    core_workspace: { nome: 'a lista de arquivos do workspace', comA: 'à lista de arquivos do workspace' },
+    // Também criados na instalação; o `_` do nome punha a linha do recibo entre crases.
+    system_reflection: { nome: 'as anotações do sistema', comA: 'às anotações do sistema' },
+    agent_state: { nome: 'o estado do assistente', comA: 'ao estado do assistente' },
 };
 
 export interface EdgeRow {

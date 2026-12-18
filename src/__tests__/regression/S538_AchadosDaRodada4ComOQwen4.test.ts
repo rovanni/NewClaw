@@ -72,9 +72,14 @@ async function main(): Promise<void> {
         assert(fora.alteracao === 'Ligou "local do arquivo" a "Servidor Sonora" (relação: mora perto de)', 'relação fora da ontologia: o nome, sem `_`', fora.alteracao);
 
         const aoPerfil = await quieto(() => escrita.execute({ action: 'connect', from: 'n_fato', to: 'core_user', relation: 'related_to' }));
-        assert(aoPerfil.alteracao === 'Ligou "local do arquivo" a o seu perfil (relação: relacionado)', 'nó do sistema "USER": pelo que é', aoPerfil.alteracao);
+        assert(aoPerfil.alteracao === 'Ligou "local do arquivo" ao seu perfil (relação: relacionado)', 'nó do sistema "USER": pelo que é, com "ao"', aoPerfil.alteracao);
         const asFerramentas = await quieto(() => escrita.execute({ action: 'connect', from: 'n_fato', to: 'core_tools', relation: 'related_to' }));
-        assert(!!asFerramentas.alteracao && !/TOOLS/.test(asFerramentas.alteracao) && /as ferramentas do assistente/.test(asFerramentas.alteracao), 'nó do sistema "TOOLS": pelo que é', asFerramentas.alteracao);
+        assert(asFerramentas.alteracao === 'Ligou "local do arquivo" às ferramentas do assistente (relação: relacionado)', 'nó do sistema "TOOLS": pelo que é, com "às"', asFerramentas.alteracao);
+        // Na origem, sem preposição: o nome com o artigo.
+        const doPerfil = await quieto(() => escrita.execute({ action: 'connect', from: 'core_user', to: 'n_proj', relation: 'related_to' }));
+        assert(doPerfil.alteracao === 'Ligou o seu perfil a "Playlist Favoritas" (relação: relacionado)', 'nó do sistema na origem: "o seu perfil"', doPerfil.alteracao);
+        const aoEstado = await quieto(() => escrita.execute({ action: 'connect', from: 'n_fato', to: 'agent_state', relation: 'related_to' }));
+        assert(!!aoEstado.alteracao && !aoEstado.alteracao.includes('_') && /ao estado do assistente/.test(aoEstado.alteracao), 'agent_state: sem o `_` do nome', aoEstado.alteracao);
         assert(nomeDoNo({ id: 'n_qualquer', name: 'USER' }) === '"USER"', 'nó comum com o mesmo nome: sai pelo nome (a tabela é por id)');
     }
 
