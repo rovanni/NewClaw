@@ -303,7 +303,8 @@ export class ReinicioDoProcesso {
             if (anterior && ehDono) linhas.push(ReinicioDoProcesso.avisoDeVolta(agora, anterior, interrompidos.length));
             for (const t of turnos) linhas.push(ReinicioDoProcesso.avisoDeRetomada(t, t.retomadas < 1, agora));
             // O aviso de volta já diz o fuso; sem ele, a conversa que só tem retomadas o recebe uma vez, no fim.
-            if (!(anterior && ehDono) && turnos.length > 0) linhas.push(ReinicioDoProcesso.linhaDoFuso(agora));
+            // Só quando algum aviso mostra hora: o de repetição ("Fui reiniciado de novo…") não mostra nenhuma.
+            if (!(anterior && ehDono) && turnos.some(t => t.retomadas < 1)) linhas.push(ReinicioDoProcesso.linhaDoFuso(agora));
             if (linhas.length > 0) avisos.push({ destino, texto: linhas.join('\n') });
         }
         const motivo = anterior?.desligadoEm ? descreverMotivo(anterior.motivo) : 'parada sem o desligamento normal';

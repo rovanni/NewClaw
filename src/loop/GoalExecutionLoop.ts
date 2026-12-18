@@ -619,6 +619,14 @@ export class GoalExecutionLoop {
         }
         this.tracePlan(goal, 'initial', initialPlan, initialCriteria, planResult.successCriteria ?? [], intentCategory);
 
+        // E2 (18/12/2026): a 1ª mensagem sai antes do trabalho, escrita por quem planejou. Sem aviso do planejador, nada sai.
+        // Antes da rejeição do plano sem etapa de resposta (code-review, 18/12): o aviso fala do pedido, não do plano, e com
+        // ele depois o replano deixava o usuário sem mensagem de novo.
+        if (planResult.avisoDeInicio && this.avisarUsuario) {
+            log.info(`[AVISO-DE-INICIO] goal=${goal.id} chars=${planResult.avisoDeInicio.length}`);
+            this.avisarUsuario(goal.sessionKey, planResult.avisoDeInicio, 'progresso').catch(() => { /* aviso nunca derruba o trabalho */ });
+        }
+
         if (this.rejectPlanWithoutAnswerStep(goal, initialPlan, initialCriteria)) {
             this.goalStore.update(goal.id, { successCriteria: initialCriteria, deliveryToolsEverPromised: promisedDeliveryTools });
             return this.runLoop(this.goalStore.getById(goal.id)!, channelContext, onProgress, 0, 0);
@@ -634,12 +642,6 @@ export class GoalExecutionLoop {
             ...GoalExecutionLoop.skillsDoPlanoAdotado(planResult),
         });
         const currentGoal = this.goalStore.getById(goal.id)!;
-
-        // E2 (18/12/2026): a 1ª mensagem sai antes do trabalho, escrita por quem planejou. Sem aviso do planejador, nada sai.
-        if (planResult.avisoDeInicio && this.avisarUsuario) {
-            log.info(`[AVISO-DE-INICIO] goal=${goal.id} chars=${planResult.avisoDeInicio.length}`);
-            this.avisarUsuario(currentGoal.sessionKey, planResult.avisoDeInicio, 'progresso').catch(() => { /* aviso nunca derruba o trabalho */ });
-        }
 
         return this.runLoop(currentGoal, channelContext, onProgress, 0, 0);
     }
@@ -5406,9 +5408,12 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
      * respondida no 3º bloco, depois de contagens de conferência ("direto no banco da VM"). O estilo segue as preferências
      * do usuário; aqui só a ordem e o que fica de fora.
      */
-    static diretivaDaRespostaFinal(pedido: string): string {
+    static diretivaDaRespostaFinal(pedido: string, max = 600): string {
+        // Code-review (18/12/2026): corte declarado, com o tamanho (Informação Completa para Decidir: nunca cortar sem dizer).
+        const limpo = pedido.replace(/\s+/g, ' ').trim();
+        const citado = limpo.length > max ? `${limpo.slice(0, max)}…» (pedido cortado aqui: ${max} de ${limpo.length} caracteres)` : `${limpo}»`;
         return `\n\n[RESPOSTA AO USUÁRIO] O que você escrever nesta etapa é a resposta que o usuário vai ler. Comece respondendo ` +
-            `diretamente ao pedido dele: «${pedido.replace(/\s+/g, ' ').trim().slice(0, 600)}». Depois, só o que ele precisa saber ` +
+            `diretamente ao pedido dele: «${citado}. Depois, só o que ele precisa saber ` +
             `ou decidir. Detalhes de como você conferiu (comandos, consultas, bancos, hosts, nomes de ferramentas, memória) não ` +
             `entram, a menos que ele tenha pedido.`;
     }

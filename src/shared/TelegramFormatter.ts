@@ -50,13 +50,20 @@ export function mdToTelegramHTML(md: string): string {
     // 11. Horizontal rules (--- or ***) → newline separator
     html = html.replace(/^[-]{3,}|^[*]{3,}$/gm, '━━━━━━━━━━');
 
-    // 12. Clean up escaped newlines from LLM output
-    html = html.replace(/\\n/g, '\n');
+    // 12. Clean up escaped newlines from LLM output — só quando o texto inteiro veio escapado (nenhuma quebra de linha real)
+    // e fora de <pre>/<code>. Code-review (18/12/2026): sempre trocado, "D:\IA\newclaw" num recibo virava "D:\IA" + quebra +
+    // "ewclaw", também entre crases. Texto com quebra real não veio escapado: `\n` nele é texto (caminho, regex, comando).
+    if (!md.includes('\n')) html = foraDeCodigo(html, t => t.replace(/\\n/g, '\n'));
 
     // 13. Collapse excessive blank lines
     html = html.replace(/\n{3,}/g, '\n\n');
 
     return html.trim();
+}
+
+/** Aplica `f` só nos trechos fora de <pre>…</pre> e <code>…</code> (o conteúdo de código é literal). */
+function foraDeCodigo(html: string, f: (trecho: string) => string): string {
+    return html.split(/(<pre>[\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>)/).map((p, i) => (i % 2 === 1 ? p : f(p))).join('');
 }
 
 function escapeHtml(text: string): string {

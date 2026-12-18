@@ -371,8 +371,9 @@ export class MemoryManager {
 
     // ── Graph: Edges ───────────────────────────────────────────────────────────
 
-    addEdge(from: string, to: string, relation: string, weight: number = 1.0, confidence: number = 1.0): void {
-        graph.addEdge(this.db, from, to, relation, weight, confidence);
+    /** Devolve a relação gravada (pode ser a de reserva, quando a pedida não vale para os tipos dos nós). */
+    addEdge(from: string, to: string, relation: string, weight: number = 1.0, confidence: number = 1.0): string {
+        return graph.addEdge(this.db, from, to, relation, weight, confidence);
     }
 
     addEdgeWithInverse(from: string, to: string, relation: string, weight: number = 1.0, confidence: number = 1.0): string[] {

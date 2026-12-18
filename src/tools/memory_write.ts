@@ -459,12 +459,14 @@ export class MemoryWriteTool implements ToolExecutor {
         const fromNode = rFrom.node, toNode = rTo.node;
         const from = fromNode.id, to = toNode.id;
 
-        this.memoryManager.addEdge(from, to, relation);
+        // A relação gravada, não a pedida: inválida para os tipos dos nós, o grafo grava a de reserva (graphRepository.addEdge).
+        const gravada = this.memoryManager.addEdge(from, to, relation);
 
         // Generate embedding for from node
         await this.regenerateEmbedding(from, fromNode);
 
-        return { success: true, output: `✅ Conectado: ${from} → [${relation}] → ${to}.`, alteracao: `Ligou ${nomeDoNo(fromNode)} a ${nomeDoNo(toNode)}` };
+        const trocada = gravada !== relation ? ` (a relação "${relation}" não vale para esses tipos de nó; gravada como "${gravada}")` : '';
+        return { success: true, output: `✅ Conectado: ${from} → [${gravada}] → ${to}.${trocada}`, alteracao: `Ligou ${nomeDoNo(fromNode)} a ${nomeDoNo(toNode)} (${gravada})` };
     }
 
     // ── DELETE ────────────────────────────────────────────────

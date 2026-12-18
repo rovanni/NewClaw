@@ -27,7 +27,9 @@ export function horaLocalComFuso(d: Date): string {
  * ano, "em 31/12/2025 às 23:40" em outro ano. Sem o fuso: quem escreve o aviso o diz uma vez (`fusoLocal`).
  */
 export function quandoParaOUsuario(d: Date, referencia: Date): string {
-    const hora = `${p(d.getHours())}:${p(d.getMinutes())}`;
+    // Code-review (18/12/2026): o aviso diz o fuso de `referencia` uma vez; uma hora em outro deslocamento (horário de verão
+    // trocou entre as duas) leva o próprio, senão ficaria dita no fuso errado.
+    const hora = `${p(d.getHours())}:${p(d.getMinutes())}${fusoLocal(d) !== fusoLocal(referencia) ? ` (${fusoLocal(d)})` : ''}`;
     const mesmoDia = d.getFullYear() === referencia.getFullYear() && d.getMonth() === referencia.getMonth() && d.getDate() === referencia.getDate();
     if (mesmoDia) return `às ${hora}`;
     const data = d.getFullYear() === referencia.getFullYear() ? `${p(d.getDate())}/${p(d.getMonth() + 1)}` : `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`;

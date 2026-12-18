@@ -58,6 +58,14 @@ export function rotuloDaEtapa(etapa: PlanStep, plano: readonly PlanStep[], max =
 }
 
 /**
+ * Ponto final, só se a frase ainda não termina em pontuação de fim (code-review, 18/12/2026: o resumo da etapa pode
+ * terminar em "?" ou "!", e o relato saía "…responde?.").
+ */
+export function fecharFrase(frase: string): string {
+    return /[.?!…]$/.test(frase) ? frase : `${frase}.`;
+}
+
+/**
  * O texto do relato. `desde` = epoch ms do relato anterior (ou do início). Concluído = passo do plano atual que terminou depois
  * de `desde` — pelo estado do passo (`completed`) ou por uma tentativa que não falhou. 'partial' conta: é o desfecho comum do
  * passo do agente e o GoalEvaluator o trata como progresso (teste real, 23/10/2026: contando só 'success', todos os relatos
@@ -69,9 +77,9 @@ export function montarRelatoDeProgresso(goal: Goal, inicioMs: number, desde: num
     const atual = goal.currentPlan.find(s => s.status === 'pending' || s.status === 'executing');
     const linhas = [`⏳ Ainda estou trabalhando no seu pedido (há ${minutos} min).`];
     linhas.push(concluidos.length
-        ? `✔ Concluído desde o último aviso: ${concluidos.slice(0, 4).join('; ')}${concluidos.length > 4 ? ` (+${concluidos.length - 4})` : ''}.`
+        ? fecharFrase(`✔ Concluído desde o último aviso: ${concluidos.slice(0, 4).join('; ')}${concluidos.length > 4 ? ` (+${concluidos.length - 4})` : ''}`)
         : '✔ Nenhum passo novo concluído desde o último aviso.');
-    if (atual) linhas.push(`▶ Agora: ${rotuloDaEtapa(atual, goal.currentPlan)}.`);
+    if (atual) linhas.push(fecharFrase(`▶ Agora: ${rotuloDaEtapa(atual, goal.currentPlan)}`));
     linhas.push('Para interromper, envie /cancelar.');
     return linhas.join('\n');
 }
