@@ -1671,15 +1671,20 @@ export class AgentLoop {
      * para o passo do goal. Substitui o gatilho casado no pedido (`getSkillContextForQuery`, que saiu). Nome que deixou de valer
      * neste sistema (removida, de outro sistema) fica de fora e o log diz qual.
      */
-    private blocoDasSkillsDoObjetivo(channelContext?: ChannelContext): string {
+    private blocoDasSkillsDoObjetivo(channelContext?: ChannelContext, toolDefs: ToolDefinition[] = []): string {
         const nomes = channelContext?.skillsDoObjetivo ?? [];
         if (nomes.length === 0) return '';
         const corpos: string[] = [];
         const ausentes: string[] = [];
         for (const nome of nomes) {
             const skill = this.skillLoader?.getSkillParaCarregar(nome);
-            if (skill) corpos.push(`### SKILL: ${skill.name}\n${skill.content}`);
-            else ausentes.push(nome);
+            if (!skill) { ausentes.push(nome); continue; }
+            // O mesmo aviso do `carregar_ferramenta`: ferramenta citada pela skill que existe mas não está na lista deste turno.
+            const naLista = new Set(toolDefs.map(d => d.name));
+            const registro = this.registroDoTurno(channelContext);
+            const citadas = (skill.tools ?? []).filter(f => registro.has(f) && !naLista.has(f));
+            corpos.push(`### SKILL: ${skill.name}\n${skill.content}` +
+                (citadas.length ? `\n[Ferramentas citadas por esta skill que não estão na lista: ${citadas.join(', ')} — carregue com ${AgentLoop.CARREGAR_FERRAMENTA} as que for usar.]` : ''));
         }
         const chars = corpos.reduce((n, c) => n + c.length, 0);
         log.info(`[SKILLS-DO-OBJETIVO] goal=${channelContext?.goalTrace?.goalId ?? '-'} step=${channelContext?.goalTrace?.stepId ?? '-'} ` +
@@ -4200,7 +4205,7 @@ export class AgentLoop {
             (indice.fora.length ? ` (${indice.fora.join(', ')})` : '') + (indice.texto && !podeCarregar ? ' (fora deste turno: sem carregar_ferramenta)' : ''));
         // ADR-059, incremento 4: no passo de um goal, o texto das skills que o planejador escolheu, logo depois da lista — fixo
         // durante o plano inteiro (cacheável). Sem corte: quem escolheu foi o planejador (o teto de 500 do [HABILIDADES] não vale).
-        const skillsDoObjetivo = this.blocoDasSkillsDoObjetivo(channelContext);
+        const skillsDoObjetivo = this.blocoDasSkillsDoObjetivo(channelContext, toolDefs);
         const indiceDeSkillsDoTurno = [listaDeTitulos, skillsDoObjetivo].filter(Boolean).join('\n\n');
 
         // O override do roteador vale só para ESTE turno. Antes, `resolveProfile()` devolvia a

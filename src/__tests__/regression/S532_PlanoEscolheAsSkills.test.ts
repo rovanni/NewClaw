@@ -71,7 +71,7 @@ async function main(): Promise<void> {
             fs.mkdirSync(path.join(base, dir), { recursive: true });
             fs.writeFileSync(path.join(base, dir, 'SKILL.md'), `---\nname: ${dir}\n${cab}---\n${corpo}\n`, 'utf8');
         };
-        skill('musicas', 'description: Lista as músicas do servidor de streaming da rede local\ntriggers: listar as músicas\n', 'CORPO-MUSICAS: use o alias SSH.');
+        skill('musicas', 'description: Lista as músicas do servidor de streaming da rede local\ntriggers: listar as músicas\ntools: ssh_exec\n', 'CORPO-MUSICAS: use o alias SSH.');
         skill('slides', 'description: Monta apresentação de slides editável\n', 'CORPO-SLIDES: python-pptx.');
         skill('so-outro', `description: Só no outro sistema\nplataformas: ${OUTRO}\n`, 'CORPO-OUTRO.');
         const loader = new SkillLoader(base);
@@ -125,15 +125,17 @@ async function main(): Promise<void> {
         {
             const loop = Object.create(AgentLoop.prototype) as any;
             loop.skillLoader = loader;
+            const registro = new Map<string, any>([['ssh_exec', { name: 'ssh_exec' }]]);
+            loop.registroDoTurno = () => registro;
+            loop.ts = () => '';
             const ctx = { channel: 'web', chatId: 'c', skillsDoObjetivo: ['musicas', 'so-outro', 'removida'], goalTrace: { goalId: 'g1', stepId: 'step_1' } } as any;
             const bloco = await quieto(() => loop.blocoDasSkillsDoObjetivo(ctx)) as string;
             assert(bloco.includes('CORPO-MUSICAS: use o alias SSH.'), 'o corpo inteiro da skill escolhida vai no passo', bloco);
             assert(!bloco.includes('CORPO-OUTRO') && !bloco.includes('CORPO-SLIDES'), 'nem a de outro sistema nem a não escolhida');
+            assert(bloco.includes('Ferramentas citadas por esta skill que não estão na lista: ssh_exec'), 'avisa a ferramenta citada que não está na lista do turno', bloco);
+            assert(!(await quieto(() => loop.blocoDasSkillsDoObjetivo(ctx, [{ name: 'ssh_exec' }])) as string).includes('Ferramentas citadas'), 'sem aviso quando a ferramenta já está na lista');
             assert(await quieto(() => loop.blocoDasSkillsDoObjetivo({ channel: 'web', chatId: 'c' })) === '', 'fora de goal (sem skillsDoObjetivo) → nada');
 
-            const registro = new Map<string, any>();
-            loop.registroDoTurno = () => registro;
-            loop.ts = () => '';
             const resposta = await quieto(() => loop.carregarFerramentas(['musicas', 'slides'], [], ctx)) as string;
             assert(resposta.includes('Já estavam disponíveis: musicas') && !resposta.includes('CORPO-MUSICAS'), 'carregar a skill que o plano já deu não manda o texto de novo', resposta);
             assert(resposta.includes('CORPO-SLIDES'), 'outra skill da lista continua carregável no passo', resposta);
