@@ -985,7 +985,11 @@ export class GoalPlanner {
             const steps = this.prependPathValidation(goal, parsed.steps);
             log.info(`[GoalPlanner] plan ok: steps=${steps.length} strategy="${parsed.strategy}" tools=[${steps.map(s => s.toolName ?? 'agentloop').join(',')}]`);
             PromptComposer.logMetrics();
+            // 18/12/2026: os critérios de sucesso que o planejador escreveu chegam ao objetivo. Desde o 1º commit do laço
+            // (247c689, 29/05) o parse os lia e o plano os descartava — o trace real mostrava "criteria":[]. Eles entram
+            // como fato para o juiz de conclusão, não como atalho de aprovação (validateGoalCompletion).
             return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}),
+                ...(parsed.successCriteria?.length ? { successCriteria: parsed.successCriteria } : {}),
                 ...(parsed.avisoDeInicio ? { avisoDeInicio: parsed.avisoDeInicio } : {}) };
         } catch (err) {
             log.warn(`[GoalPlanner] plan exception: model=${this.model} err="${String(err).slice(0, 100)}"`);
@@ -1113,7 +1117,9 @@ export class GoalPlanner {
             );
 
             PromptComposer.logMetrics();
-            return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}) };
+            // Os critérios do replano (ver plan()): o laço já os junta aos preservados (GoalExecutionLoop, replan).
+            return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}),
+                ...(parsed.successCriteria?.length ? { successCriteria: parsed.successCriteria } : {}) };
         } catch (err) {
             log.warn(`[GoalPlanner] replan exception: model=${this.model} err="${String(err).slice(0, 100)}"`);
             return this.emergencyFallback(goal, blocker);

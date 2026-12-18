@@ -4743,6 +4743,27 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         }
     }
 
+    /** Todos os critérios são os automáticos (ids de `AUTO_DELIVERY_CRITERION_IDS`), nenhum escrito pelo planejador. */
+    static soCriteriosAutomaticos(criterios: readonly SuccessCriterion[]): boolean {
+        const automaticos = new Set<string>(Object.values(AUTO_DELIVERY_CRITERION_IDS));
+        return criterios.every(c => automaticos.has(c.id));
+    }
+
+    /**
+     * Os critérios que o planejador escreveu, com o resultado da checagem determinística, para o juiz de conclusão ponderar
+     * (Evidence Provider: fato, não decisão). Os automáticos já têm bloco próprio (contrato de resposta, entrega
+     * abandonada) ou são a entrega comprovada. Vazio quando o planejador não escreveu nenhum.
+     */
+    static blocoDosCriteriosDoPlano(criterios: readonly SuccessCriterion[]): string {
+        const automaticos = new Set<string>(Object.values(AUTO_DELIVERY_CRITERION_IDS));
+        const doPlano = criterios.filter(c => !automaticos.has(c.id));
+        if (doPlano.length === 0) return '';
+        const estado = (c: SuccessCriterion) => c.status === 'met' ? 'cumprido' : c.status === 'unverifiable' ? 'não verificável por checagem' : 'não cumprido';
+        const checagem = (c: SuccessCriterion) => `${c.check}${c.tool ? ` ${c.tool}` : ''}${c.value ? ` "${c.value}"` : ''}`;
+        return '\n- CRITÉRIOS QUE O PLANO DECLAROU (checagem determinística, só o que ela vê — você decide se o pedido foi atendido): ' +
+            doPlano.map(c => `${c.description} [${checagem(c)}: ${estado(c)}]`).join('; ') + '.';
+    }
+
     private async validateGoalCompletion(goal: Goal, activeMilestone: string | undefined, state: GoalExecutionState): Promise<{
         achieved: boolean;
         summary?: string;
@@ -4762,7 +4783,10 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
     }> {
         // ── 1. Verificação determinística via checklist (sem LLM) ─────────────────
         const criteriaEval = this.evaluateCriteria(goal);
-        if (criteriaEval.result === 'all_met' && criteriaEval.metCount > 0) {
+        // 18/12/2026 (decisão da operadora): o atalho "tudo cumprido → concluído sem o juiz" vale só para os critérios
+        // automáticos de entrega (a entrega comprovada). Os do planejador ("exec_command rodou", "arquivo existe") não
+        // provam que o pedido foi atendido: vão ao juiz como fato (blocoDosCriteriosDoPlano).
+        if (criteriaEval.result === 'all_met' && criteriaEval.metCount > 0 && GoalExecutionLoop.soCriteriosAutomaticos(criteriaEval.updated)) {
             // Persiste o estado atualizado dos critérios no store
             this.goalStore.update(goal.id, { successCriteria: criteriaEval.updated });
             log.info(`[GoalLoop] LLM validation: todos os critérios cumpridos — achieved=true sem LLM`);
@@ -4943,7 +4967,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                 alvo: validationTarget,
                 resultados: `PASSOS EXECUTADOS:\n${stepsContext || '(nenhum)'}\n\nRESULTADOS DAS FERRAMENTAS:\n${attemptsContext || '(nenhum)'}`,
                 artefatos: `${artifactBlock}${deliveredArtifactsBlock}`.trim() || undefined,
-                contratos: `${progressBlock}${responseContractBlock}${abandonedDeliveryBlock}${entregasDepoisBlock}`.trim() || undefined,
+                contratos: `${progressBlock}${responseContractBlock}${abandonedDeliveryBlock}${entregasDepoisBlock}${GoalExecutionLoop.blocoDosCriteriosDoPlano(criteriaEval.updated)}`.trim() || undefined,
                 // ADR-032: `resposta_ao_usuario` pode ser a mensagem final; vai no idioma da instalação, a mesma diretiva do AgentLoop.
                 idioma: buildLanguageDirective(process.env.APP_LANG || 'pt-BR'),
                 // ADR-048: pedido falado → `resposta_ao_usuario` também é escrita para o ouvido. Ausente no pedido escrito.
