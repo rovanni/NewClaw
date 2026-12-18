@@ -167,7 +167,7 @@ async function main() {
         assert(r2.emAndamento().map(t => t.correlationId).join() === 'no-meio',
             'depois do aviso de desligamento, o turno citado fica no registro para ser retomado', r2.emAndamento());
         assert(/não ficou registrado/.test(ReinicioDoProcesso.avisoDeVolta(new Date(), a2!)), 'o aviso diz que o desligamento não ficou registrado');
-        assert(/SIGINT \(pedido para desligar\)/.test(ReinicioDoProcesso.avisoDeVolta(new Date(), a1!)), 'o aviso diz o sinal recebido');
+        assert(/pedido para desligar \(sinal SIGINT\)/.test(ReinicioDoProcesso.avisoDeVolta(new Date(), a1!)), 'o aviso diz o sinal recebido');
         db.close();
     }
 

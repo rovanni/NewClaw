@@ -22,7 +22,7 @@
  */
 import type Database from 'better-sqlite3';
 import { createLogger } from '../shared/AppLogger';
-import { horaLocalComFuso } from '../shared/horaLocal';
+import { fusoLocal, horaLocalComFuso, quandoParaOUsuario } from '../shared/horaLocal';
 
 const log = createLogger('ReinicioDoProcesso');
 
@@ -99,7 +99,8 @@ function trecho(texto: string): string {
 
 /** "o sinal SIGINT (pedido para desligar)" — o fato observado, sem supor quem mandou. */
 export function descreverMotivo(motivo: string | undefined): string {
-    if (motivo === 'SIGINT' || motivo === 'SIGTERM') return `o sinal ${motivo} (pedido para desligar)`;
+    // 18/12/2026: a explicação vem antes do nome técnico (antes: "o sinal SIGINT (pedido para desligar)").
+    if (motivo === 'SIGINT' || motivo === 'SIGTERM') return `um pedido para desligar (sinal ${motivo})`;
     return motivo ? `"${motivo}"` : 'motivo não registrado';
 }
 
@@ -224,11 +225,12 @@ export class ReinicioDoProcesso {
     // ── Textos dos avisos (fixos em pt-BR: no desligamento não há turno de modelo para verbalizar; gap conhecido) ───
 
     static avisoDeDesligamento(motivo: string, agora: Date, turnosDaConversa: TurnoEmAndamento[], pedidosEmAndamento = turnosDaConversa.length): string {
-        const partes = [`⏸️ Vou desligar agora (${horaLocalComFuso(agora)}): recebi ${descreverMotivo(motivo)}.`];
+        const partes = [`⏸️ Vou desligar agora, ${quandoParaOUsuario(agora, agora)}, porque recebi ${descreverMotivo(motivo)}.`];
         for (const t of turnosDaConversa) partes.push(`Ficou no meio o seu pedido «${trecho(t.texto)}». Retomo quando voltar.`);
         // 18/12/2026: o silêncio deixava a dúvida — quem lê não sabia se havia trabalho no meio. Fato do registro de turnos,
         // de TODAS as conversas (`pedidosEmAndamento`): um pedido do painel vai para outro destino e não está nesta lista.
         if (pedidosEmAndamento === 0) partes.push('Nenhum pedido está em andamento.');
+        partes.push(ReinicioDoProcesso.linhaDoFuso(agora));
         return partes.join('\n');
     }
 
@@ -241,11 +243,17 @@ export class ReinicioDoProcesso {
         // O tempo fora só existe quando o desligamento foi registrado — sem ele, não há de onde medir.
         const fora = anterior.desligadoEm ? ReinicioDoProcesso.tempoFora(anterior.desligadoEm, agora) : '';
         const desligou = anterior.desligadoEm
-            // "por o sinal" (17/12/2026): o motivo vem com artigo; a frase do desligamento ("recebi …") já o acomoda.
-            ? `Desliguei em ${horaLocalComFuso(anterior.desligadoEm)}${anterior.motivo ? `: recebi ${descreverMotivo(anterior.motivo)}` : ' (motivo não registrado)'}.`
-            : `O desligamento anterior não ficou registrado: o processo parou sem passar pelo desligamento normal (estava no ar desde ${horaLocalComFuso(anterior.iniciadoEm)}).`;
+            // "por o sinal" (17/12/2026): o motivo vem com artigo; a frase ("porque recebi …") já o acomoda.
+            ? `Desliguei ${quandoParaOUsuario(anterior.desligadoEm, agora)}${anterior.motivo ? `, porque recebi ${descreverMotivo(anterior.motivo)}` : ' (motivo não registrado)'}.`
+            : `O desligamento anterior não ficou registrado: o processo parou sem passar pelo desligamento normal. Tinha ligado ${quandoParaOUsuario(anterior.iniciadoEm, agora)}.`;
         const nadaNoMeio = pedidosNoMeio === 0 ? ' Nenhum pedido ficou pela metade.' : '';
-        return `▶️ Voltei (${horaLocalComFuso(agora)})${fora ? `, depois de ${fora} fora` : ''}. ${desligou}${nadaNoMeio}`;
+        // 18/12/2026 (medição): hora sem data no mesmo dia, sem parêntese dentro de parêntese; o fuso sai uma vez, no fim.
+        return `▶️ Voltei ${quandoParaOUsuario(agora, agora)}${fora ? `, depois de ${fora} fora` : ''}. ${desligou}${nadaNoMeio} ${ReinicioDoProcesso.linhaDoFuso(agora)}`;
+    }
+
+    /** O fuso dos horários do aviso, dito uma vez: a hora é a desta máquina, que pode não ser a de quem lê. */
+    static linhaDoFuso(agora: Date): string {
+        return `Horário desta máquina: ${fusoLocal(agora)}.`;
     }
 
     /** Duração entre o desligamento e a volta, em palavras. Relógio que andou para trás (ajuste de hora) = sem duração. */
@@ -259,9 +267,9 @@ export class ReinicioDoProcesso {
         return resto ? `${h} h ${resto} min` : `${h} h`;
     }
 
-    static avisoDeRetomada(t: TurnoEmAndamento, vaiRetomar: boolean): string {
+    static avisoDeRetomada(t: TurnoEmAndamento, vaiRetomar: boolean, agora: Date = new Date()): string {
         return vaiRetomar
-            ? `↩️ Fui reiniciado no meio do seu pedido de ${horaLocalComFuso(t.iniciadoEm)}: «${trecho(t.texto)}». Já estou continuando.`
+            ? `↩️ Fui reiniciado no meio do seu pedido feito ${quandoParaOUsuario(t.iniciadoEm, agora)}: «${trecho(t.texto)}». Já estou continuando.`
             : `⚠️ Fui reiniciado de novo no meio do mesmo pedido («${trecho(t.texto)}»). Não vou repetir sozinho: mande de novo se ainda precisar.`;
     }
 
@@ -293,7 +301,9 @@ export class ReinicioDoProcesso {
         for (const { destino, dono: ehDono, turnos } of ReinicioDoProcesso.porConversa(dono, interrompidos)) {
             const linhas: string[] = [];
             if (anterior && ehDono) linhas.push(ReinicioDoProcesso.avisoDeVolta(agora, anterior, interrompidos.length));
-            for (const t of turnos) linhas.push(ReinicioDoProcesso.avisoDeRetomada(t, t.retomadas < 1));
+            for (const t of turnos) linhas.push(ReinicioDoProcesso.avisoDeRetomada(t, t.retomadas < 1, agora));
+            // O aviso de volta já diz o fuso; sem ele, a conversa que só tem retomadas o recebe uma vez, no fim.
+            if (!(anterior && ehDono) && turnos.length > 0) linhas.push(ReinicioDoProcesso.linhaDoFuso(agora));
             if (linhas.length > 0) avisos.push({ destino, texto: linhas.join('\n') });
         }
         const motivo = anterior?.desligadoEm ? descreverMotivo(anterior.motivo) : 'parada sem o desligamento normal';
@@ -308,8 +318,8 @@ export class ReinicioDoProcesso {
 
     /** Fato para o agente no pedido retomado (mesmo formato do [DISPARO ATRASADO] do agendador). */
     static fatoDaRetomada(t: TurnoEmAndamento, motivo: string, agora: Date): string {
-        const base = `[RETOMADA APÓS REINÍCIO: este pedido chegou em ${horaLocalComFuso(t.iniciadoEm)} e o NewClaw foi reiniciado ` +
-            `(${motivo}) antes de responder; agora é ${horaLocalComFuso(agora)}. O usuário já foi avisado de que você está continuando. ` +
+        const base = `[RETOMADA APÓS REINÍCIO: este pedido chegou em ${horaLocalComFuso(t.iniciadoEm)} e o NewClaw foi reiniciado antes de responder ` +
+            `— motivo: ${motivo}; agora é ${horaLocalComFuso(agora)}. O usuário já foi avisado de que você está continuando. ` +
             `Arquivos, envios e outras ações deste pedido podem já ter acontecido antes do reinício: confira o que existe antes de repetir.] ${t.texto}`;
         const f = t.fatos;
         if (!f) return base;
