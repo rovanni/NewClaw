@@ -1658,6 +1658,7 @@ export class GoalExecutionLoop {
             this.goalStore.update(goal.id, {
                 currentMilestoneIndex: nextIndex,
                 currentPlan: [],
+                marcoIniciadoEm: Date.now(),
             });
             goal = this.goalStore.getById(goal.id)!;
 
@@ -4444,7 +4445,10 @@ export class GoalExecutionLoop {
         }
 
         const updated: SuccessCriterion[] = goal.successCriteria.map(c => ({ ...c }));
-        const successAttempts = goal.attempts.filter(a => a.result === 'success');
+        // Os critérios são do marco atual: as tentativas de marcos anteriores não os cumprem (um `send_document` do marco 1
+        // fechava o critério de entrega do marco 2 antes de o marco 2 enviar nada; code-review de 18/12/2026).
+        const desdeOMarco = goal.marcoIniciadoEm ?? 0;
+        const successAttempts = goal.attempts.filter(a => a.result === 'success' && a.executedAt >= desdeOMarco);
 
         for (const criterion of updated) {
             if (criterion.status === 'met') continue; // já confirmado anteriormente
@@ -4788,7 +4792,14 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         // índice apontaria para um marco já feito.
         if (concluidos.length > 0 && concluidos.every((m, i) => novos[i] === m.trim())) novos = novos.slice(concluidos.length);
         if (novos.length === 0) return undefined;
-        return [...concluidos, ...novos];
+        // Code-review (18/12/2026): o marco atual fica em primeiro. Os passos que vieram na mesma resposta foram planejados
+        // para ele; outro marco no lugar dele seria julgado sobre passos que não eram seus. Integridade entre plano e
+        // marco, não estratégia: o planejador continua reordenando os que vêm depois. Comparação por texto exato (forma).
+        const atual = goal.roadmap?.[goal.currentMilestoneIndex ?? 0]?.trim();
+        if (atual) novos = [atual, ...novos.filter(m => m !== atual)];
+        const roadmap = [...concluidos, ...novos];
+        const igual = roadmap.length === (goal.roadmap ?? []).length && roadmap.every((m, i) => m === goal.roadmap![i].trim());
+        return igual ? undefined : roadmap;
     }
 
     private aplicarRoadmapAjustado(goal: Goal, ajustado: string[] | undefined, quando: string): Goal {

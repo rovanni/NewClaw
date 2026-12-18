@@ -152,20 +152,28 @@ async function main(): Promise<void> {
     console.log('\n=== S534-4 — roadmap ajustado sem quebrar o marco atual ===');
     {
         const construcao = { isConstruction: true, roadmap: ['M1', 'M2', 'M3', 'M4'], currentMilestoneIndex: 2 };
-        assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado(construcao, ['M3b', 'M4b'])) === '["M1","M2","M3b","M4b"]',
-            'no meio: os concluídos ficam, os novos entram a partir do atual', GoalExecutionLoop.roadmapAjustado(construcao, ['M3b', 'M4b']));
-        const curto = GoalExecutionLoop.roadmapAjustado(construcao, ['Só um']);
-        assert(curto?.length === 3 && curto[construcao.currentMilestoneIndex] === 'Só um', 'roadmap mais curto: o índice continua dentro da lista', curto);
-        assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado({ isConstruction: true, roadmap: ['A'], currentMilestoneIndex: 0 }, ['A2', 'B2'])) === '["A2","B2"]', 'no início: a lista nova inteira');
+        // O marco atual (M3) fica em primeiro: os passos da mesma resposta foram planejados para ele (code-review 18/12).
+        assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado(construcao, ['M3', 'M3b', 'M4b'])) === '["M1","M2","M3","M3b","M4b"]',
+            'no meio: os concluídos ficam, os novos entram depois do atual', GoalExecutionLoop.roadmapAjustado(construcao, ['M3', 'M3b', 'M4b']));
+        assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado(construcao, ['M3b', 'M4b'])) === '["M1","M2","M3","M3b","M4b"]',
+            'sem o atual na lista: ele entra em primeiro', GoalExecutionLoop.roadmapAjustado(construcao, ['M3b', 'M4b']));
+        const reordenado = GoalExecutionLoop.roadmapAjustado(construcao, ['M4b', 'M3']);
+        assert(JSON.stringify(reordenado) === '["M1","M2","M3","M4b"]' && reordenado?.[construcao.currentMilestoneIndex] === 'M3',
+            'atual movido para depois: volta ao lugar do índice, o resto segue a ordem do planejador', reordenado);
+        assert(GoalExecutionLoop.roadmapAjustado({ isConstruction: true, roadmap: ['A', 'B', 'C'], currentMilestoneIndex: 1 }, ['C', 'B']) === undefined,
+            'o caso do code-review ([A,B,C], atual B, volta [C,B]): o atual continua B, nada muda');
+        const curto = GoalExecutionLoop.roadmapAjustado(construcao, ['M3']);
+        assert(curto?.length === 3 && curto[construcao.currentMilestoneIndex] === 'M3', 'roadmap mais curto: o índice continua dentro da lista', curto);
+        assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado({ isConstruction: true, roadmap: ['A'], currentMilestoneIndex: 0 }, ['A2', 'B2'])) === '["A","A2","B2"]', 'no início: o atual e os novos depois dele');
         assert(GoalExecutionLoop.roadmapAjustado(construcao, []) === undefined && GoalExecutionLoop.roadmapAjustado(construcao, ['  ', '']) === undefined, 'vazio: não mexe');
         assert(GoalExecutionLoop.roadmapAjustado({ isConstruction: false, roadmap: ['M1'], currentMilestoneIndex: 0 }, ['X']) === undefined, 'fora de construção: não mexe');
         // Code-review (18/12): o modelo devolve a lista inteira, com os concluídos → eles não entram duas vezes.
-        const inteira = GoalExecutionLoop.roadmapAjustado(construcao, ['M1', 'M2', 'M3b', 'M4b']);
-        assert(JSON.stringify(inteira) === '["M1","M2","M3b","M4b"]' && inteira?.[construcao.currentMilestoneIndex] === 'M3b',
-            'lista inteira com os concluídos: sem duplicar, o índice aponta para o 1º que falta', inteira);
+        const inteira = GoalExecutionLoop.roadmapAjustado(construcao, ['M1', 'M2', 'M3', 'M4b']);
+        assert(JSON.stringify(inteira) === '["M1","M2","M3","M4b"]' && inteira?.[construcao.currentMilestoneIndex] === 'M3',
+            'lista inteira com os concluídos: sem duplicar, o índice aponta para o atual', inteira);
         assert(GoalExecutionLoop.roadmapAjustado(construcao, ['M1', 'M2']) === undefined, 'lista inteira sem nada novo depois dos concluídos: não mexe');
-        assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado(construcao, ['M1', 'X'])) === '["M1","M2","M1","X"]',
-            'só coincidir o 1º não é a lista inteira: entra como veio');
+        assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado(construcao, ['M1', 'X'])) === '["M1","M2","M3","M1","X"]',
+            'só coincidir o 1º não é a lista inteira: entra como veio, depois do atual');
         const fs = require('fs'); const path = require('path');
         const loopSrc: string = fs.readFileSync(path.join(__dirname, '../../loop/GoalExecutionLoop.ts'), 'utf-8');
         assert((loopSrc.match(/this\.aplicarRoadmapAjustado\(goal, planResult\.adjustedRoadmap, /g) ?? []).length === 3 && !/roadmap: planResult\.adjustedRoadmap/.test(loopSrc),

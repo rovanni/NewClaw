@@ -104,6 +104,27 @@ async function main(): Promise<void> {
         assert(bloco.includes(modulo), 'o write direto continua', bloco.slice(0, 600));
         assert(!bloco.includes(sumido) && !bloco.includes('falhou.py'), 'o que não existe em disco e a tentativa que falhou ficam de fora', bloco.slice(0, 600));
         fs.rmSync(pasta, { recursive: true, force: true });
+
+        console.log('\n=== S539-3 — os critérios do marco novo só contam as tentativas do marco ===');
+        // Code-review (18/12/2026): o envio do marco 1 cumpria o critério de entrega do marco 2 antes de o marco 2 enviar nada.
+        const inicioDoMarco = Date.now();
+        const envioDoMarco1 = tentativa({ toolName: 'send_document', args: { file_path: 'relatorio_v1.pdf' }, output: 'enviado', executedAt: inicioDoMarco - 60_000 });
+        const criterio = { id: 'auto_delivery_send_document', description: 'Entrega confirmada via send_document', check: 'tool_succeeded', tool: 'send_document', status: 'pending' };
+        const doMarco2 = (loop as any).evaluateCriteria(goalDeConstrucao({ userIntent: 'gere o relatório em PDF', attempts: [envioDoMarco1], successCriteria: [criterio] as any, marcoIniciadoEm: inicioDoMarco }));
+        assert(doMarco2.updated[0].status !== 'met' && doMarco2.result !== 'all_met', 'o envio do marco anterior não cumpre o critério do marco novo', doMarco2.updated[0]);
+        const envioDoMarco2 = tentativa({ toolName: 'send_document', args: { file_path: 'relatorio_v2.pdf' }, output: 'enviado', executedAt: inicioDoMarco + 1_000 });
+        const depois = (loop as any).evaluateCriteria(goalDeConstrucao({ userIntent: 'gere o relatório em PDF', attempts: [envioDoMarco1, envioDoMarco2], successCriteria: [criterio] as any, marcoIniciadoEm: inicioDoMarco }));
+        assert(depois.updated[0].status === 'met', 'o envio do próprio marco cumpre', depois.updated[0]);
+        const semMarco = (loop as any).evaluateCriteria(goalDeConstrucao({ userIntent: 'gere o relatório em PDF', attempts: [envioDoMarco1], successCriteria: [criterio] as any }));
+        assert(semMarco.updated[0].status === 'met', 'sem início de marco (1º marco, goal sem roteiro): todas as tentativas contam, como antes', semMarco.updated[0]);
+
+        // O início do marco é gravado e lido pelo GoalStore (coluna nova; issue 035: campo aceito tem de ser gravado).
+        const criado = goalStore.create(goalDeConstrucao({ id: 'g_s539_store', marcoIniciadoEm: 1234 }));
+        assert(goalStore.getById(criado.id)?.marcoIniciadoEm === 1234, 'create grava o início do marco', goalStore.getById(criado.id)?.marcoIniciadoEm);
+        goalStore.update(criado.id, { marcoIniciadoEm: 5678 });
+        assert(goalStore.getById(criado.id)?.marcoIniciadoEm === 5678, 'update grava o início do marco');
+        const loopSrc = fs.readFileSync(path.join(__dirname, '../../loop/GoalExecutionLoop.ts'), 'utf-8');
+        assert(/currentMilestoneIndex: nextIndex,\s*currentPlan: \[\],\s*marcoIniciadoEm: Date\.now\(\),/.test(loopSrc), 'a troca de marco marca o início do marco novo');
     }
 
     console.log(`\n${'─'.repeat(60)}`);

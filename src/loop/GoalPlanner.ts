@@ -232,7 +232,7 @@ ESTRATÉGIA OBRIGATÓRIA — siga exatamente esta ordem:
         : '';
 
     const roadmapAdjustmentInstruction = goal.allowRoadmapAdjustment
-        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode retornar na propriedade JSON "adjustedRoadmap" os marcos que FALTAM, a partir do marco atual (inclusive), já reordenados (máximo de 3 a 5 marcos). Os marcos já concluídos ficam como estão: não os repita. Caso contrário, omita essa propriedade.\n`
+        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode retornar na propriedade JSON "adjustedRoadmap" os marcos que FALTAM, a partir do marco atual (inclusive), já reordenados (máximo de 3 a 5 marcos). O marco atual continua primeiro, com o mesmo texto: os passos deste plano são para ele. Os marcos já concluídos ficam como estão: não os repita. Caso contrário, omita essa propriedade.\n`
         : '';
 
     return `Você é um planejador de tarefas. Decomponha o objetivo abaixo em steps executáveis com ferramentas.
@@ -646,7 +646,7 @@ MARCO ATUAL A SER RESOLVIDO: ${activeMilestone}\n${blocoDoRoteiro(goal)}`
         : '';
 
     const roadmapAdjustmentInstruction = goal.allowRoadmapAdjustment
-        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode sugerir na propriedade JSON "adjustedRoadmap" os marcos que FALTAM, a partir do marco atual (inclusive), já reordenados (máximo de 3 a 5 marcos). Os marcos já concluídos ficam como estão: não os repita. Caso contrário, omita essa propriedade.\n`
+        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode sugerir na propriedade JSON "adjustedRoadmap" os marcos que FALTAM, a partir do marco atual (inclusive), já reordenados (máximo de 3 a 5 marcos). O marco atual continua primeiro, com o mesmo texto: os passos deste plano são para ele. Os marcos já concluídos ficam como estão: não os repita. Caso contrário, omita essa propriedade.\n`
         : '';
 
     // P4: dica de retry com args corrigidos quando o blocker é de arg inválido/ausente

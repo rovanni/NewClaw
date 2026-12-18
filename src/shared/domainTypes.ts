@@ -382,6 +382,12 @@ export interface Goal {
     isConstruction?: boolean;          // true se o objetivo é classificado como construção incremental
     roadmap?: string[];                // lista de marcos (milestones) do projeto
     currentMilestoneIndex?: number;    // índice do marco atualmente ativo
+    /**
+     * Quando o marco atual começou (epoch ms). Os critérios de sucesso do marco são checados só com as tentativas a partir
+     * daqui: um envio do marco anterior não cumpre o critério de entrega do marco novo (code-review de 18/12/2026).
+     * Ausente = 1º marco ou goal sem roteiro.
+     */
+    marcoIniciadoEm?: number;
     allowRoadmapAdjustment?: boolean;  // true se o planner puder ajustar dinamicamente o roadmap em caso de blockers/dependências
 
     /** Checklist de critérios para validar conclusão do goal sem LLM. Gerado no plan inicial e preservado entre replans. */

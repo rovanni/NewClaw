@@ -56,6 +56,7 @@ interface GoalRow {
     plan_generation: number;
     delivery_tools_ever_promised: string | null;
     modalidade: string | null;
+    marco_iniciado_em: number | null;
     pergunta_pendente: string | null;
     skills_do_plano: string | null;
 }
@@ -141,6 +142,8 @@ export class GoalStore {
         try { this.db.exec('ALTER TABLE goals ADD COLUMN delivery_tools_ever_promised TEXT'); } catch { /* já existe */ }
         // ADR-048: pedido falado. NULL = texto (goal legado ou pedido escrito).
         try { this.db.exec('ALTER TABLE goals ADD COLUMN modalidade TEXT'); } catch { /* já existe */ }
+        // Quando o marco atual começou (epoch ms). NULL = 1º marco ou goal sem roteiro: valem todas as tentativas.
+        try { this.db.exec('ALTER TABLE goals ADD COLUMN marco_iniciado_em INTEGER'); } catch { /* já existe */ }
         // ADR-057: a pergunta de um goal parado à espera do usuário (senha recusada, autorização, uma escolha).
         try { this.db.exec('ALTER TABLE goals ADD COLUMN pergunta_pendente TEXT'); } catch { /* já existe */ }
         // ADR-059, incremento 4: as skills que o plano vigente escolheu (JSON). NULL = nenhuma (goal legado ou plano sem skill).
@@ -174,8 +177,8 @@ export class GoalStore {
                 requires_auth, authorization_scope, pending_txn_id,
                 created_at, updated_at, expires_at, completed_at,
                 is_construction, roadmap, current_milestone_index, allow_roadmap_adjustment,
-                success_criteria, plan_generation, sent_artifacts, delivery_tools_ever_promised, modalidade
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                success_criteria, plan_generation, sent_artifacts, delivery_tools_ever_promised, modalidade, marco_iniciado_em
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         `).run(
             goal.id,
             goal.sessionKey,
@@ -219,6 +222,7 @@ export class GoalStore {
             JSON.stringify(goal.sentArtifacts ?? []),
             JSON.stringify(goal.deliveryToolsEverPromised ?? []),
             goal.modalidade ?? null,
+            goal.marcoIniciadoEm ?? null,
         );
 
         log.info(`[GoalStore] created goal=${goal.id} session=${goal.sessionKey}`);
@@ -341,6 +345,7 @@ export class GoalStore {
         if (patch.isConstruction !== undefined)    { sets.push('is_construction = ?');    values.push(patch.isConstruction ? 1 : 0); }
         if (patch.roadmap !== undefined)           { sets.push('roadmap = ?');           values.push(JSON.stringify(patch.roadmap)); }
         if (patch.currentMilestoneIndex !== undefined) { sets.push('current_milestone_index = ?'); values.push(patch.currentMilestoneIndex); }
+        if (patch.marcoIniciadoEm !== undefined)   { sets.push('marco_iniciado_em = ?');   values.push(patch.marcoIniciadoEm); }
         if (patch.allowRoadmapAdjustment !== undefined) { sets.push('allow_roadmap_adjustment = ?'); values.push(patch.allowRoadmapAdjustment ? 1 : 0); }
         if (patch.successCriteria !== undefined)       { sets.push('success_criteria = ?');       values.push(JSON.stringify(patch.successCriteria)); }
         if (patch.sentArtifacts !== undefined)         { sets.push('sent_artifacts = ?');         values.push(JSON.stringify(patch.sentArtifacts)); }
@@ -717,6 +722,7 @@ export class GoalStore {
             deliveryToolsEverPromised: this.parseJson<string[]>(row.delivery_tools_ever_promised, []),
             skillsDoPlano: this.parseJson<string[]>(row.skills_do_plano, []),
             ...(row.modalidade === 'fala' ? { modalidade: 'fala' as const } : {}),
+            ...(row.marco_iniciado_em ? { marcoIniciadoEm: row.marco_iniciado_em } : {}),
         };
     }
 
