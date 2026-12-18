@@ -159,6 +159,13 @@ async function main(): Promise<void> {
         assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado({ isConstruction: true, roadmap: ['A'], currentMilestoneIndex: 0 }, ['A2', 'B2'])) === '["A2","B2"]', 'no início: a lista nova inteira');
         assert(GoalExecutionLoop.roadmapAjustado(construcao, []) === undefined && GoalExecutionLoop.roadmapAjustado(construcao, ['  ', '']) === undefined, 'vazio: não mexe');
         assert(GoalExecutionLoop.roadmapAjustado({ isConstruction: false, roadmap: ['M1'], currentMilestoneIndex: 0 }, ['X']) === undefined, 'fora de construção: não mexe');
+        // Code-review (18/12): o modelo devolve a lista inteira, com os concluídos → eles não entram duas vezes.
+        const inteira = GoalExecutionLoop.roadmapAjustado(construcao, ['M1', 'M2', 'M3b', 'M4b']);
+        assert(JSON.stringify(inteira) === '["M1","M2","M3b","M4b"]' && inteira?.[construcao.currentMilestoneIndex] === 'M3b',
+            'lista inteira com os concluídos: sem duplicar, o índice aponta para o 1º que falta', inteira);
+        assert(GoalExecutionLoop.roadmapAjustado(construcao, ['M1', 'M2']) === undefined, 'lista inteira sem nada novo depois dos concluídos: não mexe');
+        assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado(construcao, ['M1', 'X'])) === '["M1","M2","M1","X"]',
+            'só coincidir o 1º não é a lista inteira: entra como veio');
         const fs = require('fs'); const path = require('path');
         const loopSrc: string = fs.readFileSync(path.join(__dirname, '../../loop/GoalExecutionLoop.ts'), 'utf-8');
         assert((loopSrc.match(/this\.aplicarRoadmapAjustado\(goal, planResult\.adjustedRoadmap, /g) ?? []).length === 3 && !/roadmap: planResult\.adjustedRoadmap/.test(loopSrc),
@@ -166,6 +173,40 @@ async function main(): Promise<void> {
         const plannerSrc: string = fs.readFileSync(path.join(__dirname, '../../loop/GoalPlanner.ts'), 'utf-8');
         assert((plannerSrc.match(/os marcos que FALTAM, a partir do marco atual \(inclusive\)/g) ?? []).length === 2 && !/roadmap inteiro redefinido/.test(plannerSrc),
             'os 2 prompts pedem só os marcos que faltam');
+    }
+
+    console.log('\n=== S534-5 — critérios de um plano novo (replano, marco novo) ===');
+    {
+        const crit = (id: string, extra: Partial<SuccessCriterion> = {}): SuccessCriterion =>
+            ({ id, description: `d-${id}`, check: 'file_exists', value: `${id}.txt`, status: 'pending', ...extra } as unknown as SuccessCriterion);
+        const ids = (l: readonly SuccessCriterion[]) => l.map(c => `${c.id}:${c.value ?? ''}`).join(',');
+        const anteriores = [
+            crit('c1', { value: 'relatorio.html', status: 'met' }),
+            crit('c2'),
+            crit(AUTO_DELIVERY_CRITERION_IDS.response_produced, { check: 'response_produced', value: undefined } as Partial<SuccessCriterion>),
+            crit(AUTO_DELIVERY_CRITERION_IDS.send_document, { check: 'tool_succeeded', status: 'met' } as Partial<SuccessCriterion>),
+        ];
+        const novos = [crit('c1', { value: 'relatorio.pdf' })];
+        const replano = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, novos, 'replano');
+        assert(ids(replano) === `${AUTO_DELIVERY_CRITERION_IDS.response_produced}:,c1:relatorio.pdf`,
+            'replano com critérios: o c1 novo entra no lugar do velho, c2 velho sai, contrato de resposta fica, entrega é refeita depois', ids(replano));
+        const semNovos = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, [], 'replano');
+        assert(ids(semNovos) === `c1:relatorio.html,c2:c2.txt,${AUTO_DELIVERY_CRITERION_IDS.response_produced}:`,
+            'replano sem critérios: ficam os de antes (menos os de entrega)', ids(semNovos));
+        const marco = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, [], 'marco_novo');
+        assert(ids(marco) === `${AUTO_DELIVERY_CRITERION_IDS.response_produced}:`,
+            'marco novo sem critérios: os do marco concluído saem', ids(marco));
+        const marcoComNovos = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, [crit('c1', { value: 'testes.txt' })], 'marco_novo');
+        assert(ids(marcoComNovos) === `${AUTO_DELIVERY_CRITERION_IDS.response_produced}:,c1:testes.txt` && marcoComNovos[1].status === 'pending',
+            'marco novo com critérios: só os dele, pendentes', ids(marcoComNovos));
+
+        const fs = require('fs'); const path = require('path');
+        const loopSrc: string = fs.readFileSync(path.join(__dirname, '../../loop/GoalExecutionLoop.ts'), 'utf-8');
+        assert(/GoalExecutionLoop\.criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'replano'\)/.test(loopSrc),
+            'o replano compõe pelo mesmo caminho');
+        assert(/criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'marco_novo'\)/.test(loopSrc)
+            && /successCriteria: criteriosDoMarco,/.test(loopSrc),
+            'a troca de marco grava os critérios do marco novo');
     }
 
     console.log(`\n${passed} passaram, ${failed} falharam`);

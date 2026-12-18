@@ -935,15 +935,7 @@ export class GoalExecutionLoop {
             log.info(`[DELIVERY-CARRY] goal=${goal.id} carried="${enviosMantidos.map(s => String(s.toolArgs?.file_path ?? s.toolArgs?.path ?? '')).join(',')}" reason=pending_deferred_send_kept_across_replan`);
         }
 
-        const preservedCriteria = (goal.successCriteria ?? []).filter(c =>
-            c.id !== AUTO_DELIVERY_CRITERION_IDS.send_document &&
-            c.id !== AUTO_DELIVERY_CRITERION_IDS.send_audio &&
-            c.id !== AUTO_DELIVERY_CRITERION_IDS.delivery_not_abandoned
-        );
-        const mergedCriteria = [...preservedCriteria];
-        for (const c of (planResult.successCriteria ?? [])) {
-            if (!mergedCriteria.some(existing => existing.id === c.id)) mergedCriteria.push(c);
-        }
+        const mergedCriteria = GoalExecutionLoop.criteriosDoPlanoNovo(goal.successCriteria ?? [], planResult.successCriteria ?? [], 'replano');
         // Campanha "O8 — Contrato de Modalidade": send_document/send_audio pode sumir do plano
         // final SEM que nenhum critério restante force a passagem pelo validador LLM (achado real:
         // categorias fora de RESPONSE_CONTRACT_CATEGORIES, ex. system_operation/destructive, não têm
@@ -1695,10 +1687,22 @@ export class GoalExecutionLoop {
                 initialPlan = riskReport.planAdjusted ? riskReport.adjustedPlan : initialPlan;
             }
 
+            // Code-review (18/12/2026): os critérios do marco novo. Antes ficavam os do marco anterior — já cumpridos — e o juiz
+            // do marco novo os recebia como "cumprido" (blocoDosCriteriosDoPlano); os de entrega já cumpridos ainda podiam fechar
+            // o marco novo pelo atalho sem LLM. Mesma composição do replano.
+            const promessasDoMarco = trackPromisedDeliveryTools(initialPlan, goal.deliveryToolsEverPromised ?? []);
+            const criteriosDoMarco = ensureDeliveryNotAbandonedCriterion(
+                detectAbandonedDeliveryTools(promessasDoMarco, initialPlan, goal.sentArtifacts ?? []),
+                ensureDeliverySuccessCriteria(initialPlan, GoalExecutionLoop.criteriosDoPlanoNovo(goal.successCriteria ?? [], planResult.successCriteria ?? [], 'marco_novo')),
+            );
+            log.info(`[GoalLoop] successCriteria do marco ${nextIndex}: ${criteriosDoMarco.map(c => `${c.id}(${c.check})`).join(', ') || '(nenhum)'}`);
+
             this.goalStore.update(goal.id, {
                 currentPlan: initialPlan,
                 status: 'executing',
                 cycleFocus: planResult.strategy || undefined,
+                successCriteria: criteriosDoMarco,
+                deliveryToolsEverPromised: promessasDoMarco,
                 ...GoalExecutionLoop.skillsDoPlanoAdotado(planResult),
                 // Sprint de Provenance: avanço de marco gera um plano inteiramente novo (nova
                 // chamada de `GoalPlanner.plan()`), estruturalmente idêntico a um replan mesmo
@@ -4731,7 +4735,42 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         }
     }
 
+    /**
+     * Os critérios de um plano novo (replano ou marco novo), antes de recalcular os de entrega (`ensureDeliverySuccessCriteria`).
+     * Os de entrega do plano anterior saem sempre: são refeitos sobre o plano novo. Os do planejador valem para o plano que os
+     * declarou. Code-review (18/12/2026): o merge só acrescentava id que ainda não existia, e o prompt dá "c1" de exemplo —
+     * o c1 do plano abandonado ficava e o c1 novo sumia sem log.
+     *  - replano com critérios próprios: os do planejador anterior são trocados pelos novos; sem critérios novos, ficam
+     *    (comportamento de antes).
+     *  - marco novo: os do planejador anterior saem sempre — eram do marco concluído.
+     * Os automáticos que não são de entrega (contrato de resposta, desvio estrutural) ficam: são do pedido, não do plano.
+     */
+    static criteriosDoPlanoNovo(
+        anteriores: readonly SuccessCriterion[],
+        doPlanejador: readonly SuccessCriterion[],
+        quando: 'replano' | 'marco_novo',
+    ): SuccessCriterion[] {
+        const automaticos = new Set<string>(Object.values(AUTO_DELIVERY_CRITERION_IDS));
+        const deEntrega = new Set<string>([
+            AUTO_DELIVERY_CRITERION_IDS.send_document,
+            AUTO_DELIVERY_CRITERION_IDS.send_audio,
+            AUTO_DELIVERY_CRITERION_IDS.delivery_not_abandoned,
+        ]);
+        const trocaOsDoPlanejador = quando === 'marco_novo' || doPlanejador.length > 0;
+        const mantidos = anteriores.filter(c => !deEntrega.has(c.id) && (automaticos.has(c.id) || !trocaOsDoPlanejador));
+        const resultado = [...mantidos];
+        for (const c of doPlanejador) {
+            if (!resultado.some(existing => existing.id === c.id)) resultado.push(c);
+        }
+        return resultado;
+    }
+
     /** Todos os critérios são os automáticos (ids de `AUTO_DELIVERY_CRITERION_IDS`), nenhum escrito pelo planejador. */
+    static soCriteriosAutomaticos(criterios: readonly SuccessCriterion[]): boolean {
+        const automaticos = new Set<string>(Object.values(AUTO_DELIVERY_CRITERION_IDS));
+        return criterios.every(c => automaticos.has(c.id));
+    }
+
     /**
      * O roadmap que o planejador ajustou, aplicado sem quebrar o índice do marco atual. O prompt pede só os marcos que
      * FALTAM, a partir do atual; os concluídos (antes de `currentMilestoneIndex`) ficam como estão e o índice continua
@@ -4740,9 +4779,13 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
      */
     static roadmapAjustado(goal: Pick<Goal, 'isConstruction' | 'roadmap' | 'currentMilestoneIndex'>, ajustado: string[] | undefined): string[] | undefined {
         if (!goal.isConstruction) return undefined;
-        const novos = (ajustado ?? []).map(m => String(m).trim()).filter(m => m.length > 0);
-        if (novos.length === 0) return undefined;
+        let novos = (ajustado ?? []).map(m => String(m).trim()).filter(m => m.length > 0);
         const concluidos = (goal.roadmap ?? []).slice(0, goal.currentMilestoneIndex ?? 0);
+        // Code-review (18/12/2026): o modelo pode devolver a lista inteira (o prompt antigo pedia isso). Fato de forma: se
+        // ela começa pelos mesmos textos dos marcos concluídos, esse começo sai — senão eles entrariam duas vezes e o
+        // índice apontaria para um marco já feito.
+        if (concluidos.length > 0 && concluidos.every((m, i) => novos[i] === m.trim())) novos = novos.slice(concluidos.length);
+        if (novos.length === 0) return undefined;
         return [...concluidos, ...novos];
     }
 
@@ -4752,11 +4795,6 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         log.info(`[GoalLoop] roadmap adjusted during ${quando}: ${goal.roadmap?.length ?? 0} → ${roadmap.length} marcos (atual=${goal.currentMilestoneIndex ?? 0}).`);
         this.goalStore.update(goal.id, { roadmap });
         return this.goalStore.getById(goal.id)!;
-    }
-
-    static soCriteriosAutomaticos(criterios: readonly SuccessCriterion[]): boolean {
-        const automaticos = new Set<string>(Object.values(AUTO_DELIVERY_CRITERION_IDS));
-        return criterios.every(c => automaticos.has(c.id));
     }
 
     /**
