@@ -59,7 +59,8 @@ console.log('\n=== S348-3 — os três pontos que trocam/zeram o plano usam a re
     const src = fs.readFileSync(path.join(process.cwd(), 'src', 'loop', 'GoalExecutionLoop.ts'), 'utf-8');
     const usos = (src.match(/GoalExecutionLoop\.pendingDeferredSends\(/g) ?? []).length;
     assert(usos === 3, `replan + plano rejeitado pelo Q2 (CR#3) + plano rejeitado sem etapa de resposta (059) — encontrados: ${usos}`);
-    assert(/finalPlan = \[\.\.\.finalPlan, \.\.\.enviosMantidos\];[\s\S]{0,400}const preservedCriteria/.test(src), 'no replan, mantido ANTES dos critérios (a promessa não conta como abandonada)');
+    // 18/12/2026: os critérios do replano passaram a sair de criteriosDoPlanoNovo (S534); a ordem continua sendo o que importa.
+    assert(/finalPlan = \[\.\.\.finalPlan, \.\.\.enviosMantidos\];[\s\S]{0,400}const mergedCriteria = GoalExecutionLoop\.criteriosDoPlanoNovo\(/.test(src), 'no replan, mantido ANTES dos critérios (a promessa não conta como abandonada)');
 }
 
 console.log(`\n${'─'.repeat(60)}`);
