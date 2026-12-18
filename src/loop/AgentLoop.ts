@@ -107,19 +107,35 @@ export const TOOL_GROUP_REGISTRY: Record<string, string> = {
  * Texto fixo em português: mesmo débito de i18n do Core já declarado em ARCHITECTURE.md ("Gaps
  * conhecidos"); só é usado quando a síntese por LLM, que respeita o idioma, também falhou.
  */
-export function buildInterruptionNotice(
-    cycleHistory: Array<{ tool: string; status: string }>,
-    guardLabel: string,
-): string {
+function resumoPorFerramenta(cycleHistory: Array<{ tool: string; status: string }>): string {
     const porFerramenta = new Map<string, { ok: number; erro: number }>();
     for (const h of cycleHistory) {
         const e = porFerramenta.get(h.tool) ?? { ok: 0, erro: 0 };
         if (h.status === 'success') e.ok++; else e.erro++;
         porFerramenta.set(h.tool, e);
     }
-    const feito = [...porFerramenta.entries()]
+    return [...porFerramenta.entries()]
         .map(([tool, e]) => `${tool} (${e.ok} com sucesso${e.erro > 0 ? `, ${e.erro} com erro` : ''})`)
         .join('; ');
+}
+
+/**
+ * Achado B (18/12/2026): o turno executou ferramentas, as duas sínteses depois da ação vieram vazias e o único texto do
+ * LLM é a narração de antes da ação ("Adicionarei…"). Entregá-la diria no futuro algo que já rodou — sai só o estado
+ * factual, como na interrupção por trava.
+ */
+export function buildNoSynthesisNotice(cycleHistory: Array<{ tool: string; status: string }>): string {
+    const feito = resumoPorFerramenta(cycleHistory);
+    return `Executei as ações, mas não consegui escrever a resposta final. ` +
+        (feito ? `O que rodou: ${feito}. ` : 'Nenhuma ferramenta chegou a ser concluída. ') +
+        `Peça para eu resumir o resultado.`;
+}
+
+export function buildInterruptionNotice(
+    cycleHistory: Array<{ tool: string; status: string }>,
+    guardLabel: string,
+): string {
+    const feito = resumoPorFerramenta(cycleHistory);
     return `Execução interrompida pela trava de segurança (${guardLabel}). ` +
         (feito ? `Até aqui: ${feito}. ` : 'Nenhuma ferramenta chegou a ser concluída. ') +
         `Não foi possível concluir o pedido neste turno — peça para continuar ou reformule.`;
@@ -1132,6 +1148,19 @@ export class AgentLoop {
      * prometer a ação: a guarda de promessa pendente (abaixo) precisa do veredito dele como segundo sinal, e o juiz da etapa
      * aprova por termos em comum sem chamar o modelo (StepSemanticValidator, hitRate ≥ 0,35).
      */
+    /**
+     * Achado B (18/12/2026): a resposta do LLM trouxe uma chamada de ferramenta — nativa (`toolCalls`), pelo protocolo
+     * (`tool_call`) ou como ação JSON no texto. Fato de forma: o texto que veio junto é narração de antes da ação.
+     */
+    static respostaVeioComAcao(
+        hasNativeToolCalls: boolean,
+        tipoDoProtocolo: string | undefined,
+        atomicData: { action?: { type?: string; name?: string } } | null | undefined,
+    ): boolean {
+        return hasNativeToolCalls || tipoDoProtocolo === 'tool_call'
+            || (atomicData?.action?.type === 'tool' && !!atomicData?.action?.name);
+    }
+
     static pulaJuizDeQualidade(channelContext: ChannelContext | undefined, response: string): boolean {
         const g = channelContext?.goalTrace;
         if (!g || g.respostaFinal) return false;
@@ -2786,6 +2815,7 @@ export class AgentLoop {
         toolFailureCount: number,
         move: (event: AgentFSMEvent, meta?: Record<string, unknown>) => void,
         requiresReasoning: boolean,
+        lastBestContentAntesDaAcao = false,
     ): Promise<string | ProcessedResult> {
         // Post-loop synthesis
         const executedToolsInLastStep = cycleHistory.length > 0;
@@ -2793,7 +2823,10 @@ export class AgentLoop {
         // construção, a narração de uma ação que NÃO chegou a continuar — nunca uma conclusão.
         // Sem este `!dedupAbort`, a síntese honesta de interrupção (dedupSynthesisBody, abaixo) era
         // pulada sempre que essa narração tinha mais de 100 caracteres.
-        const hasGoodContent = !dedupAbort && lastBestContent && lastBestContent.length > 100;
+        // Achado B (18/12/2026): mesma regra para o texto que acompanhou uma chamada de ferramenta — narração de antes
+        // da ação. Sem o `!lastBestContentAntesDaAcao`, "…Adicionarei as 6 novas músicas:" (208 caracteres) pulava a
+        // síntese e saiu como resposta final, mesmo com o juiz de qualidade reprovando.
+        const hasGoodContent = !dedupAbort && !lastBestContentAntesDaAcao && lastBestContent && lastBestContent.length > 100;
 
         if (executedToolsInLastStep && !hasGoodContent) {
             // Direct delivery bypass for single evidence provider tools (weather, crypto_analysis).
@@ -2973,7 +3006,9 @@ export class AgentLoop {
             log.warn(`[${this.ts()}] [SYNTHESIS] Failed to extract useful text (raw=${rawSynthesis.length}, extracted=${synthesisText?.length || 0})`);
         }
 
-        if (lastBestContent && !dedupAbort) {
+        // Síntese depois da ação falhou: a narração de antes da ação ainda não é a resposta — tenta a síntese de
+        // finalização abaixo; se ela também vier vazia, sai o estado factual (buildNoSynthesisNotice), nunca a narração.
+        if (lastBestContent && !dedupAbort && !lastBestContentAntesDaAcao) {
             move('FINAL_READY', { step: stepCount, reason: 'last_best_content' });
             traceManager.completeTrace(trace, 'completed', lastBestContent);
             this.persistTrace(trace, stepCount, 'completed', lastBestContent, channelContext);
@@ -3020,6 +3055,9 @@ export class AgentLoop {
         if (dedupAbort && (!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?')) {
             log.warn(`[${this.ts()}] [FALLBACK] Turno interrompido por trava (${dedupAbortTool}) e a síntese falhou — relatando só o estado factual`);
             text = buildInterruptionNotice(cycleHistory, dedupAbortTool);
+        } else if ((!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?') && lastBestContentAntesDaAcao && cycleHistory.length > 0) {
+            log.warn(`[${this.ts()}] [FALLBACK] Síntese vazia e o único texto é a narração de antes da ação — relatando só o estado factual`);
+            text = buildNoSynthesisNotice(cycleHistory);
         } else if ((!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?') && lastBestContent) {
             log.warn(`[${this.ts()}] [FALLBACK] Final synthesis empty — using lastBestContent (${lastBestContent.length} chars)`);
             text = lastBestContent;
@@ -4569,6 +4607,10 @@ export class AgentLoop {
         // já tratado para o DELIVERY-GUARD, ~linha 2564, mas nunca como um envio confirmado).
         const cycleHistory: Array<{ step: number; tool: string; input: string; status: string }> = [];
         let lastBestContent = '';
+        // Achado B (medição de 18/12/2026): o texto que veio na MESMA resposta de uma chamada de ferramenta é narração
+        // de antes da ação ("…Adicionarei as 6 novas músicas à playlist:"), nunca conclusão. É fato de forma (havia
+        // chamada de ferramenta), não de semântica — a síntese depois da ação decide o que dizer.
+        let lastBestContentAntesDaAcao = false;
         let toolFailureCount = 0;
         const usedToolInputs = new Set<string>();
         const usedToolOutputs = new Map<string, string>(); // stores output of first successful call per inputKey
@@ -4807,6 +4849,7 @@ export class AgentLoop {
             const isDegenerated = structured?.metadata?.degenerated === true;
             if (finalText.length > 0 && !isProtocolViolation && !isDegenerated) {
                 lastBestContent = finalText;
+                lastBestContentAntesDaAcao = AgentLoop.respostaVeioComAcao(hasNativeToolCalls, structured?.type, atomicData);
             }
 
             if (isDegenerated) {
@@ -4841,7 +4884,7 @@ export class AgentLoop {
 
                 // Generic signal 2: model received 2 recovery prompts and still didn't produce JSON.
                 // Accept best available content rather than spinning indefinitely.
-                if (consecutiveNonProgressSteps >= 2 && lastBestContent.length > 0) {
+                if (consecutiveNonProgressSteps >= 2 && lastBestContent.length > 0 && !lastBestContentAntesDaAcao) {
                     log.info(`[${this.ts()}] [PROTOCOL-EXIT] ${consecutiveNonProgressSteps} non-progress steps → using best content (len=${lastBestContent.length})`);
                     move('FINAL_READY', { step: stepCount, reason: 'non_progress_limit' });
                     traceManager.completeTrace(trace, 'completed', lastBestContent);
@@ -4955,7 +4998,7 @@ export class AgentLoop {
         return await this.runSynthesisAndFallbackPhase(
             conversationId, userText, cycleHistory, loopMessages, lastBestContent, dedupAbort,
             dedupAbortTool, chatProfile, turnSignal, trace, channelContext, stepCount, maxSteps,
-            toolFailureCount, move, intentDecision.requiresReasoning,
+            toolFailureCount, move, intentDecision.requiresReasoning, lastBestContentAntesDaAcao,
         );
 
         } catch (fsmError) {
