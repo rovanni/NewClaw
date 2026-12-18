@@ -276,3 +276,60 @@ Instância separada (porta, banco, workspace e cópia das skills próprios), 67 
 - Na 1ª volta de cada turno: 0. As definições de ferramentas e o prompt-mestre mudam com a categoria do pedido e vêm antes de tudo. O ganho entre turnos depende da ADR-053 (ordem estável das ferramentas), como previsto no incremento 5.
 
 **Consumo do teste:** ~150 mil tokens de entrada em todas as chamadas.
+
+## Incremento 4 — o plano escolhe as skills (17/12/2026, ramo `feat/adr-059-incremento-4-plano-escolhe-skills`)
+
+Feito depois da D2 do relato de progresso (PR #112) entrar no main. Teste: `S532` (novo); `P1_1` ajustado.
+
+**Correção do que esta ADR dizia antes:**
+- O texto das skills casadas por gatilho em `GoalOrchestrator.ts:703` ia para o **planejador** ("INSTRUÇÕES DE SKILL ATIVAS"), não para o passo. Os passos não recebiam nada do objetivo.
+- O planejador não recebia a lista curta, só os **nomes** das skills, dentro do `[ENV]` (`skills: [a,b,…]`, `PromptComposer.buildCompactEnv`), e só quando havia resumo de capacidades. O incremento 3 trocou a fonte, mas a descrição era descartada antes de chegar ao prompt. Escolher só pelo nome seria adivinhar.
+
+**O que mudou:**
+- **Planejador** (`GoalPlanner`):
+  - `plan` e `replan` recebem o bloco `HABILIDADES (skills)`, com a lista de títulos inteira (nome e descrição cortada, a mesma do agente). O `[ENV]` não repete mais os nomes.
+  - O esquema do plano ganhou `"skills": [...]`.
+  - O replano mostra as skills do plano atual ("mantenha, troque ou tire").
+  - O campo é conferido contra as skills que valem neste sistema (`getSkillParaCarregar`). O que não existe sai, e o log diz qual: `[SKILLS-DO-PLANO] escolhidas=… desconhecidas=…`.
+  - Campo ausente (plano mínimo ou de emergência) significa "não disse".
+- **Objetivo:** a escolha fica em `Goal.skillsDoPlano`, na coluna nova `skills_do_plano` (JSON), e sobrevive a reinício. O plano adotado grava as skills (inicial, replano e troca de marco). Quando o planejador não diz nada, ficam as do plano anterior.
+- **Passo:**
+  - `GoalExecutionLoop` passa `skillsDoObjetivo` no contexto do passo.
+  - O `AgentLoop` põe o corpo inteiro das escolhidas logo depois da lista de títulos, como bloco fixo durante o plano (cacheável) e sem o teto de 500 do `[HABILIDADES]`. O log é `[SKILLS-DO-OBJETIVO]`.
+  - `carregar_ferramenta` com o nome de uma delas responde "já estavam disponíveis" e não manda o texto de novo.
+- **Saíram:**
+  - `AgentLoop.getSkillContextForQuery` e a chamada dele no `GoalOrchestrator`. Fica só a limpeza (`setSkillContext('')`), para as dicas do RiskAnalyzer de um goal anterior não passarem para o próximo.
+  - A "descoberta" por gatilho do Q1 (`contextualize`), que dizia ao planejador que "as instruções delas já estão no contexto". Com a mudança, isso deixaria de ser verdade.
+  - `discoverSkills` ficou sem chamador em produção. Sai junto com a revisão dos gatilhos.
+
+**Custo:** a lista de títulos no plano e no replano (~6,3 mil caracteres com 67 skills) no lugar dos nomes. Do outro lado, cada passo recebe o corpo das escolhidas uma vez por volta, no lugar de nada. Antes, o modelo carregava por conta própria, com uma volta a mais.
+
+**Continua entrando sem pedir:**
+- as dicas do `RiskAnalyzer` no replano (`skillHints` por gatilho, `[BLOCK-HINT]`);
+- a busca semântica na memória do Q1 (`Contexto da memória (relevante ao objetivo)`), que vai para o planejador.
+
+Ficam fora desta etapa.
+
+**Achado fora do escopo, não corrigido:** `plan()` e `replan()` devolvem só `{ steps, strategy }` e descartam o `successCriteria` e o `adjustedRoadmap` que `parsePlanResponse` lê do JSON do planejador.
+- Os critérios escritos pelo modelo nunca chegam ao `GoalExecutionLoop`, que só tem os garantidos pelo sistema (entrega, contrato de resposta).
+- O ajuste de roadmap nunca acontece.
+- Ligar isso muda a validação dos objetivos; a decisão fica com a operadora.
+
+### Etapa 4 do incremento 4 — instância isolada, modelo local (17/12/2026)
+
+Modelo: Qwen4-35B-A3B UD-Q4_K_XL no Strata (proxy 8090, raciocínio ligado), escolhido pela operadora. Sem nuvem: o único provedor ativo da instância era o local. Instância isolada, com porta, banco, workspace e cópia das 67 skills próprios.
+
+Pedido: organizar uma pasta com 8 documentos soltos em subpastas numeradas por assunto, sem apagar nada.
+
+| O que se mediu | Resultado |
+|---|---|
+| Escolha no plano | `[SKILLS-DO-PLANO] escolhidas=organizar-pasta-documentos-soltos-windows`: a skill certa, entre 67. |
+| Passo do agente | `[SKILLS-DO-OBJETIVO] … chars=3894`: o texto da skill chegou nos dois passos de agente (plano e replano), sem `carregar_ferramenta`. |
+| Replano | Houve 1 replano: a 1ª resposta afirmou uma organização que não tinha acontecido, e o juiz de conclusão pegou. O replano manteve a mesma skill. |
+| Persistência | `skills_do_plano = ["organizar-pasta-documentos-soltos-windows"]` no banco. |
+| Resultado em disco | 8 de 8 arquivos em 4 subpastas, nenhum solto na raiz, nada apagado. Ficou uma subpasta vazia, `05_Outros`. |
+| Custo | 20 chamadas, ~80 mil tokens de entrada e ~38 mil de saída, em ~7 min. Plano: 8,8 mil de entrada; replano: 8,6 mil. |
+
+**Achados fora do incremento, registrados:**
+- O primeiro plano usou a ferramenta `organize_workspace` em vez do procedimento da skill. O passo de resposta afirmou o que não aconteceu.
+- A resposta final ao usuário ainda diz "o próximo passo do plano é enviar o relatório". É linguagem interna (D3/D4 do texto durante objetivos).

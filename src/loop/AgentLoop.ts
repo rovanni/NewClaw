@@ -1661,20 +1661,36 @@ export class AgentLoop {
         return this.run(conversationId, userText, conversationId, context, options);
     }
 
+    /** ADR-059, incremento 4: o SkillLoader deste agente (pasta `SKILLS_DIR`), para o planejador escolher na mesma pasta. */
+    public getSkillLoader(): SkillLoader | undefined {
+        return this.skillLoader;
+    }
+
     /**
-     * Returns the skill context relevant to the given query text.
-     * Used by GoalOrchestrator to inject skill instructions into GoalPlanner.
-     * ADR-040: a mesma regra do turno do agente — gatilho em frase (`discoverSkills`). O casamento por palavra de etiqueta
-     * (Sprint 3.7A) saiu; o planejador já recebe o catálogo de todas as skills e escolhe por ele.
+     * ADR-059, incremento 4: o texto das skills que o planejador escolheu para o plano vigente (`ChannelContext.skillsDoObjetivo`),
+     * para o passo do goal. Substitui o gatilho casado no pedido (`getSkillContextForQuery`, que saiu). Nome que deixou de valer
+     * neste sistema (removida, de outro sistema) fica de fora e o log diz qual.
      */
-    public getSkillContextForQuery(query: string): string {
-        const { discoverSkills } = require('../skills/SkillDiscovery') as typeof import('../skills/SkillDiscovery');
-        const casadas = discoverSkills(this.skillLoader.loadAll(), query);
-        for (const s of casadas) log.info(`[SKILL-MATCH] query="${query.slice(0, 60)}" skill=${s.name} matched_by=trigger`);
-        if (casadas.length === 0) return '';
-        return casadas
-            .map(s => `### SKILL: ${s.name}\n${s.globalContent || s.content}`)
-            .join('\n\n');
+    private blocoDasSkillsDoObjetivo(channelContext?: ChannelContext, toolDefs: ToolDefinition[] = []): string {
+        const nomes = channelContext?.skillsDoObjetivo ?? [];
+        if (nomes.length === 0) return '';
+        const corpos: string[] = [];
+        const ausentes: string[] = [];
+        for (const nome of nomes) {
+            const skill = this.skillLoader?.getSkillParaCarregar(nome);
+            if (!skill) { ausentes.push(nome); continue; }
+            // O mesmo aviso do `carregar_ferramenta`: ferramenta citada pela skill que existe mas não está na lista deste turno.
+            const naLista = new Set(toolDefs.map(d => d.name));
+            const registro = this.registroDoTurno(channelContext);
+            const citadas = (skill.tools ?? []).filter(f => registro.has(f) && !naLista.has(f));
+            corpos.push(`### SKILL: ${skill.name}\n${skill.content}` +
+                (citadas.length ? `\n[Ferramentas citadas por esta skill que não estão na lista: ${citadas.join(', ')} — carregue com ${AgentLoop.CARREGAR_FERRAMENTA} as que for usar.]` : ''));
+        }
+        const chars = corpos.reduce((n, c) => n + c.length, 0);
+        log.info(`[SKILLS-DO-OBJETIVO] goal=${channelContext?.goalTrace?.goalId ?? '-'} step=${channelContext?.goalTrace?.stepId ?? '-'} ` +
+            `skills=${nomes.filter(n => !ausentes.includes(n)).join(',') || '-'} chars=${chars}` + (ausentes.length ? ` ausentes=${ausentes.join(',')}` : ''));
+        if (corpos.length === 0) return '';
+        return `[SKILLS DESTE OBJETIVO — escolhidas no plano, já carregadas: siga o texto delas; não precisa carregar de novo]\n${corpos.join('\n\n')}`;
     }
 
     /**
@@ -2077,6 +2093,8 @@ export class AgentLoop {
             if (!t && nome !== AgentLoop.CARREGAR_FERRAMENTA) {
                 // ADR-059: nome de skill da lista → o corpo inteiro vai na resposta (fim do contexto; o começo não muda).
                 const skill = this.skillLoader?.getSkillParaCarregar(nome);
+                // ADR-059, incremento 4: a skill que o plano já escolheu está no contexto do passo — o texto não vem de novo.
+                if (skill && channelContext?.skillsDoObjetivo?.includes(skill.name)) { jaTinha.push(nome); continue; }
                 if (skill) {
                     const citadas = (skill.tools ?? []).filter(f => registro.has(f) && !naLista.has(f));
                     skills.push(`### SKILL: ${skill.name}\n${skill.content}` +
@@ -4179,12 +4197,16 @@ export class AgentLoop {
         // Sem `carregar_ferramenta` na lista (turno de responsabilidade sem ferramenta permitida, ADR-056 RD-4), a lista de
         // títulos não serve: não haveria como carregar.
         const podeCarregar = toolDefs.some(d => d.name === AgentLoop.CARREGAR_FERRAMENTA);
-        const indiceDeSkillsDoTurno = indice.texto && podeCarregar
+        const listaDeTitulos = indice.texto && podeCarregar
             ? `[HABILIDADES DISPONÍVEIS — só os títulos]\nSe uma skill desta lista serve para a tarefa, carregue o texto dela com ` +
               `${AgentLoop.CARREGAR_FERRAMENTA} (nomes: ["nome-da-skill"]) ANTES de seguir; na dúvida, carregue. Sem skill que sirva, siga sem.\n${indice.texto}`
             : '';
-        log.info(`[SKILLS-INDICE] listadas=${indice.listadas} chars=${indiceDeSkillsDoTurno.length} fora_outro_sistema=${indice.fora.length}` +
+        log.info(`[SKILLS-INDICE] listadas=${indice.listadas} chars=${listaDeTitulos.length} fora_outro_sistema=${indice.fora.length}` +
             (indice.fora.length ? ` (${indice.fora.join(', ')})` : '') + (indice.texto && !podeCarregar ? ' (fora deste turno: sem carregar_ferramenta)' : ''));
+        // ADR-059, incremento 4: no passo de um goal, o texto das skills que o planejador escolheu, logo depois da lista — fixo
+        // durante o plano inteiro (cacheável). Sem corte: quem escolheu foi o planejador (o teto de 500 do [HABILIDADES] não vale).
+        const skillsDoObjetivo = this.blocoDasSkillsDoObjetivo(channelContext, toolDefs);
+        const indiceDeSkillsDoTurno = [listaDeTitulos, skillsDoObjetivo].filter(Boolean).join('\n\n');
 
         // O override do roteador vale só para ESTE turno. Antes, `resolveProfile()` devolvia a
         // referência do perfil guardado no registry e estas linhas escreviam nele: quando o perfil

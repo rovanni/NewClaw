@@ -42,6 +42,26 @@ export interface PlanResult {
     adjustedRoadmap?: string[];
     /** Checklist de critérios verificáveis que provam a conclusão do goal. Gerado APENAS no plan inicial. */
     successCriteria?: SuccessCriterion[];
+    /**
+     * ADR-059, incremento 4: nomes das skills que os passos devem seguir, escolhidos pelo planejador na lista de títulos e
+     * conferidos contra as skills deste sistema. Ausente = o planejador não disse (o replano mantém as do plano vigente);
+     * `[]` = nenhuma.
+     */
+    skills?: string[];
+}
+
+/**
+ * ADR-059, incremento 4 — a lista de títulos para o planejador ESCOLHER: nome e para que serve (a mesma lista do agente).
+ * Antes o planejador via só os nomes, dentro do `[ENV]` (`skills: [a,b,…]`), e quem escolhia o texto que ele recebia era o
+ * gatilho casado no pedido (`GoalOrchestrator`, "INSTRUÇÕES DE SKILL ATIVAS").
+ */
+function blocoDeEscolhaDeSkills(skillsSummary?: string, atuais?: readonly string[]): string {
+    if (!skillsSummary) return '';
+    const vigentes = atuais && atuais.length > 0
+        ? `\nSkills do plano atual: ${atuais.join(', ')} — mantenha, troque ou tire conforme a nova estratégia.`
+        : '';
+    return `\nHABILIDADES (skills) — só os títulos. Em "skills", liste os nomes EXATOS das que os passos devem seguir: o texto ` +
+        `inteiro delas vai junto em cada passo. Nenhuma serve: "skills": [].${vigentes}\n${skillsSummary}\n`;
 }
 
 // ── Contratos de ferramentas — injetado em todos os prompts de planejamento ──
@@ -162,7 +182,9 @@ function buildToolDescriptions(toolNames: string[]): string {
 
 function buildPlanPrompt(goal: Goal, availableTools: string[], skillContext?: string, runtimeContext?: string, capabilityContext?: string, skillsSummary?: string, activeMilestone?: string, toolDescriptions?: string): string {
     const goalText  = `${goal.objective} ${goal.userIntent}`;
-    const capBlock  = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, skillsSummary);
+    // ADR-059, incremento 4: a lista de skills vai no bloco de escolha (nome e para que serve), não repetida no [ENV].
+    const capBlock  = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText);
+    const escolhaDeSkills = blocoDeEscolhaDeSkills(skillsSummary);
     const skillBlock = skillContext
         ? `\nINSTRUÇÕES DE SKILL ATIVAS (siga rigorosamente):\n${skillContext}\n`
         : '';
@@ -202,7 +224,7 @@ ESTRATÉGIA OBRIGATÓRIA — siga exatamente esta ordem:
 OBJETIVO GLOBAL: ${goal.objective}
 INTENÇÃO ORIGINAL: ${goal.userIntent}
 ${milestoneInstruction}
-${pathsBlock}${contentRefBlock}${capBlock ? `\n${capBlock}\n` : ''}${skillBlock}${contextBlock}
+${pathsBlock}${contentRefBlock}${capBlock ? `\n${capBlock}\n` : ''}${escolhaDeSkills}${skillBlock}${contextBlock}
 Ferramentas disponíveis (use EXATAMENTE esses nomes): ${availableTools.join(', ')}
 ${toolDescriptions ?? ''}
 ${buildToolContracts(availableTools)}
@@ -223,6 +245,7 @@ Responda APENAS com JSON válido (sem markdown):
     }
   ],
   "strategy": "descrição de 1 linha da estratégia geral",
+  "skills": ["nome-da-skill"],
   "adjustedRoadmap": ["Marco 1...", "Marco 2..."],
   "successCriteria": [
     { "id": "c1", "description": "O que deve ser verdade quando o objetivo estiver concluído", "check": "tool_succeeded|output_contains|output_not_contains|file_exists|response_produced", "tool": "nome_da_tool", "value": "texto opcional para contains/not_contains" }
@@ -402,7 +425,9 @@ function buildLoopDirective(opts: {
 function buildReplanPrompt(goal: Goal, blocker: GoalBlocker, reflectionHint: string, availableTools: string[], runtimeContext?: string, capabilityContext?: string, skillsSummary?: string, activeMilestone?: string, skillContext?: string, diversityBlock?: string, progressModel?: GoalProgressModel, operationalHint?: string, attemptFacts?: string): string {
     const goalText            = `${goal.objective} ${goal.userIntent}`;
     const compressedRefl      = PromptComposer.compressReflection(reflectionHint);
-    const capBlock            = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, skillsSummary, compressedRefl);
+    // ADR-059, incremento 4: a lista de skills vai no bloco de escolha, com as do plano atual (o replano pode trocar).
+    const capBlock            = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, undefined, compressedRefl);
+    const escolhaDeSkills     = blocoDeEscolhaDeSkills(skillsSummary, goal.skillsDoPlano);
     const skillBlock          = skillContext ? `\nINSTRUÇÕES DE SKILL ATIVAS (siga rigorosamente para este replan):\n${skillContext}\n` : '';
 
     const strategiesBlock = goal.strategiesTried.length > 0
@@ -637,7 +662,7 @@ INTENÇÃO ORIGINAL: ${goal.userIntent}
 ${milestoneInstruction}
 BLOCKER ATUAL: ${blocker.description} (tipo: ${blocker.kind})
 AÇÕES SUGERIDAS PELO SISTEMA: ${blocker.suggestedActions.join('; ')}${retryHint}${ratioLimitHint}
-${pipVenvLoopDirective}${execCommandBanDirective}${execCommandEvidenceHint}${contentStubDirective}${implementDirective}${skillBlock}${capBlock}${strategiesBlock}${factsSection}${blockersBlock}${reflectionBlock}${operationalSection}${contextBlock}${progressSection}${diversitySection}
+${pipVenvLoopDirective}${execCommandBanDirective}${execCommandEvidenceHint}${contentStubDirective}${implementDirective}${escolhaDeSkills}${skillBlock}${capBlock}${strategiesBlock}${factsSection}${blockersBlock}${reflectionBlock}${operationalSection}${contextBlock}${progressSection}${diversitySection}
 IMPORTANTE: Não repita estratégias já tentadas. Proponha abordagem genuinamente diferente.
 
 ${buildToolContracts(availableTools)}
@@ -654,6 +679,7 @@ Responda APENAS com JSON válido (sem markdown):
     }
   ],
   "strategy": "descrição de 1 linha da nova estratégia",
+  "skills": ["nome-da-skill"],
   "adjustedRoadmap": ["Marco 1...", "Marco 2..."]
 }
 
@@ -804,7 +830,12 @@ export class GoalPlanner {
     /** O modelo do planejador escolhido pelo usuário ('' = o padrão do provedor escolhido). Usado também pelo aprendizado de skills (ADR-017). */
     getModel(): string { return this.model; }
     private skillContext: string | undefined;
-    private readonly skillLoader = new SkillLoader();
+    /**
+     * ADR-059, incremento 4: o MESMO SkillLoader do agente (pasta `SKILLS_DIR`), injetado pelo GoalOrchestrator. Antes o
+     * planejador lia sempre `./skills`, e o agente a pasta configurada: com `SKILLS_DIR` em outra pasta, o planejador escolheria
+     * nomes que o passo não acha. Sem injeção (testes), `./skills`, como antes.
+     */
+    private readonly skillLoader: SkillLoader;
     private skillsSummaryCache: { summary: string; loadedAt: number } | null = null;
     private static readonly SKILLS_CACHE_TTL_MS = 60_000;
     private readonly classifyContentStub: ContentStubClassifier;
@@ -820,8 +851,10 @@ export class GoalPlanner {
         /** RFC-002 — opcional: sem ele, o bloco de Casos semelhantes simplesmente não aparece
          *  no prompt de plan(), mesmo fail-open que os demais Evidence Providers. */
         private readonly caseMemory?: CaseMemory,
+        skillLoader?: SkillLoader,
     ) {
         this.classifyContentStub = classifyContentStub ?? makeContentStubClassifier(providerFactory);
+        this.skillLoader = skillLoader ?? new SkillLoader();
     }
 
     setModel(model: string): void {
@@ -919,7 +952,7 @@ export class GoalPlanner {
         const skillsSummary  = this.loadSkillsSummary();
         const toolDescriptions = buildToolDescriptions(availableTools);
         const prompt         = buildPlanPrompt(goal, availableTools, this.skillContext, enrichedContext, capabilityContext, skillsSummary, activeMilestone, toolDescriptions);
-        const capBlock       = PromptComposer.buildCompactEnv(capabilityContext ?? '', `${goal.objective} ${goal.userIntent}`, skillsSummary);
+        const capBlock       = PromptComposer.buildCompactEnv(capabilityContext ?? '', `${goal.objective} ${goal.userIntent}`);
         const messages: LLMMessage[] = [{ role: 'user', content: prompt }];
 
         PromptComposer.recordPlan(prompt.length, capBlock.length, 0, enrichedContext.length);
@@ -949,7 +982,7 @@ export class GoalPlanner {
             const steps = this.prependPathValidation(goal, parsed.steps);
             log.info(`[GoalPlanner] plan ok: steps=${steps.length} strategy="${parsed.strategy}" tools=[${steps.map(s => s.toolName ?? 'agentloop').join(',')}]`);
             PromptComposer.logMetrics();
-            return { steps, strategy: parsed.strategy };
+            return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}) };
         } catch (err) {
             log.warn(`[GoalPlanner] plan exception: model=${this.model} err="${String(err).slice(0, 100)}"`);
             return this.fallbackPlan(goal);
@@ -1011,7 +1044,7 @@ export class GoalPlanner {
         }
         const compressedRefl    = PromptComposer.compressReflection(reflectionHint);
         const goalText          = `${goal.objective} ${goal.userIntent}`;
-        const capBlock          = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, skillsSummary, compressedRefl);
+        const capBlock          = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, undefined, compressedRefl);
         const diversityConstraints = StrategyDiversityGuard.buildConstraints(goal);
         log.debug(
             `[GoalPlanner] diversity constraints:` +
@@ -1076,7 +1109,7 @@ export class GoalPlanner {
             );
 
             PromptComposer.logMetrics();
-            return { steps, strategy: parsed.strategy };
+            return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}) };
         } catch (err) {
             log.warn(`[GoalPlanner] replan exception: model=${this.model} err="${String(err).slice(0, 100)}"`);
             return this.emergencyFallback(goal, blocker);
@@ -1128,6 +1161,20 @@ export class GoalPlanner {
     }
 
     // ── Parsing ───────────────────────────────────────────────────────────────
+
+    /**
+     * ADR-059, incremento 4: o campo `skills` do plano conferido contra as skills que valem neste sistema (o mesmo
+     * `getSkillParaCarregar` do agente). Forma, não significado: nome que não existe sai, e o log diz qual. Campo ausente ou
+     * que não é lista → `undefined` (o planejador não disse).
+     */
+    private skillsConferidas(campo: unknown): string[] | undefined {
+        if (!Array.isArray(campo)) return undefined;
+        const pedidas = [...new Set(campo.filter((n): n is string => typeof n === 'string').map(n => n.trim()).filter(Boolean))];
+        const validas = pedidas.filter(n => this.skillLoader.getSkillParaCarregar(n));
+        const desconhecidas = pedidas.filter(n => !validas.includes(n));
+        log.info(`[SKILLS-DO-PLANO] escolhidas=${validas.join(',') || '-'}` + (desconhecidas.length ? ` desconhecidas=${desconhecidas.join(',')}` : ''));
+        return validas;
+    }
 
     private async parsePlanResponse(content: string, pedidoDoUsuario?: string): Promise<PlanResult> {
         try {
@@ -1185,7 +1232,8 @@ export class GoalPlanner {
                     status: 'pending',
                 }));
 
-            return { steps, strategy: String(parsed.strategy ?? ''), adjustedRoadmap, successCriteria };
+            const skills = this.skillsConferidas(parsed.skills);
+            return { steps, strategy: String(parsed.strategy ?? ''), adjustedRoadmap, successCriteria, ...(skills ? { skills } : {}) };
         } catch (err) {
             // Issue 056 (F1): antes o erro era engolido em silêncio e o log só dizia "plan empty", com os
             // primeiros 120 chars — que num JSON válido no início não explicam nada (05/10/2026: modelo local,
