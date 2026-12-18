@@ -182,6 +182,20 @@ function buildToolDescriptions(toolNames: string[]): string {
 
 // ── Prompt templates ─────────────────────────────────────────────────────────
 
+/**
+ * O roteiro inteiro, com o que já foi concluído marcado — fato do goal. Rodada com o Qwen4 (18/12/2026): o prompt mostrava
+ * só o marco atual e pedia "os marcos já concluídos ficam como estão: não os repita" sem dizer quais eram; o ajuste do
+ * roteiro criou "Garantir que o README.md exista" depois de o marco 4 tê-lo criado. Os arquivos que já existem vêm no
+ * CONTEXTO (ESTADO ATUAL DO WORKSPACE).
+ */
+export function blocoDoRoteiro(goal: Pick<Goal, 'roadmap' | 'currentMilestoneIndex'>): string {
+    const roteiro = goal.roadmap ?? [];
+    if (roteiro.length === 0) return '';
+    const atual = goal.currentMilestoneIndex ?? 0;
+    const linhas = roteiro.map((m, i) => `  ${i < atual ? '✓ concluído' : i === atual ? '👉 atual' : '· a fazer'} — Marco ${i + 1}: ${m}`);
+    return `ROTEIRO (marcos concluídos já estão feitos: não planeje de novo o que eles entregaram):\n${linhas.join('\n')}\n`;
+}
+
 function buildPlanPrompt(goal: Goal, availableTools: string[], skillContext?: string, runtimeContext?: string, capabilityContext?: string, skillsSummary?: string, activeMilestone?: string, toolDescriptions?: string): string {
     const goalText  = `${goal.objective} ${goal.userIntent}`;
     // ADR-059, incremento 4: a lista de skills vai no bloco de escolha (nome e para que serve), não repetida no [ENV].
@@ -203,7 +217,7 @@ function buildPlanPrompt(goal: Goal, availableTools: string[], skillContext?: st
     const milestoneInstruction = activeMilestone
         ? `\n⚠️ CONSTRUÇÃO INCREMENTAL ATIVA:
 Foque APENAS em planejar passos para resolver o Marco Atual. NÃO tente resolver o objetivo global ou outros marcos do roadmap ainda.
-MARCO ATUAL A SER RESOLVIDO: ${activeMilestone}\n`
+MARCO ATUAL A SER RESOLVIDO: ${activeMilestone}\n${blocoDoRoteiro(goal)}`
         : '';
 
     const CONTENT_REF_PATTERN = /\b(esse|aquele|este|aquela|aquele)\s+conteúdo\b|o\s+que\s+eu\s+enviei|com\s+(esse|este|aquele|aquela)\s+conteúdo|usando\s+(aquele|esse|este)\s+conteúdo|\besse\s+material\b|\baquele\s+material\b/i;
@@ -628,7 +642,7 @@ ${attemptFacts}
     const milestoneInstruction = activeMilestone
         ? `\n⚠️ CONSTRUÇÃO INCREMENTAL ATIVA:
 Proponha uma nova estratégia para resolver o Marco Atual. NÃO tente resolver o objetivo global ou outros marcos do roadmap ainda.
-MARCO ATUAL A SER RESOLVIDO: ${activeMilestone}\n`
+MARCO ATUAL A SER RESOLVIDO: ${activeMilestone}\n${blocoDoRoteiro(goal)}`
         : '';
 
     const roadmapAdjustmentInstruction = goal.allowRoadmapAdjustment

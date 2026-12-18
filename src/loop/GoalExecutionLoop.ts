@@ -4365,10 +4365,12 @@ export class GoalExecutionLoop {
         // Injetado em plan() e replan() para garantir consistência de paths entre ciclos.
         // Sem este bloco o replanner não sabe que landing-page/index.html existe e cria
         // index.html na raiz, gerando path drift.
-        const priorWrittenPaths = goal.attempts
-            .filter(a => a.result === 'success' && ['write', 'edit'].includes(a.toolName))
-            .map(a => String(a.args['path'] ?? a.args['file_path'] ?? ''))
-            .filter(Boolean);
+        // Rodada com o Qwen4 (18/12/2026): a lista vinha só de `write`/`edit` diretos com sucesso; o README escrito dentro de
+        // uma etapa do agente (marco 4) não aparecia, e o ajuste do roteiro criou o marco 6 "Garantir que o README.md exista"
+        // (~3 min a mais). Mesma fonte da evidência do juiz (producedArtifactPaths: inclui o que a etapa do agente escreveu),
+        // com as tentativas parciais — a escrita aconteceu — e só o que existe em disco agora (fato medido, não alegação).
+        const priorWrittenPaths = GoalExecutionLoop.producedArtifactPaths(goal.attempts, { incluirParciais: true })
+            .filter(p => { try { return fs.existsSync(resolvePath(p).resolved); } catch { return false; } });
         if (priorWrittenPaths.length > 0) {
             const unique = [...new Set(priorWrittenPaths)];
             parts.push(
@@ -5704,10 +5706,10 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         return { remaining, supersededCount };
     }
 
-    static producedArtifactPaths(attempts: GoalAttempt[]): string[] {
+    static producedArtifactPaths(attempts: GoalAttempt[], opcoes: { incluirParciais?: boolean } = {}): string[] {
         const paths: string[] = [];
         for (const a of attempts) {
-            if (a.result !== 'success') continue;
+            if (a.result === 'failure' || (a.result === 'partial' && !opcoes.incluirParciais)) continue;
             if (['write', 'edit'].includes(a.toolName)) paths.push(String(a.args?.['path'] ?? a.args?.['file_path'] ?? ''));
             if (a.toolName === 'agentloop') paths.push(...(a.subToolWrites ?? []));
         }
