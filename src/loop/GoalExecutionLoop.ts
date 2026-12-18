@@ -554,11 +554,7 @@ export class GoalExecutionLoop {
         }
 
         // Se o roadmap foi ajustado pelo planner durante o planejamento inicial
-        if (goal.isConstruction && planResult.adjustedRoadmap && planResult.adjustedRoadmap.length > 0) {
-            log.info(`[GoalLoop] roadmap adjusted during initial planning.`);
-            this.goalStore.update(goal.id, { roadmap: planResult.adjustedRoadmap });
-            goal = this.goalStore.getById(goal.id)!;
-        }
+        goal = this.aplicarRoadmapAjustado(goal, planResult.adjustedRoadmap, 'initial planning');
 
         let rawPlan = planResult.steps;
 
@@ -786,11 +782,7 @@ export class GoalExecutionLoop {
         const planResult = await this.planner.replan(goal, blocker, q1Context ?? '', capSummary, activeMilestone, state.progressModel ?? undefined);
 
         // Se o roadmap foi ajustado pelo planner durante o replanejamento
-        if (goal.isConstruction && planResult.adjustedRoadmap && planResult.adjustedRoadmap.length > 0) {
-            log.info(`[GoalLoop] roadmap adjusted during replanning.`);
-            this.goalStore.update(goal.id, { roadmap: planResult.adjustedRoadmap });
-            goal = this.goalStore.getById(goal.id)!;
-        }
+        goal = this.aplicarRoadmapAjustado(goal, planResult.adjustedRoadmap, 'replanning');
 
         let rawPlan = planResult.steps;
 
@@ -1684,11 +1676,7 @@ export class GoalExecutionLoop {
             const planResult = await this.planner.plan(goal, q1Context ?? '', capSummary, nextMilestone);
 
             // Permite atualizar o roadmap se o planner retornou um ajustado
-            if (goal.isConstruction && planResult.adjustedRoadmap && planResult.adjustedRoadmap.length > 0) {
-                log.info(`[GoalLoop] roadmap adjusted during milestone planning transition.`);
-                this.goalStore.update(goal.id, { roadmap: planResult.adjustedRoadmap });
-                goal = this.goalStore.getById(goal.id)!;
-            }
+            goal = this.aplicarRoadmapAjustado(goal, planResult.adjustedRoadmap, 'milestone planning transition');
 
             let initialPlan = planResult.steps;
 
@@ -4744,6 +4732,28 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
     }
 
     /** Todos os critérios são os automáticos (ids de `AUTO_DELIVERY_CRITERION_IDS`), nenhum escrito pelo planejador. */
+    /**
+     * O roadmap que o planejador ajustou, aplicado sem quebrar o índice do marco atual. O prompt pede só os marcos que
+     * FALTAM, a partir do atual; os concluídos (antes de `currentMilestoneIndex`) ficam como estão e o índice continua
+     * apontando para o primeiro dos novos. Antes (até 18/12/2026 nunca chegou aqui: o plano descartava o campo) o laço
+     * trocava a lista inteira — um roadmap mais curto deixaria o índice fora dela. Fora de construção, nada muda.
+     */
+    static roadmapAjustado(goal: Pick<Goal, 'isConstruction' | 'roadmap' | 'currentMilestoneIndex'>, ajustado: string[] | undefined): string[] | undefined {
+        if (!goal.isConstruction) return undefined;
+        const novos = (ajustado ?? []).map(m => String(m).trim()).filter(m => m.length > 0);
+        if (novos.length === 0) return undefined;
+        const concluidos = (goal.roadmap ?? []).slice(0, goal.currentMilestoneIndex ?? 0);
+        return [...concluidos, ...novos];
+    }
+
+    private aplicarRoadmapAjustado(goal: Goal, ajustado: string[] | undefined, quando: string): Goal {
+        const roadmap = GoalExecutionLoop.roadmapAjustado(goal, ajustado);
+        if (!roadmap) return goal;
+        log.info(`[GoalLoop] roadmap adjusted during ${quando}: ${goal.roadmap?.length ?? 0} → ${roadmap.length} marcos (atual=${goal.currentMilestoneIndex ?? 0}).`);
+        this.goalStore.update(goal.id, { roadmap });
+        return this.goalStore.getById(goal.id)!;
+    }
+
     static soCriteriosAutomaticos(criterios: readonly SuccessCriterion[]): boolean {
         const automaticos = new Set<string>(Object.values(AUTO_DELIVERY_CRITERION_IDS));
         return criterios.every(c => automaticos.has(c.id));

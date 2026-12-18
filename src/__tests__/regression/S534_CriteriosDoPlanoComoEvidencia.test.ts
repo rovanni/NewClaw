@@ -10,6 +10,7 @@
  *   1 — plan() e replan() devolvem os critérios que o planejador escreveu.
  *   2 — soCriteriosAutomaticos / blocoDosCriteriosDoPlano.
  *   3 — no laço real: critério do plano cumprido NÃO aprova sozinho; o juiz roda e recebe os critérios.
+ *   4 — adjustedRoadmap (mesmo defeito): plan()/replan() o devolvem; aplicado sem quebrar o índice do marco atual.
  *
  * Execução: npx ts-node src/__tests__/regression/S534_CriteriosDoPlanoComoEvidencia.test.ts
  */
@@ -75,6 +76,12 @@ async function main(): Promise<void> {
             'plan(): os 2 critérios chegam, conferidos pelo parse', plano.successCriteria);
         const replano = await quieto(() => planejador(resposta).replan(goalSimples(), { kind: 'goal_incomplete', description: 'faltou', suggestedActions: [], detectedAt: Date.now() } as any, ''));
         assert(replano.successCriteria?.length === 2, 'replan(): os critérios chegam', replano.successCriteria);
+        const comRoadmap = { ...resposta, adjustedRoadmap: ['Instalar', 'Configurar', 'Testar'] };
+        const pr = await quieto(() => planejador(comRoadmap).plan(goalSimples(), ''));
+        assert(JSON.stringify(pr.adjustedRoadmap) === '["Instalar","Configurar","Testar"]', 'plan(): o roadmap ajustado chega', pr.adjustedRoadmap);
+        const rr = await quieto(() => planejador(comRoadmap).replan(goalSimples(), { kind: 'goal_incomplete', description: 'faltou', suggestedActions: [], detectedAt: Date.now() } as any, ''));
+        assert(rr.adjustedRoadmap?.length === 3, 'replan(): o roadmap ajustado chega', rr.adjustedRoadmap);
+        assert(pr.adjustedRoadmap !== undefined && plano.adjustedRoadmap === undefined, 'sem roadmap no plano, nada é inventado', plano.adjustedRoadmap);
         const semCriterios = await quieto(() => planejador({ ...resposta, successCriteria: undefined }).plan(goalSimples(), ''));
         assert(semCriterios.successCriteria === undefined, 'sem critérios no plano, nada é inventado', semCriterios.successCriteria);
     }
@@ -140,6 +147,25 @@ async function main(): Promise<void> {
         assert(juiz.length >= 1, 'mesmo com todos cumpridos, o juiz de conclusão roda (sem atalho)', juiz.length);
         assert(juiz.some(p => p.includes('CRITÉRIOS QUE O PLANO DECLAROU') && p.includes('A saída cita as 305 faixas [output_contains')), 'o juiz recebe os critérios com o resultado da checagem', juiz[0]?.slice(-800));
         assert(r.success === true, 'o objetivo conclui pelo veredito do juiz', r);
+    }
+
+    console.log('\n=== S534-4 — roadmap ajustado sem quebrar o marco atual ===');
+    {
+        const construcao = { isConstruction: true, roadmap: ['M1', 'M2', 'M3', 'M4'], currentMilestoneIndex: 2 };
+        assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado(construcao, ['M3b', 'M4b'])) === '["M1","M2","M3b","M4b"]',
+            'no meio: os concluídos ficam, os novos entram a partir do atual', GoalExecutionLoop.roadmapAjustado(construcao, ['M3b', 'M4b']));
+        const curto = GoalExecutionLoop.roadmapAjustado(construcao, ['Só um']);
+        assert(curto?.length === 3 && curto[construcao.currentMilestoneIndex] === 'Só um', 'roadmap mais curto: o índice continua dentro da lista', curto);
+        assert(JSON.stringify(GoalExecutionLoop.roadmapAjustado({ isConstruction: true, roadmap: ['A'], currentMilestoneIndex: 0 }, ['A2', 'B2'])) === '["A2","B2"]', 'no início: a lista nova inteira');
+        assert(GoalExecutionLoop.roadmapAjustado(construcao, []) === undefined && GoalExecutionLoop.roadmapAjustado(construcao, ['  ', '']) === undefined, 'vazio: não mexe');
+        assert(GoalExecutionLoop.roadmapAjustado({ isConstruction: false, roadmap: ['M1'], currentMilestoneIndex: 0 }, ['X']) === undefined, 'fora de construção: não mexe');
+        const fs = require('fs'); const path = require('path');
+        const loopSrc: string = fs.readFileSync(path.join(__dirname, '../../loop/GoalExecutionLoop.ts'), 'utf-8');
+        assert((loopSrc.match(/this\.aplicarRoadmapAjustado\(goal, planResult\.adjustedRoadmap, /g) ?? []).length === 3 && !/roadmap: planResult\.adjustedRoadmap/.test(loopSrc),
+            'os 3 pontos do laço aplicam pelo mesmo caminho (nenhum troca a lista inteira)');
+        const plannerSrc: string = fs.readFileSync(path.join(__dirname, '../../loop/GoalPlanner.ts'), 'utf-8');
+        assert((plannerSrc.match(/os marcos que FALTAM, a partir do marco atual \(inclusive\)/g) ?? []).length === 2 && !/roadmap inteiro redefinido/.test(plannerSrc),
+            'os 2 prompts pedem só os marcos que faltam');
     }
 
     console.log(`\n${passed} passaram, ${failed} falharam`);

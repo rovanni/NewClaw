@@ -218,7 +218,7 @@ ESTRATÉGIA OBRIGATÓRIA — siga exatamente esta ordem:
         : '';
 
     const roadmapAdjustmentInstruction = goal.allowRoadmapAdjustment
-        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode retornar o roadmap inteiro redefinido e atualizado na propriedade JSON "adjustedRoadmap" (máximo de 3 a 5 marcos). Caso contrário, omita essa propriedade.\n`
+        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode retornar na propriedade JSON "adjustedRoadmap" os marcos que FALTAM, a partir do marco atual (inclusive), já reordenados (máximo de 3 a 5 marcos). Os marcos já concluídos ficam como estão: não os repita. Caso contrário, omita essa propriedade.\n`
         : '';
 
     return `Você é um planejador de tarefas. Decomponha o objetivo abaixo em steps executáveis com ferramentas.
@@ -632,7 +632,7 @@ MARCO ATUAL A SER RESOLVIDO: ${activeMilestone}\n`
         : '';
 
     const roadmapAdjustmentInstruction = goal.allowRoadmapAdjustment
-        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode sugerir o roadmap inteiro redefinido e atualizado na propriedade JSON "adjustedRoadmap" (máximo de 3 a 5 marcos). Caso contrário, omita essa propriedade.\n`
+        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode sugerir na propriedade JSON "adjustedRoadmap" os marcos que FALTAM, a partir do marco atual (inclusive), já reordenados (máximo de 3 a 5 marcos). Os marcos já concluídos ficam como estão: não os repita. Caso contrário, omita essa propriedade.\n`
         : '';
 
     // P4: dica de retry com args corrigidos quando o blocker é de arg inválido/ausente
@@ -990,6 +990,9 @@ export class GoalPlanner {
             // como fato para o juiz de conclusão, não como atalho de aprovação (validateGoalCompletion).
             return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}),
                 ...(parsed.successCriteria?.length ? { successCriteria: parsed.successCriteria } : {}),
+                // Mesmo defeito, mesmo commit: o prompt de construção pede o roadmap ajustado e o laço o aplica
+                // (GoalExecutionLoop.aplicarRoadmapAjustado), mas o plano o descartava.
+                ...(parsed.adjustedRoadmap?.length ? { adjustedRoadmap: parsed.adjustedRoadmap } : {}),
                 ...(parsed.avisoDeInicio ? { avisoDeInicio: parsed.avisoDeInicio } : {}) };
         } catch (err) {
             log.warn(`[GoalPlanner] plan exception: model=${this.model} err="${String(err).slice(0, 100)}"`);
@@ -1119,7 +1122,8 @@ export class GoalPlanner {
             PromptComposer.logMetrics();
             // Os critérios do replano (ver plan()): o laço já os junta aos preservados (GoalExecutionLoop, replan).
             return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}),
-                ...(parsed.successCriteria?.length ? { successCriteria: parsed.successCriteria } : {}) };
+                ...(parsed.successCriteria?.length ? { successCriteria: parsed.successCriteria } : {}),
+                ...(parsed.adjustedRoadmap?.length ? { adjustedRoadmap: parsed.adjustedRoadmap } : {}) };
         } catch (err) {
             log.warn(`[GoalPlanner] replan exception: model=${this.model} err="${String(err).slice(0, 100)}"`);
             return this.emergencyFallback(goal, blocker);
