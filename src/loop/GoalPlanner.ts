@@ -12,7 +12,7 @@
  */
 
 import { indiceDeSkills } from '../skills/SkillLoader';
-import { campoDoResumoParaOUsuario } from './relatoDeProgresso';
+import { campoDoResumoParaOUsuario, campoDoAvisoDeInicio, textoDoAvisoDeInicio } from './relatoDeProgresso';
 import path from 'path';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
@@ -48,6 +48,8 @@ export interface PlanResult {
      * `[]` = nenhuma.
      */
     skills?: string[];
+    /** E2: o aviso de início que o planejador escreveu para o usuário (só no plano inicial). Ausente = não escreveu. */
+    avisoDeInicio?: string;
 }
 
 /**
@@ -245,6 +247,7 @@ Responda APENAS com JSON válido (sem markdown):
     }
   ],
   "strategy": "descrição de 1 linha da estratégia geral",
+  ${campoDoAvisoDeInicio()},
   "skills": ["nome-da-skill"],
   "adjustedRoadmap": ["Marco 1...", "Marco 2..."],
   "successCriteria": [
@@ -982,7 +985,8 @@ export class GoalPlanner {
             const steps = this.prependPathValidation(goal, parsed.steps);
             log.info(`[GoalPlanner] plan ok: steps=${steps.length} strategy="${parsed.strategy}" tools=[${steps.map(s => s.toolName ?? 'agentloop').join(',')}]`);
             PromptComposer.logMetrics();
-            return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}) };
+            return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}),
+                ...(parsed.avisoDeInicio ? { avisoDeInicio: parsed.avisoDeInicio } : {}) };
         } catch (err) {
             log.warn(`[GoalPlanner] plan exception: model=${this.model} err="${String(err).slice(0, 100)}"`);
             return this.fallbackPlan(goal);
@@ -1233,7 +1237,9 @@ export class GoalPlanner {
                 }));
 
             const skills = this.skillsConferidas(parsed.skills);
-            return { steps, strategy: String(parsed.strategy ?? ''), adjustedRoadmap, successCriteria, ...(skills ? { skills } : {}) };
+            const avisoDeInicio = textoDoAvisoDeInicio(parsed.avisoDeInicio);
+            return { steps, strategy: String(parsed.strategy ?? ''), adjustedRoadmap, successCriteria, ...(skills ? { skills } : {}),
+                ...(avisoDeInicio ? { avisoDeInicio } : {}) };
         } catch (err) {
             // Issue 056 (F1): antes o erro era engolido em silêncio e o log só dizia "plan empty", com os
             // primeiros 120 chars — que num JSON válido no início não explicam nada (05/10/2026: modelo local,

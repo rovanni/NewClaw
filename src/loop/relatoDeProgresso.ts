@@ -25,6 +25,24 @@ export function campoDoResumoParaOUsuario(idioma: string = process.env.APP_LANG 
 }
 
 /**
+ * E2 (18/12/2026) — o aviso de início do objetivo, escrito por quem planejou: o mesmo instrumento do resumo da etapa, um
+ * campo do JSON do plano. Caso real (17/12): a 1ª mensagem do objetivo só saiu aos 5 min, com o relato de progresso.
+ */
+export function campoDoAvisoDeInicio(idioma: string = process.env.APP_LANG || 'pt-BR'): string {
+    return `"avisoDeInicio": "uma ou duas frases curtas para o usuário leigo, no idioma ${idioma}, ditas antes de começar: o que ` +
+        `você vai fazer para atender o pedido — sem nome de ferramenta, comando, host, caminho, credencial ou instrução interna ` +
+        `(ex.: Vou conferir as músicas novas e a playlist no servidor de música. Te aviso do andamento.)"`;
+}
+
+/** O texto do aviso de início, ou undefined quando o planejador não escreveu (nada é inventado no lugar). */
+export function textoDoAvisoDeInicio(aviso: unknown, max = 400): string | undefined {
+    // Mascara ANTES de cortar: o corte no meio de um segredo deixaria o começo dele em claro (a máscara troca o valor inteiro).
+    const texto = typeof aviso === 'string' ? mascararSegredos(aviso.replace(/\s+/g, ' ').trim()) : '';
+    if (!texto) return undefined;
+    return texto.length > max ? `${texto.slice(0, max - 1)}…` : texto;
+}
+
+/**
  * Como o usuário vê uma etapa no relato (S531, D2): o resumo que quem planejou escreveu para ele. A `description` é instrução
  * para o executor (caso real, 17/12/2026: "Health-check da <vm> via SSH (alias <vm>, nunca o hostname)…" chegou ao Telegram)
  * e nunca é mostrada. Sem resumo, só a posição — "etapa N de M": um fato, sem adivinhar o que a etapa faz.

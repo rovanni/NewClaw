@@ -39,6 +39,8 @@ export interface ResponseCommit {
     correctedResponse?: string;
     validationMs: number;
     failureType?: FailureType;
+    /** E4: presente quando o julgamento de qualidade por LLM não rodou de propósito (passo de objetivo). */
+    juizDeQualidade?: 'pulado_no_passo_de_objetivo';
 }
 
 // ── C1 · Groundedness (ADR-010) ──────────────────────────────────────────────
@@ -341,6 +343,13 @@ export class ObserverValidator {
         signal?: AbortSignal,
         /** Sprint V6: todas as ferramentas do turno, para o julgamento de qualidade (o cheque determinístico usa a última). */
         ferramentasDoTurno?: Array<{ tool: string; input?: string; output: string }>,
+        /**
+         * E4 (18/12/2026): passo INTERNO de objetivo (quem chama decide: AgentLoop.pulaJuizDeQualidade). A saída do passo não
+         * vai ao usuário; quem a julga são os juízes do goal (resultado do passo, evidência, conclusão). Ficam só as checagens
+         * determinísticas. Caso real (17/12): 5 juízes
+         * de qualidade em passos internos, 239 s de um objetivo de 40 min.
+         */
+        opcoes?: { semJuizDeQualidade?: boolean },
     ): Promise<ResponseCommit> {
         const t0 = Date.now();
 
@@ -384,6 +393,10 @@ export class ObserverValidator {
         // ── Verificação via LLM (casos ambíguos) ──────────────────────────
         if (signal?.aborted) {
             return { valid: true, hallucinationRisk: 0, blocked: false, validationMs: Date.now() - t0 };
+        }
+        if (opcoes?.semJuizDeQualidade) {
+            log.info(`[COMMIT] juiz de qualidade não roda em passo de objetivo (E4) tool=${toolUsed}`);
+            return { valid: true, hallucinationRisk: 0, blocked: false, validationMs: Date.now() - t0, juizDeQualidade: 'pulado_no_passo_de_objetivo' };
         }
 
         const llmResult = await this.validate(userMessage, userMessage, toolUsed, toolResult, finalResponse, signal, ferramentasDoTurno);

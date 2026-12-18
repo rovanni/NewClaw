@@ -48,6 +48,7 @@ import { ModelProfile } from './ModelProfileRegistry';
 import { errorMessage } from '../shared/errors';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import { ObserverValidator, ResponseCommit, EvidenceItem, GroundingState, GroundedClaim, type GroundingTraceContext } from './ObserverValidator';
+import { mascararSegredos } from '../shared/segredos';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
 import type { WorkflowEngine } from './WorkflowEngine';
@@ -1126,15 +1127,49 @@ export class AgentLoop {
     }
 
     /**
+     * E4 (18/12/2026): o juiz de qualidade não roda no passo INTERNO de objetivo — a saída não vai ao usuário e os juízes do
+     * goal a julgam. Roda no passo que escreve a resposta final (`goalTrace.respostaFinal`) e quando a resposta parece só
+     * prometer a ação: a guarda de promessa pendente (abaixo) precisa do veredito dele como segundo sinal, e o juiz da etapa
+     * aprova por termos em comum sem chamar o modelo (StepSemanticValidator, hitRate ≥ 0,35).
+     */
+    static pulaJuizDeQualidade(channelContext: ChannelContext | undefined, response: string): boolean {
+        const g = channelContext?.goalTrace;
+        if (!g || g.respostaFinal) return false;
+        return !(AgentLoop.looksLikePendingActionPromise(response) || AgentLoop.looksLikeUnfulfilledFuturePromise(response));
+    }
+
+    /**
+     * Quais afirmações o juiz de evidência não sustentou, para o `[GROUNDING-TRACE]` da decisão. Antes só iam as contagens, e
+     * um bloqueio com 11 de 12 confirmadas (17/12/2026, +10 min no objetivo) não dava para conferir depois. Trecho curto,
+     * com segredos mascarados: o log já leva o pedido do usuário e a descrição do passo no mesmo registro.
+     */
+    static afirmacoesNaoSustentadasParaOLog(claims: readonly GroundedClaim[], max = 5): Array<{ afirmacao: string; veredito: string; contradicao?: true }> {
+        return claims.filter(c => c.verdict !== 'SUPPORTED').slice(0, max).map(c => {
+            const texto = mascararSegredos(c.claim.replace(/\s+/g, ' ').trim());
+            return {
+                afirmacao: texto.length > 200 ? `${texto.slice(0, 199)}…` : texto,
+                veredito: c.verdict,
+                ...(c.contradicaoApontada ? { contradicao: true as const } : {}),
+            };
+        });
+    }
+
+    /**
      * ADR-028: a resposta com a lista do que as ferramentas mudaram neste turno. Pedido da operadora (23/10/2026): o juiz
      * bloqueou a resposta de um turno que tinha mesclado, atualizado e apagado nós da memória, e ela nunca soube das
      * mudanças. Texto fixo do núcleo em pt-BR (mesmo débito de idioma do relato de progresso, ADR-027).
      */
     static comAlteracoes(texto: string, alteracoes: readonly string[], onde: 'neste turno' | 'neste objetivo' = 'neste turno'): string {
         if (alteracoes.length === 0) return texto;
+        // D4 (18/12/2026): linhas iguais viram uma, com a contagem. Caso real (17/12): 7 linhas, 3 delas o mesmo
+        // "Atualizou". A linha leva só o nome, não o id: dois nós de mesmo nome dão linhas iguais — a contagem mostra que
+        // foram duas alterações, em vez de esconder uma.
+        const vezes = new Map<string, number>();
+        for (const a of alteracoes) vezes.set(a, (vezes.get(a) ?? 0) + 1);
+        const lista = [...vezes].map(([a, n]) => (n > 1 ? `${a} (${n} vezes)` : a));
         const MOSTRAR = 20;
-        const linhas = alteracoes.slice(0, MOSTRAR).map(a => `• ${literalNoMarkdown(a)}`);
-        if (alteracoes.length > MOSTRAR) linhas.push(`• …e mais ${alteracoes.length - MOSTRAR}`);
+        const linhas = lista.slice(0, MOSTRAR).map(a => `• ${literalNoMarkdown(a)}`);
+        if (lista.length > MOSTRAR) linhas.push(`• …e mais ${lista.length - MOSTRAR}`);
         return `${texto.trimEnd()}\n\n📝 O que foi alterado ${onde}:\n${linhas.join('\n')}`;
     }
 
@@ -1314,6 +1349,7 @@ export class AgentLoop {
                 signal,
                 // Sprint V6: o julgamento de qualidade vê todas as ferramentas do turno, não só a última.
                 AgentLoop.evidencesFromTrace(trace).map(e => ({ tool: e.tool, input: descreverArgumentos(e.input), output: e.output })),
+                { semJuizDeQualidade: AgentLoop.pulaJuizDeQualidade(channelContext, response) },
             );
 
             log.info(`[${this.ts()}] [COMMIT] Q4 tool=${last.toolName} valid=${commit.valid} risk=${commit.hallucinationRisk.toFixed(2)} blocked=${commit.blocked} ms=${commit.validationMs}`);
@@ -1327,7 +1363,9 @@ export class AgentLoop {
             // ver relatório da S2). Mapear blockReason para um BlockerKind por conveniência
             // seria inventar classificação sem base real — reason (texto livre, já rico)
             // e pattern legado continuam preservando essa informação sem distorção.
-            this.reflectionMemory.record({
+            // E4: sem julgamento não há veredito a registrar — gravar o "aprovado" fixo do pulo como sucesso inflaria a
+            // taxa de acerto da ferramenta que o planejador lê. As falhas do passo continuam registradas pelo goal.
+            if (!commit.juizDeQualidade) this.reflectionMemory.record({
                 traceId: trace.id,
                 conversationId,
                 userInput: userText,
@@ -1449,7 +1487,7 @@ export class AgentLoop {
                         efeitoDoJuiz('resposta_entregue_com_aviso_nao_confirmada', { estado: g.state, sustentadas: supportedClaims.length, total: g.claims.length, naoConfirmadas: naoConfirmadas.length, tentouParcial: false });
                         log.warn(`[${this.ts()}] [GROUNDING] NOT_EVALUABLE sem contradição apontada — entregando COM AVISO, sem parcial (${naoConfirmadas.length} ponto(s) não confirmado(s))`);
                         // A mesma linha de decisão dos outros caminhos: sem ela, a medição do juiz (03–16/11) não contava este.
-                        log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: 'delivered_with_notice', unconfirmed: naoConfirmadas.length, evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 } })}`);
+                        log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: 'delivered_with_notice', unconfirmed: naoConfirmadas.length, naoSustentadas: AgentLoop.afirmacoesNaoSustentadasParaOLog(g.claims), evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 } })}`);
                         return AgentLoop.comAvisoNaoConfirmado(response, naoConfirmadas);
                     }
 
@@ -1492,7 +1530,7 @@ export class AgentLoop {
                         return AgentLoop.comAvisoSemVeredito(response);
                     }
 
-                    log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: supportedClaims.length > 0 ? 'blocked_partial_rejected' : 'blocked_no_supported_claims', evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 } })}`);
+                    log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: supportedClaims.length > 0 ? 'blocked_partial_rejected' : 'blocked_no_supported_claims', evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 }, naoSustentadas: AgentLoop.afirmacoesNaoSustentadasParaOLog(g.claims) })}`);
                     efeitoDoJuiz('resposta_bloqueada', { estado: g.state, sustentadas: supportedClaims.length, total: g.claims.length, tentouParcial: supportedClaims.length > 0 });
                     turnState.groundingBlock = {
                         state: g.state,

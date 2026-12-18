@@ -49,6 +49,15 @@ export function descreverNo(node: { name?: string; type?: string; content?: stri
     return `"${node.name || '(sem nome)'}" (${node.type || '?'})${trecho ? ` — ${trecho}` : ' — vazio'}`;
 }
 
+/**
+ * D4 (18/12/2026): o nó no recibo "o que foi alterado" — só o nome. O conteúdo é escrito pelo agente para ele mesmo e
+ * levava ao recibo alias de SSH, comandos e horário em UTC (goal real, 17/12). O pedido de confirmação antes de apagar
+ * continua com `descreverNo`: ali ela precisa reconhecer o que vai sair.
+ */
+export function nomeDoNo(node: { name?: string }): string {
+    return `"${(node.name || '(sem nome)').replace(/\s+/g, ' ').trim()}"`;
+}
+
 export interface EdgeRow {
     from_node: string;
     to_node: string;

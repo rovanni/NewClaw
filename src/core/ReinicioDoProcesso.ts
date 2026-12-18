@@ -223,17 +223,40 @@ export class ReinicioDoProcesso {
 
     // ── Textos dos avisos (fixos em pt-BR: no desligamento não há turno de modelo para verbalizar; gap conhecido) ───
 
-    static avisoDeDesligamento(motivo: string, agora: Date, turnosDaConversa: TurnoEmAndamento[]): string {
+    static avisoDeDesligamento(motivo: string, agora: Date, turnosDaConversa: TurnoEmAndamento[], pedidosEmAndamento = turnosDaConversa.length): string {
         const partes = [`⏸️ Vou desligar agora (${horaLocalComFuso(agora)}): recebi ${descreverMotivo(motivo)}.`];
         for (const t of turnosDaConversa) partes.push(`Ficou no meio o seu pedido «${trecho(t.texto)}». Retomo quando voltar.`);
+        // 18/12/2026: o silêncio deixava a dúvida — quem lê não sabia se havia trabalho no meio. Fato do registro de turnos,
+        // de TODAS as conversas (`pedidosEmAndamento`): um pedido do painel vai para outro destino e não está nesta lista.
+        if (pedidosEmAndamento === 0) partes.push('Nenhum pedido está em andamento.');
         return partes.join('\n');
     }
 
-    static avisoDeVolta(agora: Date, anterior: CicloAnterior): string {
+    /**
+     * `pedidosNoMeio`: quantos pedidos o processo anterior deixou no meio, em TODAS as conversas (o registro de turnos) — um
+     * pedido feito no painel tem outro destino. Zero vira uma frase: sem ela, quem lê não sabe se havia trabalho em
+     * andamento (pedido de 17/12/2026).
+     */
+    static avisoDeVolta(agora: Date, anterior: CicloAnterior, pedidosNoMeio = 0): string {
+        // O tempo fora só existe quando o desligamento foi registrado — sem ele, não há de onde medir.
+        const fora = anterior.desligadoEm ? ReinicioDoProcesso.tempoFora(anterior.desligadoEm, agora) : '';
         const desligou = anterior.desligadoEm
-            ? `Desliguei em ${horaLocalComFuso(anterior.desligadoEm)}, por ${descreverMotivo(anterior.motivo)}.`
+            // "por o sinal" (17/12/2026): o motivo vem com artigo; a frase do desligamento ("recebi …") já o acomoda.
+            ? `Desliguei em ${horaLocalComFuso(anterior.desligadoEm)}${anterior.motivo ? `: recebi ${descreverMotivo(anterior.motivo)}` : ' (motivo não registrado)'}.`
             : `O desligamento anterior não ficou registrado: o processo parou sem passar pelo desligamento normal (estava no ar desde ${horaLocalComFuso(anterior.iniciadoEm)}).`;
-        return `▶️ Voltei (${horaLocalComFuso(agora)}). ${desligou}`;
+        const nadaNoMeio = pedidosNoMeio === 0 ? ' Nenhum pedido ficou pela metade.' : '';
+        return `▶️ Voltei (${horaLocalComFuso(agora)})${fora ? `, depois de ${fora} fora` : ''}. ${desligou}${nadaNoMeio}`;
+    }
+
+    /** Duração entre o desligamento e a volta, em palavras. Relógio que andou para trás (ajuste de hora) = sem duração. */
+    static tempoFora(desligadoEm: Date, agora: Date): string {
+        const ms = agora.getTime() - desligadoEm.getTime();
+        if (!Number.isFinite(ms) || ms < 0) return '';
+        const min = Math.round(ms / 60_000);
+        if (min < 1) return 'menos de 1 min';
+        if (min < 60) return `${min} min`;
+        const h = Math.floor(min / 60), resto = min % 60;
+        return resto ? `${h} h ${resto} min` : `${h} h`;
     }
 
     static avisoDeRetomada(t: TurnoEmAndamento, vaiRetomar: boolean): string {
@@ -260,7 +283,7 @@ export class ReinicioDoProcesso {
 
     static planoDoDesligamento(motivo: string, agora: Date, dono: Destino, turnos: TurnoEmAndamento[]): Aviso[] {
         return ReinicioDoProcesso.porConversa(dono, turnos)
-            .map(({ destino, turnos: daConversa }) => ({ destino, texto: ReinicioDoProcesso.avisoDeDesligamento(motivo, agora, daConversa) }));
+            .map(({ destino, turnos: daConversa }) => ({ destino, texto: ReinicioDoProcesso.avisoDeDesligamento(motivo, agora, daConversa, turnos.length) }));
     }
 
     /** Os avisos da volta e os pedidos a reenviar. Pedido que já era uma retomada é só avisado (proteção contra laço). */
@@ -269,7 +292,7 @@ export class ReinicioDoProcesso {
         const avisos: Aviso[] = [];
         for (const { destino, dono: ehDono, turnos } of ReinicioDoProcesso.porConversa(dono, interrompidos)) {
             const linhas: string[] = [];
-            if (anterior && ehDono) linhas.push(ReinicioDoProcesso.avisoDeVolta(agora, anterior));
+            if (anterior && ehDono) linhas.push(ReinicioDoProcesso.avisoDeVolta(agora, anterior, interrompidos.length));
             for (const t of turnos) linhas.push(ReinicioDoProcesso.avisoDeRetomada(t, t.retomadas < 1));
             if (linhas.length > 0) avisos.push({ destino, texto: linhas.join('\n') });
         }

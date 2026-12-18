@@ -86,7 +86,8 @@ async function main(): Promise<void> {
     const txn = wf.createTransaction('conv-a', 'memory_write', apagar, { workflow: 'memoria', step: 'memory_write', userGoal: 'verificar a memória' });
     const r = await wf.resume(txn.id, 'approved', (n) => ToolRegistry.get(n));
     assert(r?.success === true && !mm.getNode('pref_workspace'), 'o nó foi apagado só depois do "sim"', r);
-    assert(r?.alteracao?.startsWith('Apagou: "Workspace" (context)') === true, 'a execução registra o que apagou, pelo nome', r?.alteracao);
+    // D4 (S533, 18/12/2026): o recibo leva só o nome — sem tipo nem conteúdo. O conteúdo fica no pedido de confirmação.
+    assert(r?.alteracao === 'Apagou: "Workspace"', 'a execução registra o que apagou, pelo nome', r?.alteracao);
     const fakeResume: any = { authManager: { removePending: () => {} }, profileRegistry: { getProfileByCategory: () => undefined } };
     const respostaAprovada: string = await proto.resumeFromWorkflow.call(fakeResume, 'conv-a', r);
     assert(/📝 O que foi alterado neste turno:\n• `Apagou: "Workspace"/.test(respostaAprovada), 'a resposta da aprovação traz o recibo', respostaAprovada);

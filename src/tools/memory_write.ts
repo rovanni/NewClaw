@@ -14,7 +14,7 @@ import { ToolExecutor, ToolResult, ConfirmacaoDoDono } from '../loop/agentLoopTy
 import { MemoryManager, MemoryNode } from '../memory/MemoryManager';
 import type { MemoryFacade } from '../memory/MemoryFacade';
 import { modeloDeEmbedding } from '../memory/EmbeddingService';
-import { isProtectedNode, descreverNo } from '../memory/MemoryFacade';
+import { isProtectedNode, descreverNo, nomeDoNo } from '../memory/MemoryFacade';
 import { errorMessage } from '../shared/errors';
 import type { ExecutionOutcome } from '../memory/ProceduralMemoryService';
 import { classifyDomain, type DomainClassifierLLM } from '../memory/DomainRegistry';
@@ -315,7 +315,7 @@ export class MemoryWriteTool implements ToolExecutor {
             if (domain) this.facade.setNodeDomain(id, domain as string);
             await this.regenerateEmbedding(id, existing);
 
-            return { success: true, output: `✅ Nó "${id}" atualizado (já existia).`, alteracao: `Atualizou: ${descreverNo(existing)}` };
+            return { success: true, output: `✅ Nó "${id}" atualizado (já existia).`, alteracao: `Atualizou: ${nomeDoNo(existing)}` };
         }
 
         const newNode: MemoryNode = { id, type: type as MemoryNode['type'], name, content };
@@ -372,7 +372,7 @@ export class MemoryWriteTool implements ToolExecutor {
             ? ` ⚠️ Já existia um nó parecido: "${parecido.id}" (${parecido.type}, "${parecido.name}"). Se for o MESMO fato, mescle os dois `
               + `(nada se perde): memory_write action="merge" id="${id}" merge_ids=["${parecido.id}"]. Se for outro fato, não faça nada.`
             : '';
-        return { success: true, output: `✅ Nó "${id}" (${type}) criado e auto-conectado ao grafo. Use action=connect para ligações adicionais.${avisoDeParecido}`, alteracao: `Guardou: ${descreverNo(newNode)}` };
+        return { success: true, output: `✅ Nó "${id}" (${type}) criado e auto-conectado ao grafo. Use action=connect para ligações adicionais.${avisoDeParecido}`, alteracao: `Guardou: ${nomeDoNo(newNode)}` };
     }
 
     // ── SIMILARITY CHECK ──────────────────────────────────────
@@ -441,7 +441,7 @@ export class MemoryWriteTool implements ToolExecutor {
         // Force re-indexing so updated content is visible immediately.
         try { this.getCognitiveIndex().getSummaries([id]); } catch { /* non-fatal */ }
 
-        return { success: true, output: `✅ Nó "${id}" atualizado.`, alteracao: `Atualizou: ${descreverNo(node)}` };
+        return { success: true, output: `✅ Nó "${id}" atualizado.`, alteracao: `Atualizou: ${nomeDoNo(node)}` };
     }
 
     // ── CONNECT ────────────────────────────────────────────────
@@ -464,7 +464,7 @@ export class MemoryWriteTool implements ToolExecutor {
         // Generate embedding for from node
         await this.regenerateEmbedding(from, fromNode);
 
-        return { success: true, output: `✅ Conectado: ${from} → [${relation}] → ${to}.`, alteracao: `Ligou "${fromNode.name}" a "${toNode.name}" (${relation})` };
+        return { success: true, output: `✅ Conectado: ${from} → [${relation}] → ${to}.`, alteracao: `Ligou ${nomeDoNo(fromNode)} a ${nomeDoNo(toNode)}` };
     }
 
     // ── DELETE ────────────────────────────────────────────────
@@ -487,7 +487,7 @@ export class MemoryWriteTool implements ToolExecutor {
         const edgeCount = this.facade.countNodeEdges(id as string);
         this.facade.deleteNodeFull(id as string);
 
-        return { success: true, output: `✅ Nó "${id}" (${node.type}/${node.name}) removido com ${edgeCount} conexões.`, alteracao: `Apagou: ${descreverNo(node)}` };
+        return { success: true, output: `✅ Nó "${id}" (${node.type}/${node.name}) removido com ${edgeCount} conexões.`, alteracao: `Apagou: ${nomeDoNo(node)}` };
     }
 
     // ── REINFORCE ─────────────────────────────────────────────

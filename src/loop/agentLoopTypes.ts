@@ -245,7 +245,11 @@ export interface ChannelContext {
      * Nenhuma decisão lê isto — existe para o log do juiz de grounding poder dizer QUAL passo do
      * plano produziu o texto avaliado, sem o AgentLoop precisar conhecer a semântica de goals.
      */
-    goalTrace?: { goalId: string; stepId: string; stepDescription?: string; planGeneration?: number; userRequest?: string };
+    goalTrace?: {
+        goalId: string; stepId: string; stepDescription?: string; planGeneration?: number; userRequest?: string;
+        /** E3/E4 (18/12/2026): a saída deste passo é a resposta que o usuário lê (só entregas depois dele no plano). */
+        respostaFinal?: boolean;
+    };
     /**
      * ADR-050: anota no registro dos turnos em andamento o arquivo que o turno deixou pronto (entrega adiada para o fim do
      * objetivo) ou já entregou. Se um reinício cortar o turno, a retomada recebe isso como fato e entrega em vez de refazer
