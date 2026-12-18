@@ -308,23 +308,25 @@ async function main(): Promise<void> {
 
     console.log('\n=== S533-6 — avisos de reinício ===');
     {
-        const desligou = new Date('2026-12-17T23:32:00-03:00');
-        const voltou = new Date('2026-12-17T23:33:10-03:00');
-        const v = ReinicioDoProcesso.avisoDeVolta(voltou, { iniciadoEm: new Date('2026-12-17T20:00:00-03:00'), desligadoEm: desligou, motivo: 'SIGINT' }, 0);
+        // Hora LOCAL (construtor por campos): o aviso formata na hora desta máquina; um instante fixo em -03:00 dava
+        // 02:32 no CI, que roda em UTC (PR #114, 18/12/2026).
+        const desligou = new Date(2026, 11, 17, 23, 32);
+        const voltou = new Date(2026, 11, 17, 23, 33, 10);
+        const v = ReinicioDoProcesso.avisoDeVolta(voltou, { iniciadoEm: new Date(2026, 11, 17, 20, 0), desligadoEm: desligou, motivo: 'SIGINT' }, 0);
         assert(!/\bpor o\b|\bde o\b/.test(v) && /porque recebi um pedido para desligar \(sinal SIGINT\)\./.test(v), 'sem "por o": "porque recebi um pedido para desligar (sinal SIGINT)"', v);
         // Medição de 18/12: sem parêntese dentro de parêntese, sem data no mesmo dia, o fuso uma vez, no fim.
         assert(v === '▶️ Voltei às 23:33, depois de 1 min fora. Desliguei às 23:32, porque recebi um pedido para desligar (sinal SIGINT). Nenhum pedido ficou pela metade. Horário desta máquina: ' + fusoLocal(voltou) + '.',
             'o aviso de volta inteiro, legível', v);
         assert(!/\([^()]*\(/.test(v) && (v.match(/UTC/g) ?? []).length === 1 && !/2026/.test(v), 'nenhum parêntese aninhado, fuso uma vez, sem data repetida', v);
-        const outroDia = ReinicioDoProcesso.avisoDeVolta(new Date('2026-12-18T08:00:00-03:00'), { iniciadoEm: desligou, desligadoEm: desligou, motivo: 'SIGTERM' }, 0);
+        const outroDia = ReinicioDoProcesso.avisoDeVolta(new Date(2026, 11, 18, 8, 0), { iniciadoEm: desligou, desligadoEm: desligou, motivo: 'SIGTERM' }, 0);
         assert(/^▶️ Voltei às 08:00, depois de 8 h 28 min fora\. Desliguei em 17\/12 às 23:32, porque recebi um pedido para desligar \(sinal SIGTERM\)\./.test(outroDia), 'em outro dia, a data sem o ano', outroDia);
-        assert(quandoParaOUsuario(new Date('2025-12-31T23:40:00-03:00'), voltou) === 'em 31/12/2025 às 23:40', 'em outro ano, com o ano');
+        assert(quandoParaOUsuario(new Date(2025, 11, 31, 23, 40), voltou) === 'em 31/12/2025 às 23:40', 'em outro ano, com o ano');
         const semMotivo = ReinicioDoProcesso.avisoDeVolta(voltou, { iniciadoEm: desligou, desligadoEm: desligou }, 0);
         assert(/\(motivo não registrado\)\./.test(semMotivo), 'sem motivo registrado, diz isso', semMotivo);
         assert(/depois de 1 min fora/.test(v), 'diz o tempo fora', v);
         assert(/Nenhum pedido ficou pela metade\./.test(v), 'diz que nada ficou pela metade', v);
         assert(/pedido para desligar \(sinal SIGINT\)/.test(v), 'S513 preservado: o sinal e o pedido', v);
-        const semRegistroTexto = ReinicioDoProcesso.avisoDeVolta(voltou, { iniciadoEm: new Date('2026-12-17T20:00:00-03:00') }, 0);
+        const semRegistroTexto = ReinicioDoProcesso.avisoDeVolta(voltou, { iniciadoEm: new Date(2026, 11, 17, 20, 0) }, 0);
         assert(/desligamento normal\. Tinha ligado às 20:00\./.test(semRegistroTexto) && !/\([^()]*\(/.test(semRegistroTexto), 'sem registro: quando tinha ligado, sem parêntese aninhado', semRegistroTexto);
         const comPedido = ReinicioDoProcesso.avisoDeVolta(voltou, { iniciadoEm: desligou, desligadoEm: desligou, motivo: 'SIGINT' }, 1);
         assert(!/Nenhum pedido/.test(comPedido), 'com pedido no meio, não diz que nada ficou', comPedido);
