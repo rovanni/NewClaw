@@ -343,10 +343,10 @@ export function buildClassificationMessages(input: string, context?: RouterConte
 - confirmation: explicit yes/proceed/confirm/authorize
 - rejection: explicit no/cancel/stop/abort
 - creation: creating or generating any content — files, slides, HTML, documents, code, presentations, PDFs (a schedule or reminder is not content: see system_operation)
-- information: factual questions, web searches, explanations, definitions
+- information: factual questions, web searches, explanations, definitions; also "how do I…?" questions asking for guidance (e.g. "como faço para…?", "how do I…?", "¿cómo hago para…?"), even about the user's own services, servers or files — the user asks HOW, not for you to do it. If the message also asks you to do it ("faz pra mim", "do it", "hazlo"), it is the category of the action
 - data_analysis: analyzing data, statistics, crypto/market prices, financial data, reports
 - memory_operation: saving facts to or retrieving facts from memory/notes (a reminder at a date/time is a schedule: see system_operation)
-- system_operation: executing commands, running scripts, servers, deployment, infrastructure, SSH, checking/managing local services or user accounts (e.g. emails, inboxes, gmail, git, docker, database); creating, listing, changing or removing schedules, reminders at a date/time and recurring tasks (e.g. "remind me every Monday at 9", "send me X every day at 8:30")
+- system_operation: the user asks you to act (not how to act): executing commands, running scripts, servers, deployment, infrastructure, SSH, checking/managing local services or user accounts (e.g. emails, inboxes, gmail, git, docker, database); creating, listing, changing or removing schedules, reminders at a date/time and recurring tasks (e.g. "remind me every Monday at 9", "send me X every day at 8:30")
 - audio: generating audio, TTS, voice narration
 - vision: analyzing images, screenshots, OCR
 - destructive: deleting files/databases, formatting disks, dangerous system commands

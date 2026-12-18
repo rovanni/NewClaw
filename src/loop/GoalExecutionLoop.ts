@@ -39,7 +39,7 @@ import { GoalEvaluator } from './GoalEvaluator';
 import { RiskAnalyzer } from './RiskAnalyzer';
 import { CapabilityRegistry } from '../core/CapabilityRegistry';
 import { ProactiveRecovery, ToolExecutorLike } from './ProactiveRecovery';
-import { ToolRegistry, producesUserReadableText } from '../core/ToolRegistry';
+import { ToolRegistry, producesUserReadableText, TERMINAL_DELIVERY_TOOLS } from '../core/ToolRegistry';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { CaseMemory } from '../memory/CaseMemory';
 import { OperationalKnowledge, currentPlatform } from '../memory/OperationalKnowledge';
@@ -618,6 +618,14 @@ export class GoalExecutionLoop {
             log.info(`[GoalLoop] successCriteria stored: ${initialCriteria.map(c => `${c.id}(${c.check})`).join(', ')}`);
         }
         this.tracePlan(goal, 'initial', initialPlan, initialCriteria, planResult.successCriteria ?? [], intentCategory);
+
+        // E2 (18/12/2026): a 1ª mensagem sai antes do trabalho, escrita por quem planejou. Sem aviso do planejador, nada sai.
+        // Antes da rejeição do plano sem etapa de resposta (code-review, 18/12): o aviso fala do pedido, não do plano, e com
+        // ele depois o replano deixava o usuário sem mensagem de novo.
+        if (planResult.avisoDeInicio && this.avisarUsuario) {
+            log.info(`[AVISO-DE-INICIO] goal=${goal.id} chars=${planResult.avisoDeInicio.length}`);
+            this.avisarUsuario(goal.sessionKey, planResult.avisoDeInicio, 'progresso').catch(() => { /* aviso nunca derruba o trabalho */ });
+        }
 
         if (this.rejectPlanWithoutAnswerStep(goal, initialPlan, initialCriteria)) {
             this.goalStore.update(goal.id, { successCriteria: initialCriteria, deliveryToolsEverPromised: promisedDeliveryTools });
@@ -3101,12 +3109,16 @@ export class GoalExecutionLoop {
             ? `\n\n[REGRA DE EXECUÇÃO] Esta tarefa exige ação observável com dados reais. Chame obrigatoriamente uma ferramenta (list_workspace, read, exec_command, send_document, etc.) antes de responder. Não descreva o resultado sem executar a ferramenta que o produz.`
             : '';
 
+        const respostaDirective = GoalExecutionLoop.etapaEscreveARespostaFinal(goal.currentPlan ?? [], step)
+            ? GoalExecutionLoop.diretivaDaRespostaFinal(goal.userIntent || goal.objective)
+            : '';
         const stepPromptSemResultados = [
             `[GOAL STEP] ${this.sanitizeStepDescription(step.description)}`,
             `\nContexto do objetivo: ${goal.objective}`,
             focusLine,
             reflectionLine,
             evidenceDirective,
+            respostaDirective,
             cognitiveBlock ? `\n${cognitiveBlock}` : '',
         ].join('');
         // Campanha 09/10/2026: os resultados INTEIROS dos passos anteriores e os passos que ainda virão. Antes, esta
@@ -3145,7 +3157,7 @@ export class GoalExecutionLoop {
         // deferSendDocument só aceita um artefato por caminho único nesta execução.
         const goalChannelContext: ChannelContext = {
             ...channelContext,
-            goalTrace: { goalId: goal.id, stepId: step.id, stepDescription: (step.description ?? '').slice(0, 120), planGeneration: currentGeneration, userRequest: goal.userIntent },
+            goalTrace: { goalId: goal.id, stepId: step.id, stepDescription: (step.description ?? '').slice(0, 120), planGeneration: currentGeneration, userRequest: goal.userIntent, ...(respostaDirective ? { respostaFinal: true } : {}) },
             ferramentasCarregadas: this.ferramentasCarregadasDoGoal(goal.id),
             // ADR-059, incremento 4: o texto das skills que o plano escolheu vai neste passo, sem nova escolha.
             skillsDoObjetivo: this.goalStore.getById(goal.id)?.skillsDoPlano ?? goal.skillsDoPlano ?? [],
@@ -5380,6 +5392,32 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
      *    não foi confirmado) — nunca o texto que o agente pôs no `send_audio`, que nenhum juiz viu.
      * 3. Nada: `undefined` (Nunca Adivinhar) — quem chama decide o que fazer sem resposta de etapa.
      */
+    /**
+     * E3 (18/12/2026): a etapa do agente depois da qual o plano só tem entregas (send_audio/send_document) — a saída dela é a
+     * resposta que o usuário lê (pickBestAvailableContent). Fato estrutural do plano; a descrição da etapa não decide.
+     */
+    static etapaEscreveARespostaFinal(plano: readonly PlanStep[], etapa: PlanStep): boolean {
+        if (etapa.toolName && etapa.toolName !== 'agentloop') return false;
+        const i = plano.findIndex(s => s.id === etapa.id);
+        if (i < 0) return false;
+        return plano.slice(i + 1).every(s => !!s.toolName && TERMINAL_DELIVERY_TOOLS.includes(s.toolName));
+    }
+
+    /**
+     * E3: a instrução da etapa que escreve a resposta final. Caso real (17/12): a pergunta "como faço para…" só foi
+     * respondida no 3º bloco, depois de contagens de conferência ("direto no banco da VM"). O estilo segue as preferências
+     * do usuário; aqui só a ordem e o que fica de fora.
+     */
+    static diretivaDaRespostaFinal(pedido: string, max = 600): string {
+        // Code-review (18/12/2026): corte declarado, com o tamanho (Informação Completa para Decidir: nunca cortar sem dizer).
+        const limpo = pedido.replace(/\s+/g, ' ').trim();
+        const citado = limpo.length > max ? `${limpo.slice(0, max)}…» (pedido cortado aqui: ${max} de ${limpo.length} caracteres)` : `${limpo}»`;
+        return `\n\n[RESPOSTA AO USUÁRIO] O que você escrever nesta etapa é a resposta que o usuário vai ler. Comece respondendo ` +
+            `diretamente ao pedido dele: «${citado}. Depois, só o que ele precisa saber ` +
+            `ou decidir. Detalhes de como você conferiu (comandos, consultas, bancos, hosts, nomes de ferramentas, memória) não ` +
+            `entram, a menos que ele tenha pedido.`;
+    }
+
     static respostaDoObjetivo(goal: Goal, etapaDoAudio?: string, saidasCompletas?: Map<string, string>): string | undefined {
         const geracao = goal.planGeneration ?? 0;
         const daGeracao = [...goal.attempts].reverse().filter(a => (a.planGeneration ?? 0) === geracao);

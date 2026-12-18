@@ -25,7 +25,7 @@ import { MemoryManager, descreverNoDaMemoria } from '../memory/MemoryManager';
 import { SkillLearner } from './SkillLearner';
 import { AgentStateManager } from '../core/AgentStateManager';
 import { extractText } from './ResponseAdapter';
-import { AuthorizationManager, literalNoMarkdown } from './AuthorizationManager';
+import { AuthorizationManager, textoOuLiteral } from './AuthorizationManager';
 import { ProtocolParser } from './ProtocolParser';
 import { createLogger } from '../shared/AppLogger';
 import { intervaloDoRelatoMs, montarRelatoDoTurno } from './relatoDeProgresso';
@@ -48,6 +48,7 @@ import { ModelProfile } from './ModelProfileRegistry';
 import { errorMessage } from '../shared/errors';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import { ObserverValidator, ResponseCommit, EvidenceItem, GroundingState, GroundedClaim, type GroundingTraceContext } from './ObserverValidator';
+import { mascararSegredos } from '../shared/segredos';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
 import type { WorkflowEngine } from './WorkflowEngine';
@@ -106,19 +107,35 @@ export const TOOL_GROUP_REGISTRY: Record<string, string> = {
  * Texto fixo em português: mesmo débito de i18n do Core já declarado em ARCHITECTURE.md ("Gaps
  * conhecidos"); só é usado quando a síntese por LLM, que respeita o idioma, também falhou.
  */
-export function buildInterruptionNotice(
-    cycleHistory: Array<{ tool: string; status: string }>,
-    guardLabel: string,
-): string {
+function resumoPorFerramenta(cycleHistory: Array<{ tool: string; status: string }>): string {
     const porFerramenta = new Map<string, { ok: number; erro: number }>();
     for (const h of cycleHistory) {
         const e = porFerramenta.get(h.tool) ?? { ok: 0, erro: 0 };
         if (h.status === 'success') e.ok++; else e.erro++;
         porFerramenta.set(h.tool, e);
     }
-    const feito = [...porFerramenta.entries()]
+    return [...porFerramenta.entries()]
         .map(([tool, e]) => `${tool} (${e.ok} com sucesso${e.erro > 0 ? `, ${e.erro} com erro` : ''})`)
         .join('; ');
+}
+
+/**
+ * Achado B (18/12/2026): o turno executou ferramentas, as duas sínteses depois da ação vieram vazias e o único texto do
+ * LLM é a narração de antes da ação ("Adicionarei…"). Entregá-la diria no futuro algo que já rodou — sai só o estado
+ * factual, como na interrupção por trava.
+ */
+export function buildNoSynthesisNotice(cycleHistory: Array<{ tool: string; status: string }>): string {
+    const feito = resumoPorFerramenta(cycleHistory);
+    return `Executei as ações, mas não consegui escrever a resposta final. ` +
+        (feito ? `O que rodou: ${feito}. ` : 'Nenhuma ferramenta chegou a ser concluída. ') +
+        `Peça para eu resumir o resultado.`;
+}
+
+export function buildInterruptionNotice(
+    cycleHistory: Array<{ tool: string; status: string }>,
+    guardLabel: string,
+): string {
+    const feito = resumoPorFerramenta(cycleHistory);
     return `Execução interrompida pela trava de segurança (${guardLabel}). ` +
         (feito ? `Até aqui: ${feito}. ` : 'Nenhuma ferramenta chegou a ser concluída. ') +
         `Não foi possível concluir o pedido neste turno — peça para continuar ou reformule.`;
@@ -1126,15 +1143,78 @@ export class AgentLoop {
     }
 
     /**
+     * E4 (18/12/2026): o juiz de qualidade não roda no passo INTERNO de objetivo — a saída não vai ao usuário e os juízes do
+     * goal a julgam. Roda no passo que escreve a resposta final (`goalTrace.respostaFinal`) e quando a resposta parece só
+     * prometer a ação: a guarda de promessa pendente (abaixo) precisa do veredito dele como segundo sinal, e o juiz da etapa
+     * aprova por termos em comum sem chamar o modelo (StepSemanticValidator, hitRate ≥ 0,35).
+     */
+    /**
+     * Achado B (18/12/2026): a resposta do LLM trouxe uma chamada de ferramenta — nativa (`toolCalls`), pelo protocolo
+     * (`tool_call`) ou como ação JSON no texto. Fato de forma: o texto que veio junto é narração de antes da ação.
+     */
+    static respostaVeioComAcao(
+        hasNativeToolCalls: boolean,
+        tipoDoProtocolo: string | undefined,
+        atomicData: { action?: { type?: string; name?: string } } | null | undefined,
+    ): boolean {
+        return hasNativeToolCalls || tipoDoProtocolo === 'tool_call'
+            || (atomicData?.action?.type === 'tool' && !!atomicData?.action?.name);
+    }
+
+    /**
+     * Achado A (medição de 18/12/2026, 4 de 4 execuções): "como faço para adicionar as músicas novas na playlist?" foi
+     * respondido FAZENDO — o agente editou a playlist sem ninguém pedir. O roteador já tinha decidido a pergunta semântica
+     * (`information`: "o usuário pergunta COMO, não pede que você faça"), mas o agente não recebia esse fato. Aqui ele
+     * recebe — evidência do roteador, não bloqueio: as ferramentas continuam lá, e quem decide o que fazer é o agente.
+     * Fora do passo de objetivo (o planejador já decidiu que o passo age) e quando o roteador não tem certeza (< 0.65,
+     * mesmo corte de `buildToolDefs`).
+     */
+    static diretivaDoPedidoDeInformacao(intent: Pick<IntentDecision, 'category' | 'confidence'>, channelContext: ChannelContext | undefined): string {
+        if (intent.category !== 'information' || intent.confidence < 0.65 || channelContext?.goalTrace) return '';
+        return '[PEDIDO DE INFORMAÇÃO] O roteador classificou esta mensagem como pedido de informação ou de orientação ' +
+            '("como faço…?"): o usuário quer saber, não pediu que você faça. Responda com a explicação ou os passos. Pode ler e ' +
+            'consultar o que precisar para responder certo, mas não altere arquivos, serviços nem configurações dele. Se entender ' +
+            'que ele também quer que você faça, pergunte antes de fazer.';
+    }
+
+    static pulaJuizDeQualidade(channelContext: ChannelContext | undefined, response: string): boolean {
+        const g = channelContext?.goalTrace;
+        if (!g || g.respostaFinal) return false;
+        return !(AgentLoop.looksLikePendingActionPromise(response) || AgentLoop.looksLikeUnfulfilledFuturePromise(response));
+    }
+
+    /**
+     * Quais afirmações o juiz de evidência não sustentou, para o `[GROUNDING-TRACE]` da decisão. Antes só iam as contagens, e
+     * um bloqueio com 11 de 12 confirmadas (17/12/2026, +10 min no objetivo) não dava para conferir depois. Trecho curto,
+     * com segredos mascarados: o log já leva o pedido do usuário e a descrição do passo no mesmo registro.
+     */
+    static afirmacoesNaoSustentadasParaOLog(claims: readonly GroundedClaim[], max = 5): Array<{ afirmacao: string; veredito: string; contradicao?: true }> {
+        return claims.filter(c => c.verdict !== 'SUPPORTED').slice(0, max).map(c => {
+            const texto = mascararSegredos(c.claim.replace(/\s+/g, ' ').trim());
+            return {
+                afirmacao: texto.length > 200 ? `${texto.slice(0, 199)}…` : texto,
+                veredito: c.verdict,
+                ...(c.contradicaoApontada ? { contradicao: true as const } : {}),
+            };
+        });
+    }
+
+    /**
      * ADR-028: a resposta com a lista do que as ferramentas mudaram neste turno. Pedido da operadora (23/10/2026): o juiz
      * bloqueou a resposta de um turno que tinha mesclado, atualizado e apagado nós da memória, e ela nunca soube das
      * mudanças. Texto fixo do núcleo em pt-BR (mesmo débito de idioma do relato de progresso, ADR-027).
      */
     static comAlteracoes(texto: string, alteracoes: readonly string[], onde: 'neste turno' | 'neste objetivo' = 'neste turno'): string {
         if (alteracoes.length === 0) return texto;
+        // D4 (18/12/2026): linhas iguais viram uma, com a contagem. Caso real (17/12): 7 linhas, 3 delas o mesmo
+        // "Atualizou". A linha leva só o nome, não o id: dois nós de mesmo nome dão linhas iguais — a contagem mostra que
+        // foram duas alterações, em vez de esconder uma.
+        const vezes = new Map<string, number>();
+        for (const a of alteracoes) vezes.set(a, (vezes.get(a) ?? 0) + 1);
+        const lista = [...vezes].map(([a, n]) => (n > 1 ? `${a} (${n} vezes)` : a));
         const MOSTRAR = 20;
-        const linhas = alteracoes.slice(0, MOSTRAR).map(a => `• ${literalNoMarkdown(a)}`);
-        if (alteracoes.length > MOSTRAR) linhas.push(`• …e mais ${alteracoes.length - MOSTRAR}`);
+        const linhas = lista.slice(0, MOSTRAR).map(a => `• ${textoOuLiteral(a)}`);
+        if (lista.length > MOSTRAR) linhas.push(`• …e mais ${lista.length - MOSTRAR}`);
         return `${texto.trimEnd()}\n\n📝 O que foi alterado ${onde}:\n${linhas.join('\n')}`;
     }
 
@@ -1314,6 +1394,7 @@ export class AgentLoop {
                 signal,
                 // Sprint V6: o julgamento de qualidade vê todas as ferramentas do turno, não só a última.
                 AgentLoop.evidencesFromTrace(trace).map(e => ({ tool: e.tool, input: descreverArgumentos(e.input), output: e.output })),
+                { semJuizDeQualidade: AgentLoop.pulaJuizDeQualidade(channelContext, response) },
             );
 
             log.info(`[${this.ts()}] [COMMIT] Q4 tool=${last.toolName} valid=${commit.valid} risk=${commit.hallucinationRisk.toFixed(2)} blocked=${commit.blocked} ms=${commit.validationMs}`);
@@ -1327,7 +1408,9 @@ export class AgentLoop {
             // ver relatório da S2). Mapear blockReason para um BlockerKind por conveniência
             // seria inventar classificação sem base real — reason (texto livre, já rico)
             // e pattern legado continuam preservando essa informação sem distorção.
-            this.reflectionMemory.record({
+            // E4: sem julgamento não há veredito a registrar — gravar o "aprovado" fixo do pulo como sucesso inflaria a
+            // taxa de acerto da ferramenta que o planejador lê. As falhas do passo continuam registradas pelo goal.
+            if (!commit.juizDeQualidade) this.reflectionMemory.record({
                 traceId: trace.id,
                 conversationId,
                 userInput: userText,
@@ -1449,7 +1532,7 @@ export class AgentLoop {
                         efeitoDoJuiz('resposta_entregue_com_aviso_nao_confirmada', { estado: g.state, sustentadas: supportedClaims.length, total: g.claims.length, naoConfirmadas: naoConfirmadas.length, tentouParcial: false });
                         log.warn(`[${this.ts()}] [GROUNDING] NOT_EVALUABLE sem contradição apontada — entregando COM AVISO, sem parcial (${naoConfirmadas.length} ponto(s) não confirmado(s))`);
                         // A mesma linha de decisão dos outros caminhos: sem ela, a medição do juiz (03–16/11) não contava este.
-                        log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: 'delivered_with_notice', unconfirmed: naoConfirmadas.length, evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 } })}`);
+                        log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: 'delivered_with_notice', unconfirmed: naoConfirmadas.length, naoSustentadas: AgentLoop.afirmacoesNaoSustentadasParaOLog(g.claims), evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 } })}`);
                         return AgentLoop.comAvisoNaoConfirmado(response, naoConfirmadas);
                     }
 
@@ -1492,7 +1575,7 @@ export class AgentLoop {
                         return AgentLoop.comAvisoSemVeredito(response);
                     }
 
-                    log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: supportedClaims.length > 0 ? 'blocked_partial_rejected' : 'blocked_no_supported_claims', evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 } })}`);
+                    log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: supportedClaims.length > 0 ? 'blocked_partial_rejected' : 'blocked_no_supported_claims', evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 }, naoSustentadas: AgentLoop.afirmacoesNaoSustentadasParaOLog(g.claims) })}`);
                     efeitoDoJuiz('resposta_bloqueada', { estado: g.state, sustentadas: supportedClaims.length, total: g.claims.length, tentouParcial: supportedClaims.length > 0 });
                     turnState.groundingBlock = {
                         state: g.state,
@@ -2748,6 +2831,7 @@ export class AgentLoop {
         toolFailureCount: number,
         move: (event: AgentFSMEvent, meta?: Record<string, unknown>) => void,
         requiresReasoning: boolean,
+        lastBestContentAntesDaAcao = false,
     ): Promise<string | ProcessedResult> {
         // Post-loop synthesis
         const executedToolsInLastStep = cycleHistory.length > 0;
@@ -2755,7 +2839,10 @@ export class AgentLoop {
         // construção, a narração de uma ação que NÃO chegou a continuar — nunca uma conclusão.
         // Sem este `!dedupAbort`, a síntese honesta de interrupção (dedupSynthesisBody, abaixo) era
         // pulada sempre que essa narração tinha mais de 100 caracteres.
-        const hasGoodContent = !dedupAbort && lastBestContent && lastBestContent.length > 100;
+        // Achado B (18/12/2026): mesma regra para o texto que acompanhou uma chamada de ferramenta — narração de antes
+        // da ação. Sem o `!lastBestContentAntesDaAcao`, "…Adicionarei as 6 novas músicas:" (208 caracteres) pulava a
+        // síntese e saiu como resposta final, mesmo com o juiz de qualidade reprovando.
+        const hasGoodContent = !dedupAbort && !lastBestContentAntesDaAcao && lastBestContent && lastBestContent.length > 100;
 
         if (executedToolsInLastStep && !hasGoodContent) {
             // Direct delivery bypass for single evidence provider tools (weather, crypto_analysis).
@@ -2935,7 +3022,9 @@ export class AgentLoop {
             log.warn(`[${this.ts()}] [SYNTHESIS] Failed to extract useful text (raw=${rawSynthesis.length}, extracted=${synthesisText?.length || 0})`);
         }
 
-        if (lastBestContent && !dedupAbort) {
+        // Síntese depois da ação falhou: a narração de antes da ação ainda não é a resposta — tenta a síntese de
+        // finalização abaixo; se ela também vier vazia, sai o estado factual (buildNoSynthesisNotice), nunca a narração.
+        if (lastBestContent && !dedupAbort && !lastBestContentAntesDaAcao) {
             move('FINAL_READY', { step: stepCount, reason: 'last_best_content' });
             traceManager.completeTrace(trace, 'completed', lastBestContent);
             this.persistTrace(trace, stepCount, 'completed', lastBestContent, channelContext);
@@ -2982,6 +3071,9 @@ export class AgentLoop {
         if (dedupAbort && (!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?')) {
             log.warn(`[${this.ts()}] [FALLBACK] Turno interrompido por trava (${dedupAbortTool}) e a síntese falhou — relatando só o estado factual`);
             text = buildInterruptionNotice(cycleHistory, dedupAbortTool);
+        } else if ((!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?') && lastBestContentAntesDaAcao && cycleHistory.length > 0) {
+            log.warn(`[${this.ts()}] [FALLBACK] Síntese vazia e o único texto é a narração de antes da ação — relatando só o estado factual`);
+            text = buildNoSynthesisNotice(cycleHistory);
         } else if ((!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?') && lastBestContent) {
             log.warn(`[${this.ts()}] [FALLBACK] Final synthesis empty — using lastBestContent (${lastBestContent.length} chars)`);
             text = lastBestContent;
@@ -4183,6 +4275,11 @@ export class AgentLoop {
         if (reflectionHint) {
             skillContext = skillContext ? `${skillContext}\n\n${reflectionHint}` : reflectionHint;
         }
+        const diretivaDeInformacao = AgentLoop.diretivaDoPedidoDeInformacao(intentDecision, channelContext);
+        // No começo: o bloco [HABILIDADES] é cortado pelo fim quando passa do teto (blocoDeSkillsNoLimite).
+        if (diretivaDeInformacao) {
+            skillContext = skillContext ? `${diretivaDeInformacao}\n\n${skillContext}` : diretivaDeInformacao;
+        }
 
         // ADR-059 (decisão da operadora, 17/12/2026): nenhuma skill entra mais por palavra casada no texto do turno. O agente
         // recebe a lista de títulos (nome + para que serve, descrição cortada e declarada), fixa no começo do contexto, e
@@ -4531,6 +4628,10 @@ export class AgentLoop {
         // já tratado para o DELIVERY-GUARD, ~linha 2564, mas nunca como um envio confirmado).
         const cycleHistory: Array<{ step: number; tool: string; input: string; status: string }> = [];
         let lastBestContent = '';
+        // Achado B (medição de 18/12/2026): o texto que veio na MESMA resposta de uma chamada de ferramenta é narração
+        // de antes da ação ("…Adicionarei as 6 novas músicas à playlist:"), nunca conclusão. É fato de forma (havia
+        // chamada de ferramenta), não de semântica — a síntese depois da ação decide o que dizer.
+        let lastBestContentAntesDaAcao = false;
         let toolFailureCount = 0;
         const usedToolInputs = new Set<string>();
         const usedToolOutputs = new Map<string, string>(); // stores output of first successful call per inputKey
@@ -4769,6 +4870,7 @@ export class AgentLoop {
             const isDegenerated = structured?.metadata?.degenerated === true;
             if (finalText.length > 0 && !isProtocolViolation && !isDegenerated) {
                 lastBestContent = finalText;
+                lastBestContentAntesDaAcao = AgentLoop.respostaVeioComAcao(hasNativeToolCalls, structured?.type, atomicData);
             }
 
             if (isDegenerated) {
@@ -4803,12 +4905,19 @@ export class AgentLoop {
 
                 // Generic signal 2: model received 2 recovery prompts and still didn't produce JSON.
                 // Accept best available content rather than spinning indefinitely.
-                if (consecutiveNonProgressSteps >= 2 && lastBestContent.length > 0) {
+                if (consecutiveNonProgressSteps >= 2 && lastBestContent.length > 0 && !lastBestContentAntesDaAcao) {
                     log.info(`[${this.ts()}] [PROTOCOL-EXIT] ${consecutiveNonProgressSteps} non-progress steps → using best content (len=${lastBestContent.length})`);
                     move('FINAL_READY', { step: stepCount, reason: 'non_progress_limit' });
                     traceManager.completeTrace(trace, 'completed', lastBestContent);
                     this.persistTrace(trace, stepCount, 'completed', lastBestContent, channelContext);
                     return { text: lastBestContent };
+                }
+                // Achado B, code-review (18/12/2026): o único texto é a narração de antes da ação. Sem esta saída, as respostas
+                // vazias seguintes não trocam a flag e o laço gastava os passos restantes só com o prompt de recuperação. A
+                // síntese depois do laço (runSynthesisAndFallbackPhase) já trata esse caso.
+                if (consecutiveNonProgressSteps >= 2 && lastBestContentAntesDaAcao) {
+                    log.info(`[${this.ts()}] [PROTOCOL-EXIT] ${consecutiveNonProgressSteps} non-progress steps e só há narração de antes da ação → síntese`);
+                    break;
                 }
 
                 if (consecutiveNonProgressSteps >= 2 && isDegenerated) {
@@ -4917,7 +5026,7 @@ export class AgentLoop {
         return await this.runSynthesisAndFallbackPhase(
             conversationId, userText, cycleHistory, loopMessages, lastBestContent, dedupAbort,
             dedupAbortTool, chatProfile, turnSignal, trace, channelContext, stepCount, maxSteps,
-            toolFailureCount, move, intentDecision.requiresReasoning,
+            toolFailureCount, move, intentDecision.requiresReasoning, lastBestContentAntesDaAcao,
         );
 
         } catch (fsmError) {

@@ -245,7 +245,8 @@ console.log('\n=== S175-5 — D2 presente estruturalmente em buildResult() ===')
         "o gate permite step 'agentloop' (já sintetizado) ou tool na allowlist — nunca tool arbitrária",
     );
     assert(
-        /import \{ ToolRegistry, producesUserReadableText \} from '\.\.\/core\/ToolRegistry';/.test(SOURCE) && !/DIRECT_DELIVERABLE_TOOLS\.includes/.test(SOURCE),
+        // S533: o mesmo import traz também TERMINAL_DELIVERY_TOOLS (E3); a regra continua vindo só do ToolRegistry.
+        /import \{ ToolRegistry, producesUserReadableText(, [A-Z_]+)* \} from '\.\.\/core\/ToolRegistry';/.test(SOURCE) && !/DIRECT_DELIVERABLE_TOOLS\.includes/.test(SOURCE),
         'GoalExecutionLoop consome a regra de core/ToolRegistry (producesUserReadableText) — sem cópia local da allowlist',
     );
     // Fonte única de fato: só uma declaração de DIRECT_DELIVERABLE_TOOLS em todo o repo (guarda

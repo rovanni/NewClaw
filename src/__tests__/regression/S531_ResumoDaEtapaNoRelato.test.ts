@@ -70,6 +70,27 @@ async function main(): Promise<void> {
         assert(rotuloDaEtapa(longo, [longo]).length === 140, 'resumo longo cortado em 140 (com reticências)');
     }
 
+    console.log('\n=== S531.2b — resumo com ponto final não sai com pontuação dobrada (validação real, 18/12/2026) ===');
+    {
+        // Caso real (Qwen4, instância isolada): "Concluído desde o último aviso: Verificar se já existem …; Conferir quais
+        // músicas existem na pasta das novidades.." e "▶ Agora: Adicionar cada música nova à sua playlist Favoritas..".
+        const agora = Date.now();
+        const goal: any = {
+            currentPlan: [
+                { id: 'a', description: 'x', resumoParaOUsuario: 'Verificar a playlist Favoritas.', status: 'completed', executedAt: agora - 30_000 },
+                { id: 'b', description: 'x', resumoParaOUsuario: 'Conferir as músicas novas.', status: 'completed', executedAt: agora - 20_000 },
+                { id: 'c', description: 'x', resumoParaOUsuario: 'Adicionar cada música à playlist;', status: 'pending' },
+            ],
+            attempts: [],
+        };
+        const texto = montarRelatoDeProgresso(goal, agora - 5 * 60_000, agora - 60_000, agora);
+        assert(!/\.\.|;\.|\.;/.test(texto), 'nenhum ".." nem ";." no relato', texto);
+        assert(/: Verificar a playlist Favoritas; Conferir as músicas novas\.\n/.test(texto), 'concluídos: o ponto só no fim da frase', texto);
+        assert(/▶ Agora: Adicionar cada música à playlist\.\n/.test(texto), 'agora: a pontuação do resumo dá lugar à da frase', texto);
+        const reticencias: any = { id: 'r', description: 'x', resumoParaOUsuario: 'Conferir uma por uma...', status: 'pending' };
+        assert(rotuloDaEtapa(reticencias, [reticencias]) === 'Conferir uma por uma...', 'reticências não são ponto final: ficam');
+    }
+
     console.log('\n=== S531.3 — a novidade do relato segue o resumo: mesmo passo, mesmo rótulo, sem repetir aviso ===');
     {
         const agora = Date.now();

@@ -15,10 +15,21 @@ const log = createLogger('AuthorizationManager');
 /**
  * ADR-028: texto com dado do usuário (conteúdo de nó) entre crases, como o comando do exec_command — `*` e `_` do conteúdo
  * não viram formatação no Telegram. Crase interna vira aspa simples (fecharia o trecho). Usado no pedido de confirmação e
- * no recibo "O que foi alterado" (`AgentLoop.comAlteracoes`).
+ * no recibo "O que foi alterado" (`AgentLoop.comAlteracoes`, por `textoOuLiteral`: só a linha com caractere de formatação).
  */
 export function literalNoMarkdown(s: string): string {
     return `\`${s.replace(/`/g, "'")}\``;
+}
+
+/**
+ * Medição da etapa 1 (18/12/2026): o recibo saía todo entre crases e, no Telegram, cada linha virava fonte de código —
+ * estranho para quem é leigo. As crases só protegem contra caractere que algum canal converte em formatação ou markup
+ * (`*` `_` `~` crase `[` `]` `<` `>` `&`): sem nenhum deles, a linha sai como texto; com algum, entre crases como antes.
+ * Fato de forma (quais caracteres há), não de sentido.
+ */
+const CARACTERE_DE_FORMATACAO = /[*_~`[\]<>&]/;
+export function textoOuLiteral(s: string): string {
+    return CARACTERE_DE_FORMATACAO.test(s) ? literalNoMarkdown(s) : s;
 }
 
 export interface PendingAction {

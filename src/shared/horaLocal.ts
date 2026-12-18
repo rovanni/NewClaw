@@ -21,6 +21,21 @@ export function horaLocalComFuso(d: Date): string {
     return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())} (${fusoLocal(d)})`;
 }
 
+/**
+ * Para o usuário ler, num aviso (medição de 18/12/2026: "02:00 (UTC-03:00)" dentro de outro parêntese, e a data repetida
+ * em cada hora). Com a preposição: "às 02:00" no mesmo dia de `referencia`, "em 17/12 às 23:40" em outro dia do mesmo
+ * ano, "em 31/12/2025 às 23:40" em outro ano. Sem o fuso: quem escreve o aviso o diz uma vez (`fusoLocal`).
+ */
+export function quandoParaOUsuario(d: Date, referencia: Date): string {
+    // Code-review (18/12/2026): o aviso diz o fuso de `referencia` uma vez; uma hora em outro deslocamento (horário de verão
+    // trocou entre as duas) leva o próprio, senão ficaria dita no fuso errado.
+    const hora = `${p(d.getHours())}:${p(d.getMinutes())}${fusoLocal(d) !== fusoLocal(referencia) ? ` (${fusoLocal(d)})` : ''}`;
+    const mesmoDia = d.getFullYear() === referencia.getFullYear() && d.getMonth() === referencia.getMonth() && d.getDate() === referencia.getDate();
+    if (mesmoDia) return `às ${hora}`;
+    const data = d.getFullYear() === referencia.getFullYear() ? `${p(d.getDate())}/${p(d.getMonth() + 1)}` : `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`;
+    return `em ${data} às ${hora}`;
+}
+
 const DIAS_DA_SEMANA = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
 
 /** Linha de contexto para o planejador: o instante atual, com dia da semana, data ISO e fuso. */

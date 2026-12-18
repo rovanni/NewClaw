@@ -25,14 +25,44 @@ export function campoDoResumoParaOUsuario(idioma: string = process.env.APP_LANG 
 }
 
 /**
+ * E2 (18/12/2026) — o aviso de início do objetivo, escrito por quem planejou: o mesmo instrumento do resumo da etapa, um
+ * campo do JSON do plano. Caso real (17/12): a 1ª mensagem do objetivo só saiu aos 5 min, com o relato de progresso.
+ */
+export function campoDoAvisoDeInicio(idioma: string = process.env.APP_LANG || 'pt-BR'): string {
+    return `"avisoDeInicio": "uma ou duas frases curtas para o usuário leigo, no idioma ${idioma}, ditas antes de começar: o que ` +
+        `você vai fazer para atender o pedido — sem nome de ferramenta, comando, host, caminho, credencial ou instrução interna ` +
+        `(ex.: Vou conferir as músicas novas e a playlist no servidor de música. Te aviso do andamento.)"`;
+}
+
+/** O texto do aviso de início, ou undefined quando o planejador não escreveu (nada é inventado no lugar). */
+export function textoDoAvisoDeInicio(aviso: unknown, max = 400): string | undefined {
+    // Mascara ANTES de cortar: o corte no meio de um segredo deixaria o começo dele em claro (a máscara troca o valor inteiro).
+    const texto = typeof aviso === 'string' ? mascararSegredos(aviso.replace(/\s+/g, ' ').trim()) : '';
+    if (!texto) return undefined;
+    return texto.length > max ? `${texto.slice(0, max - 1)}…` : texto;
+}
+
+/**
  * Como o usuário vê uma etapa no relato (S531, D2): o resumo que quem planejou escreveu para ele. A `description` é instrução
  * para o executor (caso real, 17/12/2026: "Health-check da <vm> via SSH (alias <vm>, nunca o hostname)…" chegou ao Telegram)
  * e nunca é mostrada. Sem resumo, só a posição — "etapa N de M": um fato, sem adivinhar o que a etapa faz.
  */
 export function rotuloDaEtapa(etapa: PlanStep, plano: readonly PlanStep[], max = 140): string {
-    const resumo = typeof etapa.resumoParaOUsuario === 'string' ? etapa.resumoParaOUsuario.replace(/\s+/g, ' ').trim() : '';
+    // O rótulo entra no meio de uma frase do relato, que já põe a pontuação ("…: A; B." / "▶ Agora: A."). O ponto final que o
+    // planejador escreve no resumo saía dobrado ("Conferir as músicas.." — validação real, 18/12/2026). As reticências ficam.
+    const resumo = typeof etapa.resumoParaOUsuario === 'string'
+        ? etapa.resumoParaOUsuario.replace(/\s+/g, ' ').trim().replace(/(?<!\.)\.$|[;,:]+$/, '').trim()
+        : '';
     if (resumo) return mascararSegredos(resumo.length > max ? `${resumo.slice(0, max - 1)}…` : resumo);
     return `etapa ${plano.findIndex(s => s.id === etapa.id) + 1} de ${plano.length}`;
+}
+
+/**
+ * Ponto final, só se a frase ainda não termina em pontuação de fim (code-review, 18/12/2026: o resumo da etapa pode
+ * terminar em "?" ou "!", e o relato saía "…responde?.").
+ */
+export function fecharFrase(frase: string): string {
+    return /[.?!…]$/.test(frase) ? frase : `${frase}.`;
 }
 
 /**
@@ -47,9 +77,9 @@ export function montarRelatoDeProgresso(goal: Goal, inicioMs: number, desde: num
     const atual = goal.currentPlan.find(s => s.status === 'pending' || s.status === 'executing');
     const linhas = [`⏳ Ainda estou trabalhando no seu pedido (há ${minutos} min).`];
     linhas.push(concluidos.length
-        ? `✔ Concluído desde o último aviso: ${concluidos.slice(0, 4).join('; ')}${concluidos.length > 4 ? ` (+${concluidos.length - 4})` : ''}.`
+        ? fecharFrase(`✔ Concluído desde o último aviso: ${concluidos.slice(0, 4).join('; ')}${concluidos.length > 4 ? ` (+${concluidos.length - 4})` : ''}`)
         : '✔ Nenhum passo novo concluído desde o último aviso.');
-    if (atual) linhas.push(`▶ Agora: ${rotuloDaEtapa(atual, goal.currentPlan)}.`);
+    if (atual) linhas.push(fecharFrase(`▶ Agora: ${rotuloDaEtapa(atual, goal.currentPlan)}`));
     linhas.push('Para interromper, envie /cancelar.');
     return linhas.join('\n');
 }
@@ -88,7 +118,12 @@ function coletarConcluidosDesde(goal: Goal, desde: number): string[] {
     for (const s of goal.currentPlan) if (s.status === 'completed' && (s.executedAt ?? 0) >= desde) anotar(s);
     for (const a of goal.attempts ?? []) {
         if (a.result === 'failure' || a.executedAt < desde) continue;
-        anotar(porId.get(a.planStepId));
+        // A tentativa só vale quando a etapa terminou de fato: depois de um 'partial' a etapa volta a pendente e é repetida
+        // (handlePartialOutcome), e o relato a dava como concluída e como "▶ Agora" ao mesmo tempo (rodada com o Qwen4,
+        // 18/12/2026: "✔ Concluído…: Anotar a lição técnica…" e "▶ Agora: Anotar a lição técnica…").
+        const etapa = porId.get(a.planStepId);
+        if (etapa?.status !== 'completed') continue;
+        anotar(etapa);
     }
     return concluidos;
 }
