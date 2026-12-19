@@ -267,6 +267,12 @@ export interface ChatFallbackOptions {
      * ADR-024: limite de tokens de SAÍDA (raciocínio + resposta) enviado ao PRÓPRIO provedor (Ollama: `num_predict`;
      * OpenAI-compatível: `max_tokens`) — o modelo para sozinho, sem relógio. Medido: o Ollama Cloud respeita (16/10/2026,
      * done_reason=length; o raciocínio consome o limite). Ausente = sem limite (comportamento anterior).
+     *
+     * ADR-027, revisão 2 (18/12/2026): chamada que TRABALHA (juiz, agente, planejador) não manda teto de saída — só para por
+     * silêncio ou pela janela de contexto. Os juízes mandavam o orçamento medido; no objetivo da Selic (VPS) o juiz final
+     * gastou o teto inteiro raciocinando, duas vezes, e ficou sem veredito. Único uso que fica: a sonda de velocidade
+     * (`ProviderFactory.medirVelocidadeDosModelos`), cuja resposta é descartada — ela só mede tokens/s. `S541` reprova
+     * qualquer outro uso em `src/`.
      */
     limiteDeSaidaTokens?: number;
     /**

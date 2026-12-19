@@ -265,9 +265,13 @@ export class ValidationEngine {
             // ADR-024/027: o prazo da vez (fatia) NÃO corta um modelo que AINDA ESTÁ GERANDO — reteste do GenOffice (16/10/2026):
             // juiz cortado aos 59 s com 2,3 mil tokens porque a nuvem estava lenta (~40 tok/s, contra 238 medidos). No prazo, olha
             // a telemetria AO VIVO: chegou pedaço dentro da janela de silêncio (silencioDoModeloMs) → confere de novo a cada 2 s, sem teto de duração
-            // (ADR-027: o orçamento em tokens e o teto do objetivo deixaram de cortar; o limite de tokens continua indo ao
-            // provedor, que para sozinho). Em silêncio na fatia, é travamento: corta. Sem telemetria ao vivo (provedor sem
-            // streaming), não há sinal de progresso: corta no prazo como antes, e o teto abaixo é o do provedor sem streaming.
+            // (ADR-027: o orçamento em tokens e o teto do objetivo deixaram de cortar). Em silêncio na fatia, é travamento:
+            // corta. Sem telemetria ao vivo (provedor sem streaming), não há sinal de progresso: corta no prazo como antes, e
+            // o teto abaixo é o do provedor sem streaming.
+            // ADR-027, revisão 2 (18/12/2026): o orçamento medido em tokens também NÃO vai mais ao provedor como teto de saída
+            // (`num_predict`/`max_tokens`). Caso real (VPS, objetivo da Selic): o juiz final gastou os 22.511 tokens do teto
+            // raciocinando, duas vezes, sem escrever o veredito; sem veredito o objetivo replanejou e refez o trabalho. O
+            // orçamento continua dando o prazo da fatia; o limite de tamanho que sobra é a janela de contexto do modelo.
             const tetoDaChamada = Math.max(fatia, tetoDoPerfilAuxiliar('validacao'));
             const tentativasAntes = telemetria.attempts.length;
             let continuouGerando = false;
@@ -291,7 +295,7 @@ export class ValidationEngine {
             try {
                 resultado = await this.providerFactory.chatWithFallback(
                     [{ role: 'user', content: prompt }], undefined, undefined, tetoDaChamada, combinarSinais(opcoes.signal, ctrl.signal), modelo || undefined,
-                    { reasoningIntensive: modos[i] === 'livre', raciocinio: modos[i], saidaJson: true, limiteDeSaidaTokens: medidoDoModo?.tokens, prazoDaVezMs: fatia, diag: { component: 'ValidationEngine', role: 'validator', phase: d.tipo, goalId: opcoes.goalId }, telemetry: telemetria },
+                    { reasoningIntensive: modos[i] === 'livre', raciocinio: modos[i], saidaJson: true, prazoDaVezMs: fatia, diag: { component: 'ValidationEngine', role: 'validator', phase: d.tipo, goalId: opcoes.goalId }, telemetry: telemetria },
                 );
             } catch (err) {
                 // Falha de infraestrutura (rede, provedor): não diz nada sobre o modo — não pune o perfil nem tenta o outro.

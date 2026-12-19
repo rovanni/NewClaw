@@ -339,7 +339,8 @@ export class ProviderFactory {
         const vel = medidorDoProcesso.velocidade(nome, m);
         if (!vel.geracao) return null;
         // Sem histórico próprio neste tipo, quem pede usa o ponto de partida declarado (ADR-024, decisão 2) — os juízes não
-        // pedem (o orçamento deles também vira limite de tokens no provedor, e um número de outro modelo poderia cortar).
+        // pedem. O motivo original (o orçamento deles virava limite de tokens no provedor, e um número de outro modelo poderia
+        // cortar) saiu com a ADR-027, revisão 2 (18/12/2026): hoje o orçamento do juiz só dá o prazo da fatia.
         const historico = medidorDoProcesso.orcamento(nome, m, tipo);
         const partida = !historico && opcoes?.pontoDePartida ? pontoDePartidaEmTokens(tipo) : undefined;
         const orc = historico ?? (partida ? { tokens: partida, amostras: 0 } : null);
@@ -367,6 +368,9 @@ export class ProviderFactory {
                 const r = await this.chatWithFallback([{ role: 'user', content: 'Responda apenas: ok' }], undefined, undefined, 300_000,
                     // 128 tokens: com 32, um modelo que raciocina antes de responder gastava tudo pensando e a chamada terminava
                     // sem conteúdo (validação real, 21/10/2026, modelo local) — a velocidade saía, mas de uma amostra pequena.
+                    // ADR-027, revisão 2 (18/12/2026): é o ÚNICO teto de saída que fica. A sonda não trabalha para ninguém: a
+                    // resposta é descartada e o produto é a velocidade (tokens ÷ tempo do servidor), que 128 tokens já medem.
+                    // Sem teto, um modelo que raciocina gastaria a cota da nuvem pensando sobre "ok" a cada modelo novo.
                     undefined, modelo, { diag: { component: 'MedicaoDeVelocidade', role: 'sonda' }, limiteDeSaidaTokens: 128 });
                 const v = medidorDoProcesso.velocidade(modelo, 'padrao');
                 // A sonda que FALHOU diz o que o provedor respondeu — antes dizia "o provedor não informou os tempos" também
@@ -476,6 +480,10 @@ export class ProviderFactory {
         // (mesma entrada, mesmo limite) tende a cortar de novo — Windows, 25/10: o juiz cortou em 32.700 tokens na
         // tentativa, na repetição e na refação sem streaming, ~6 min por pedido. Em sombra por padrão (registra e mede o
         // que a repetição rende); com CORTE_PELO_LIMITE_SEM_REPETIR=1, não repete nem refaz sem streaming.
+        // Medido na sombra (VPS, 04/11–18/12/2026): de 27 pedidos cortados, a repetição deu resposta em 16 e a refação sem
+        // streaming em 6; só 5 ficaram sem nada — a regra nova perderia 22 respostas, por isso segue desligada. Naquele
+        // período só os juízes e a sonda de velocidade mandavam teto. Desde a ADR-027, revisão 2, os juízes não mandam mais:
+        // o corte só pode vir da sonda (128 tokens) ou da janela de contexto (`num_ctx`).
         let cortePeloLimiteEm: number | undefined;
         // O servidor respondeu 404 (modelo não encontrado nele) em TODA tentativa por streaming: a refação sem streaming pede o
         // mesmo modelo ao mesmo servidor e recebe o mesmo 404 (produção Windows, 11/12/2026: modelo com a ficha e sem os
