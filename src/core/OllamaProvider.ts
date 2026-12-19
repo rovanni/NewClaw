@@ -222,7 +222,8 @@ export class OllamaProvider implements ILLMProvider {
      *   - CONNECTION_TIMEOUT (150–300 s, pelo tamanho do prompt): nenhum pedaço desde o início (leitura do prompt);
      *   - ACTIVITY_TIMEOUT (`silencioDoModeloMs`, padrão 90 s): nenhum pedaço desde o último.
      * O prazo de quem chama (`customTimeoutMs`) não corta mais: o `ProviderFactory` sabe que este provedor vigia o silêncio
-     * (`vigiaSilencio`). Quem limita uma geração longa é o tamanho (`limiteDeSaida` → `num_predict`), o "Parar" e o `/cancelar`.
+     * (`vigiaSilencio`). Quem limita uma geração longa é a janela de contexto (`num_ctx`), o "Parar" e o `/cancelar`.
+     * `limiteDeSaida` → `num_predict` só chega da sonda de velocidade (ADR-027, revisão 2: chamada que trabalha não tem teto).
      *
      * Handles partial buffers (lines broken between chunks).
      */

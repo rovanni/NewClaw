@@ -8,10 +8,11 @@
  * 238 medidos). O relógio cortou um modelo que trabalhava.
  *
  * ADR-027 (23/10/2026): também o orçamento em tokens e o teto do objetivo deixaram de cortar quem gera — só o silêncio corta.
- * O limite de tokens continua indo ao provedor (o modelo para sozinho). CI Windows, 22/10: o antigo S431-3 media esse corte.
+ * CI Windows, 22/10: o antigo S431-3 media esse corte. ADR-027, revisão 2 (18/12/2026): o orçamento também deixou de ir ao
+ * provedor como teto de saída — o juiz final do objetivo da Selic (VPS) gastou o teto raciocinando e ficou sem veredito.
  *
  * REGRESSÃO SE: um modelo gerando for cortado no prazo da vez, pelo orçamento de tokens ou por um teto de objetivo; um modelo
- * PARADO (sem pedaços) não for cortado; ou o limite de tokens deixar de chegar ao provedor.
+ * PARADO (sem pedaços) não for cortado; ou o orçamento voltar a ir ao provedor como teto de saída.
  *
  * Execução: npx ts-node src/__tests__/regression/S431_JuizNaoCortaQuemGera.test.ts
  */
@@ -82,7 +83,7 @@ async function main(): Promise<void> {
     const r3 = await julgar({ geraPorMs: 3000, respondeEmMs: 3000, intervaloMs: 10, medido: { modelo: 'm', tokens: 50, prazoMs: 1000, amostras: 9, geracao: 100 } });
     const ms3 = Date.now() - t0;
     assert(r3.semVeredito === false && r3.desfecho === 'veredito', `deu veredito em ${ms3} ms — ~300 pedaços, acima dos 50 do orçamento (antes: cortado no prazo)`, r3.desfecho);
-    assert(limitesRecebidos[0] === 50, 'o limite de tokens do orçamento chega ao provedor (quem para é o modelo, não o relógio)', limitesRecebidos);
+    assert(limitesRecebidos.length === 1 && limitesRecebidos[0] === undefined, 'o orçamento de 50 tokens NÃO vai ao provedor como teto de saída (ADR-027, revisão 2)', limitesRecebidos);
 
     console.log('\n=== S431-4 — ADR-027: nenhum teto de objetivo no motor ===');
     const motor = fs.readFileSync(path.join(process.cwd(), 'src', 'validation', 'ValidationEngine.ts'), 'utf-8');

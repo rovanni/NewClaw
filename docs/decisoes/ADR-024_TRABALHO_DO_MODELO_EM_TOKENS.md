@@ -84,7 +84,8 @@ nuvem ou local, entra na mesma média (`ProviderFactory.getBudgetAuxiliar` → `
    A latência típica por provedor deixa de ser usada para orçamento.
 2. **Orçamento de trabalho em tokens por tipo de chamada** (cada juiz, agente, planejador), aprendido do que aquele modelo
    gastou naquele tipo quando deu certo (percentil alto + folga). Sem histórico, vale um ponto de partida declarado, medido
-   nos casos acima. O teto de geração vai ao provedor (`num_predict`/`max_tokens`).
+   nos casos acima. O teto de geração vai ao provedor (`num_predict`/`max_tokens`). **Revisto em 18/12/2026 (ADR-027,
+   revisão 2):** o teto saiu; o orçamento só dá o prazo. Um juiz gastou o teto inteiro raciocinando e ficou sem veredito.
 3. **Progresso = tokens saindo** (ADR-023 aplicada à conexão com o modelo). A espera pelo primeiro token é
    `tokens do prompt ÷ leitura medida + folga`. Depois disso, o corte só acontece por inatividade (nenhum token pela
    tolerância) ou pelo teto de tokens.
@@ -117,12 +118,12 @@ A operadora autorizou seguir; tudo é incremental e reversível, e nenhuma etapa
 | Etapa | O que mudou | Cobertura | Como reverter |
 |---|---|---|---|
 | 1 — medição (sombra) | `medidorDeTrabalho.ts`. Velocidade por **modelo + modo**; tokens por tipo de chamada; linha `[TOKENS-SOMBRA]` em toda chamada (entrada, raciocínio≈, resposta≈, fonte servidor/estimado, "teria cortado" × "relógio cortou"); `data/medicao-de-tokens.json` | S422 | não muda comportamento |
-| 3 — juízes | `ProviderFactory.orcamentoPeloTrabalho`: p95 × 1,5 dos tokens do que concluiu ÷ velocidade medida × 1,25 + 5 s, com teto no que resta ao objetivo. O juiz só **estende** o prazo, e o limite de tokens vai ao provedor (`num_predict` / `max_tokens`). Sem histórico (< 5 conclusões): prazo de sempre | S423 | reverter o commit; sem histórico não age |
+| 3 — juízes | `ProviderFactory.orcamentoPeloTrabalho`: p95 × 1,5 dos tokens do que concluiu ÷ velocidade medida × 1,25 + 5 s, com teto no que resta ao objetivo. O juiz só **estende** o prazo, e o limite de tokens vai ao provedor (`num_predict` / `max_tokens`) — **o limite saiu em 18/12/2026 (ADR-027, revisão 2)**: o juiz final do objetivo da Selic (VPS) gastou os 22,5 mil tokens do teto raciocinando, duas vezes, sem veredito. Sem histórico (< 5 conclusões): prazo de sempre | S423 | reverter o commit; sem histórico não age |
 | 4 — modo pelo custo | Entre modos confiáveis, o mais barato em tokens. **Em sombra** (`[JUIZ-MODO-SOMBRA]`); age só com `JUIZ_MODO_PELO_CUSTO=1` | S424 | desligado por padrão |
 | 5 — agente | O prazo da chamada do agente também estende pelo trabalho medido; **sem** limite de tokens (a saída do agente varia demais) | S425 | reverter o commit |
 | 6 — limites globais | `LIMITE_DO_OBJETIVO_MIN` (padrão 30). Modo experimental `LIMITE_DO_OBJETIVO_COMO_AVISO=1`: avisa e prorroga até `LIMITE_DURO_DO_OBJETIVO_MIN` (padrão 3×). O teto dos comandos acompanha a prorrogação. **Substituída pela ADR-027 (23/10/2026):** o objetivo não tem mais relógio; o modo aviso e o limite duro saíram | S426 (reescrito) | — |
 | 1 (complemento, 21/10) — medição no compatível com OpenAI | `OpenAIProvider` entrega à telemetria `usage` e `timings` do llama-server (tokens lidos agora = `prompt_n`, sem o cache). Antes, a velocidade dos modelos locais nunca era medida — a etapa 5 nunca agia para eles | S440 | reverter o commit |
-| 5 (complemento, 21/10) — ponto de partida (decisão 2) | Sem histórico do modelo no tipo, o agente e o classificador de objetivos usam um ponto de partida declarado em tokens (`medidorDeTrabalho.pontoDePartidaEmTokens`: p95 medido na produção × folga). Só estende; os juízes não usam (o orçamento deles vira limite de tokens). Quebra a armadilha "cortado sempre → nunca conclui → nunca forma orçamento". Validado no modelo local real: agente 210 s → 828 s, resposta entregue após 733 s de geração | S440 | reverter o commit |
+| 5 (complemento, 21/10) — ponto de partida (decisão 2) | Sem histórico do modelo no tipo, o agente e o classificador de objetivos usam um ponto de partida declarado em tokens (`medidorDeTrabalho.pontoDePartidaEmTokens`: p95 medido na produção × folga). Só estende; os juízes não usam (o orçamento deles vira limite de tokens — motivo que saiu com a ADR-027, revisão 2, de 18/12/2026; a escolha não foi revista). Quebra a armadilha "cortado sempre → nunca conclui → nunca forma orçamento". Validado no modelo local real: agente 210 s → 828 s, resposta entregue após 733 s de geração | S440 | reverter o commit |
 
 **Achado na etapa 6.** Os "10 min do turno" **não cortam trabalho**. O chat web já é assíncrono: responde 202 e entrega a
 resposta depois. Os 10 min só valem para a rota de aprovação de ação perigosa (`dashboard/routes/chat.ts`). O único corte

@@ -2,13 +2,15 @@
 /**
  * TESTE DE REGRESSÃO — S423
  * ADR-024, etapa 3: o prazo do juiz vem do TRABALHO medido (tokens que aquele tipo custa a ESTE modelo neste modo ÷ a
- * velocidade MEDIDA dele) e o limite de tokens vai ao próprio provedor. Só ESTENDE — nunca corta antes do que cortava.
+ * velocidade MEDIDA dele). Só ESTENDE — nunca corta antes do que cortava. ADR-027, revisão 2 (18/12/2026): o orçamento NÃO
+ * vai mais ao provedor como teto de saída (o juiz final do objetivo da Selic gastou o teto inteiro raciocinando, sem veredito).
  *
  * ORIGEM: 16/10/2026 — o juiz de risco que a nuvem "perdeu" (cortado aos 70 s) concluiu no modelo local com 8,6 mil tokens a
  * ~38 tokens/s (232 s). Histórico de produção: a maioria dos cortes do relógio caberia no orçamento por tokens.
  *
  * REGRESSÃO SE: sem histórico o comportamento mudar; com histórico, o prazo de um modelo lento continuar o de um rápido;
- * o limite de tokens não chegar ao provedor; o prazo voltar a ter teto do objetivo (ADR-027: não há mais); ou o prazo encurtar.
+ * o orçamento voltar a ir ao provedor como teto de saída; o prazo voltar a ter teto do objetivo (ADR-027: não há mais); ou o
+ * prazo encurtar.
  *
  * Execução: npx ts-node src/__tests__/regression/S423_JuizPrazoPeloTrabalhoMedido.test.ts
  */
@@ -48,13 +50,13 @@ async function main(): Promise<void> {
         assert(r.orcamentoMs === 1000, 'orçamento registrado = o de sempre', r.orcamentoMs);
     }
 
-    console.log('\n=== S423-2 — modelo lento com custo medido: o prazo vem do trabalho e o limite vai ao provedor ===');
+    console.log('\n=== S423-2 — modelo lento com custo medido: o prazo vem do trabalho, e nenhum teto vai ao provedor ===');
     {
         const chamadas: Array<{ modo: string; fatia: number; limite?: number }> = [];
         const medido = (modo: string) => modo === 'livre' ? { modelo: 'bonsai', tokens: 12900, prazoMs: 240_000, amostras: 8, geracao: 38 } : null;
         const r = await new ValidationEngine(fabrica(medido, chamadas), registro, () => 'bonsai', new PerfilDoJuiz()).validar(tipo, entradas);
         assert(chamadas[0].modo === 'livre' && chamadas[0].fatia >= 240_000 * 0.99, `o modo medido recebe o tempo que o trabalho dele precisa (${chamadas[0].fatia} ms ≥ 240 s), não 1 s`, chamadas[0]);
-        assert(chamadas[0].limite === 12900, 'o limite de tokens medido vai ao provedor (o modelo para sozinho, sem relógio)', chamadas[0]);
+        assert(chamadas[0].limite === undefined, 'o orçamento medido NÃO vira teto de saída no provedor (ADR-027, revisão 2)', chamadas[0]);
         assert((r.orcamentoMs ?? 0) >= 240_000, 'o orçamento registrado reflete o trabalho medido', r.orcamentoMs);
     }
 
@@ -84,7 +86,7 @@ async function main(): Promise<void> {
         assert(!/prazoDoTurno|GOAL_LIMITS/.test(srcPf), 'orcamentoPeloTrabalho não tem teto do objetivo');
     }
 
-    console.log('\n=== S423-5 — fiação: o limite chega aos provedores ===');
+    console.log('\n=== S423-5 — fiação: o limite chega aos provedores (hoje só a sonda de velocidade o usa — S541) ===');
     {
         const fs = require('fs') as typeof import('fs');
         const path = require('path') as typeof import('path');

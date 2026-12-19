@@ -299,6 +299,7 @@ Quando o objetivo exige criar um artefato extenso (apresentação, relatório, H
      Step 2: {sem toolName} "Gere o HTML completo dos slides de Scrum com Reveal.js usando os dados pesquisados acima"
      Step 3: send_document (entregar)
   → O AgentLoop tem acesso ao output de web_search/read e produzirá o artefato real — você não pode pré-gerar isso no JSON do plano.
+  → É um caso da regra VALOR QUE OUTRO PASSO VAI TRAZER (abaixo), que vale para qualquer argumento.
   → Qualquer write step com content curto ou placeholder será BLOQUEADO automaticamente pelo sistema.
 
 CRIAÇÃO DE CONTEÚDO — regras para steps com "write" (conteúdo ESTÁTICO, não depende de pesquisa):
@@ -322,7 +323,9 @@ ${roadmapAdjustmentInstruction}
 ARGS OBRIGATÓRIOS POR FERRAMENTA:
 ${buildRequiredArgsReference()}
 
-${buildBatchCollectionBlock()}`.trim();
+${buildBatchCollectionBlock()}
+
+${regraDoValorQueOutroPassoTraz()}`.trim();
 }
 
 // ARCH-025: os dois blocos abaixo eram copiados à mão em buildPlanPrompt() e buildReplanPrompt()
@@ -355,6 +358,21 @@ function buildBatchCollectionBlock(): string {
   1. memory_search — verifique o que já está salvo sobre esses itens.
   2. Sem toolName (AgentLoop): inclua na description a lista COMPLETA de itens e instrua explicitamente a iterar sobre todos. Ex: "busque crypto_analysis para BTC, ETH, SOL, River, ZEC e Pi individualmente e consolide os resultados".
 - O AgentLoop executará a iteração completa automaticamente — não limite a lista.`;
+}
+
+/**
+ * Nunca Adivinhar no plano. Objetivo da Selic (VPS, 18/12/2026): o plano saiu com step_1 `web_search` "taxa Selic hoje" e
+ * step_3 `exec_command` "python3 simulacao_selic_40anos.py 15.0 12.0 10.0" — o 15% foi escrito pelo planejador ANTES da
+ * busca, que trouxe 13,75%. O replano seguinte reaproveitou o 15% da saída do step_3, o juiz reprovou o número central e só
+ * a terceira geração do plano acertou. A regra de omitir `toolName` já existia, mas só para conteúdo extenso; aqui vale
+ * para todo argumento que vem de outro passo. Texto num lugar só, usado pelo plano e pelo replano (`S542`).
+ */
+function regraDoValorQueOutroPassoTraz(): string {
+    return `VALOR QUE OUTRO PASSO VAI TRAZER — nunca escreva no plano um dado que ainda não foi observado:
+- Se um argumento depende do resultado de um passo anterior (o número, a data ou a taxa que uma busca vai trazer; o caminho ou o nome que um comando vai descobrir; o conteúdo gerado com os dados pesquisados), você ainda não tem esse valor ao escrever o plano. Um valor escrito agora é palpite, e os passos seguintes o tratariam como fato.
+- O passo que usa esse valor fica SEM toolName e SEM toolArgs, e a description diz de qual passo vem o valor. O AgentLoop executa esse passo em runtime, com o resultado observado dos passos anteriores.
+- Exemplo ("quanto rende um aporte mensal à Selic?"): step_1 web_search "taxa Selic atual"; step_2 write de um script que recebe a taxa pela linha de comando (conteúdo estático, pode ir completo); step_3 {sem toolName} "Rode o script do step_2 com a taxa encontrada no step_1".
+- Valor já observado — no pedido do usuário, no CONTEXTO ou na saída de um passo que o buscou — pode ir fixo.`;
 }
 
 // Campanha A (S-A1): projeção factual do histórico do goal para o replan.
@@ -723,6 +741,8 @@ REFERÊNCIA DE ARGS OBRIGATÓRIOS:
 ${buildRequiredArgsReference()}
 
 ${buildBatchCollectionBlock()}
+
+${regraDoValorQueOutroPassoTraz()}
 
 REGRAS CRÍTICAS para blocker 'environment_limit':
 - Se o blocker mencionar PEP 668 ou 'externally-managed':
@@ -1377,7 +1397,9 @@ Decomponha em 2-3 steps executáveis. Responda APENAS com JSON válido (sem mark
 Regras:
 - Use EXATAMENTE os nomes de ferramenta listados acima
 - Para arquivos grandes use exec_command com Python/sed em vez de read+write
-- O step final deve ser send_document quando o resultado for um arquivo`.trim();
+- O step final deve ser send_document quando o resultado for um arquivo
+
+${regraDoValorQueOutroPassoTraz()}`.trim();
     }
 
     private async retryWithMinimalPrompt(goal: Goal, context: 'plan' | 'replan'): Promise<PlanResult | null> {
