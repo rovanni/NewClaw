@@ -82,7 +82,28 @@ const NOS_DO_SISTEMA_PARA_A_PESSOA: Readonly<Record<string, { nome: string; comA
     // Também criados na instalação; o `_` do nome punha a linha do recibo entre crases.
     system_reflection: { nome: 'as anotações do sistema', comA: 'às anotações do sistema' },
     agent_state: { nome: 'o estado do assistente', comA: 'ao estado do assistente' },
+    // Nó de memória sobre a pasta, não a pasta: "Apagou: a pasta de trabalho" diria que a pasta sumiu (S448).
+    pref_workspace: { nome: 'a anotação da pasta de trabalho', comA: 'à anotação da pasta de trabalho' },
+    // Rodada 5 com o Qwen4 (18/12/2026): `Ligou "…" a "Infraestrutura"` — hubs que o `MemoryCurator` cria para
+    // agrupar nós soltos, e os domínios do `DomainRegistry`. Também do sistema; a pessoa nunca criou nenhum deles.
+    // O S540 confere que todo nó de id fixo criado pelo sistema está nesta tabela.
+    ctx_daily_memory: { nome: 'o diário da memória', comA: 'ao diário da memória' },
+    ctx_system_memory: { nome: 'a memória do sistema', comA: 'à memória do sistema' },
+    ctx_infrastructure: { nome: 'as anotações de infraestrutura', comA: 'às anotações de infraestrutura' },
+    domain_identidade: { nome: 'o assunto Identidade', comA: 'ao assunto Identidade' },
+    domain_docencia: { nome: 'o assunto Docência', comA: 'ao assunto Docência' },
+    domain_projetos: { nome: 'o assunto Projetos', comA: 'ao assunto Projetos' },
+    domain_cripto: { nome: 'o assunto Criptomoedas', comA: 'ao assunto Criptomoedas' },
+    domain_clima: { nome: 'o assunto Clima', comA: 'ao assunto Clima' },
+    domain_infra: { nome: 'o assunto Infraestrutura', comA: 'ao assunto Infraestrutura' },
+    domain_agenda: { nome: 'o assunto Agenda', comA: 'ao assunto Agenda' },
+    domain_skills: { nome: 'o assunto Habilidades do assistente', comA: 'ao assunto Habilidades do assistente' },
+    domain_preferencias: { nome: 'o assunto Preferências', comA: 'ao assunto Preferências' },
+    domain_social: { nome: 'o assunto Vida social', comA: 'ao assunto Vida social' },
 };
+
+/** Ids da tabela acima — para o S540 conferir que ela cobre todo nó de id fixo que o sistema cria. */
+export const IDS_DOS_NOS_DO_SISTEMA: ReadonlySet<string> = new Set(Object.keys(NOS_DO_SISTEMA_PARA_A_PESSOA));
 
 export interface EdgeRow {
     from_node: string;

@@ -124,7 +124,7 @@ async function main(): Promise<void> {
         goalStore.update(criado.id, { marcoIniciadoEm: 5678 });
         assert(goalStore.getById(criado.id)?.marcoIniciadoEm === 5678, 'update grava o início do marco');
         const loopSrc = fs.readFileSync(path.join(__dirname, '../../loop/GoalExecutionLoop.ts'), 'utf-8');
-        assert(/currentMilestoneIndex: nextIndex,\s*currentPlan: \[\],\s*marcoIniciadoEm: Date\.now\(\),/.test(loopSrc), 'a troca de marco marca o início do marco novo');
+        assert(/currentMilestoneIndex: nextIndex,\s*currentPlan: enviosDoMarcoConcluido,\s*marcoIniciadoEm: Date\.now\(\),/.test(loopSrc), 'a troca de marco marca o início do marco novo');
     }
 
     console.log(`\n${'─'.repeat(60)}`);

@@ -195,24 +195,24 @@ async function main(): Promise<void> {
             crit(AUTO_DELIVERY_CRITERION_IDS.send_document, { check: 'tool_succeeded', status: 'met' } as Partial<SuccessCriterion>),
         ];
         const novos = [crit('c1', { value: 'relatorio.pdf' })];
-        const replano = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, novos, 'replano');
+        const replano = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, novos, 'replano', []);
         assert(ids(replano) === `${AUTO_DELIVERY_CRITERION_IDS.response_produced}:,c1:relatorio.pdf`,
             'replano com critérios: o c1 novo entra no lugar do velho, c2 velho sai, contrato de resposta fica, entrega é refeita depois', ids(replano));
-        const semNovos = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, [], 'replano');
+        const semNovos = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, [], 'replano', []);
         assert(ids(semNovos) === `c1:relatorio.html,c2:c2.txt,${AUTO_DELIVERY_CRITERION_IDS.response_produced}:`,
             'replano sem critérios: ficam os de antes (menos os de entrega)', ids(semNovos));
-        const marco = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, [], 'marco_novo');
+        const marco = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, [], 'marco_novo', []);
         assert(ids(marco) === `${AUTO_DELIVERY_CRITERION_IDS.response_produced}:`,
             'marco novo sem critérios: os do marco concluído saem', ids(marco));
-        const marcoComNovos = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, [crit('c1', { value: 'testes.txt' })], 'marco_novo');
+        const marcoComNovos = GoalExecutionLoop.criteriosDoPlanoNovo(anteriores, [crit('c1', { value: 'testes.txt' })], 'marco_novo', []);
         assert(ids(marcoComNovos) === `${AUTO_DELIVERY_CRITERION_IDS.response_produced}:,c1:testes.txt` && marcoComNovos[1].status === 'pending',
             'marco novo com critérios: só os dele, pendentes', ids(marcoComNovos));
 
         const fs = require('fs'); const path = require('path');
         const loopSrc: string = fs.readFileSync(path.join(__dirname, '../../loop/GoalExecutionLoop.ts'), 'utf-8');
-        assert(/GoalExecutionLoop\.criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'replano'\)/.test(loopSrc),
+        assert(/GoalExecutionLoop\.criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'replano', finalPlan\)/.test(loopSrc),
             'o replano compõe pelo mesmo caminho');
-        assert(/criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'marco_novo'\)/.test(loopSrc)
+        assert(/criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'marco_novo', initialPlan\)/.test(loopSrc)
             && /successCriteria: criteriosDoMarco,/.test(loopSrc),
             'a troca de marco grava os critérios do marco novo');
     }

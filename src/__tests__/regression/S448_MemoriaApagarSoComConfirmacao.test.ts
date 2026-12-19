@@ -87,10 +87,11 @@ async function main(): Promise<void> {
     const r = await wf.resume(txn.id, 'approved', (n) => ToolRegistry.get(n));
     assert(r?.success === true && !mm.getNode('pref_workspace'), 'o nó foi apagado só depois do "sim"', r);
     // D4 (S533, 18/12/2026): o recibo leva só o nome — sem tipo nem conteúdo. O conteúdo fica no pedido de confirmação.
-    assert(r?.alteracao === 'Apagou: "Workspace"', 'a execução registra o que apagou, pelo nome', r?.alteracao);
+    // pref_workspace é nó do sistema (criado na instalação): sai pelo que é, sem dizer que a pasta sumiu (S540, 18/12/2026).
+    assert(r?.alteracao === 'Apagou: a anotação da pasta de trabalho', 'a execução registra o que apagou, pelo que é', r?.alteracao);
     const fakeResume: any = { authManager: { removePending: () => {} }, profileRegistry: { getProfileByCategory: () => undefined } };
     const respostaAprovada: string = await proto.resumeFromWorkflow.call(fakeResume, 'conv-a', r);
-    assert(/📝 O que foi alterado neste turno:\n• Apagou: "Workspace"/.test(respostaAprovada), 'a resposta da aprovação traz o recibo', respostaAprovada);
+    assert(/📝 O que foi alterado neste turno:\n• Apagou: a anotação da pasta de trabalho/.test(respostaAprovada), 'a resposta da aprovação traz o recibo', respostaAprovada);
     const recusa = wf.createTransaction('conv-a', 'memory_write', mesclar, { workflow: 'memoria', step: 'memory_write', userGoal: 'x' });
     await wf.resume(recusa.id, 'rejected', (n) => ToolRegistry.get(n));
     assert(!!mm.getNode('slides_b'), 'recusado: nada sai');

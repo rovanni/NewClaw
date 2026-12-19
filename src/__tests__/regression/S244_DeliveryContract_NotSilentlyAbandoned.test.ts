@@ -214,15 +214,15 @@ console.log('\n=== S244-7 — Fix presente estruturalmente: GoalExecutionLoop.ts
         check: 'delivery_not_silently_abandoned',
     } as SuccessCriterion;
     for (const quando of ['replano', 'marco_novo'] as const) {
-        const novos = GoalExecutionLoop.criteriosDoPlanoNovo([gate], [], quando);
+        const novos = GoalExecutionLoop.criteriosDoPlanoNovo([gate], [], quando, []);
         assert(
             !novos.some(c => c.id === AUTO_DELIVERY_CRITERION_IDS.delivery_not_abandoned),
             `${quando}: o critério de abandono anterior sai antes do merge — recalculado, não acumulado`,
         );
     }
     assert(
-        /criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'replano'\)/.test(source)
-            && /criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'marco_novo'\)/.test(source),
+        /criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'replano', finalPlan\)/.test(source)
+            && /criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'marco_novo', initialPlan\)/.test(source),
         'replan e troca de marco montam os critérios por criteriosDoPlanoNovo',
     );
 }
