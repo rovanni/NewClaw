@@ -112,7 +112,13 @@ export interface ToolDefinition {
 
 export type FallbackReason = 'timeout' | 'error' | 'empty_response' | 'streaming_failed' | 'cancelled'
     /** Nenhum provider aceitou a tentativa: circuito aberto após falhas de conexão consecutivas. */
-    | 'unavailable';
+    | 'unavailable'
+    /**
+     * O provedor recusou por limite de uso: respondeu HTTP 429 (Too Many Requests) — direto, ou foi o 429 que abriu o circuito.
+     * Decidido pelo status HTTP, nunca pelo texto. Produção, 14/12/2026: a cota de sessão do Ollama Cloud acabou e a usuária
+     * recebeu "Todos os providers estão temporariamente indisponíveis", sem saber que era o limite.
+     */
+    | 'usage_limit';
 
 export interface AttemptInfo {
     provider: string;
@@ -120,6 +126,10 @@ export interface AttemptInfo {
     duration: number;
     status: 'success' | 'timeout' | 'error' | 'empty' | 'cancelled';
     errorMessage?: string;
+    /** Status HTTP da resposta de erro, quando o provedor o informou como campo (`httpStatus` do erro). */
+    httpStatus?: number;
+    /** O que o servidor explicou no corpo da resposta de erro, nas palavras dele (ex.: qual limite de uso). */
+    explicacaoDoServidor?: string;
 }
 
 export interface LLMResult {

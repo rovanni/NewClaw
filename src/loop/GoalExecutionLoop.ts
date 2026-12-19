@@ -2944,10 +2944,16 @@ export class GoalExecutionLoop {
             kind: 'environment_limit',
             toolName: step.toolName,
             description: `O provedor de LLM não respondeu ao step '${(step.description ?? '').split(' [')[0].slice(0, 100)}' (${failure.status}${failure.reason ? `, ${failure.reason}` : ''})${repeated ? ' pela segunda vez seguida' : ''}.`,
-            userSummary: failure.status === 'timeout'
-                ? 'O modelo de linguagem demorou demais para responder.'
-                : 'O modelo de linguagem não respondeu (serviço indisponível ou limite de uso atingido).',
-            suggestedActions: ['Tentar de novo quando o provedor de LLM voltar a responder'],
+            // 'usage_limit' é o fato do ProviderFactory (HTTP 429), não interpretação deste texto: aí a causa é dita sem "ou".
+            userSummary: failure.reason === 'usage_limit'
+                ? 'O provedor de LLM recusou o pedido por limite de uso (HTTP 429) — o modelo não respondeu.'
+                : failure.status === 'timeout'
+                    ? 'O modelo de linguagem demorou demais para responder.'
+                    : 'O modelo de linguagem não respondeu (serviço indisponível ou limite de uso atingido).',
+            ...(failure.reason === 'usage_limit' ? { alerta: 'LIMITE DE USO DO PROVEDOR DE IA ATINGIDO' } : {}),
+            suggestedActions: [failure.reason === 'usage_limit'
+                ? 'Tentar de novo quando o limite de uso do provedor de LLM renovar'
+                : 'Tentar de novo quando o provedor de LLM voltar a responder'],
             detectedAt: Date.now(),
         };
 

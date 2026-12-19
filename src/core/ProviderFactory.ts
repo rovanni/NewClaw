@@ -130,6 +130,12 @@ export class ProviderFactory {
     private customConfigs: Map<string, CustomProviderConfig> = new Map();
     private defaultProvider: string;
     public readonly circuitBreakers: typeof circuitRegistry;
+    /**
+     * Provedores cuja última tentativa terminou em HTTP 429 (limite de uso), com a explicação do servidor. Quando o circuito
+     * abre, a chamada seguinte não chega ao provedor — sem isto, a causa (o limite) se perdia e a usuária lia "indisponível"
+     * (produção, 14/12/2026). Sai do mapa no primeiro sucesso ou na primeira falha que não seja 429.
+     */
+    private readonly limiteDeUsoAtingido = new Map<string, { explicacaoDoServidor?: string }>();
     // Credenciais guardadas para criar instâncias per-model sem mutar o provider compartilhado
     private creds: {
         geminiKey?: string;
@@ -226,6 +232,18 @@ export class ProviderFactory {
         return nome
             ? `O provedor "${nome}" não está configurado (falta a chave ou o cadastro). Configure-o no painel em Modelos.`
             : 'Nenhum provedor de IA foi escolhido. Escolha o provedor e o modelo no painel em Modelos.';
+    }
+
+    /**
+     * Texto ao usuário quando o provedor recusou por limite de uso (HTTP 429). Começa pelo ícone de atenção e diz o limite com
+     * todas as letras; a explicação é a do próprio servidor (qual limite, onde ver), sem segredos. Não diz quando o limite
+     * renova: o NewClaw não sabe — quem sabe é o servidor, e a explicação dele, quando houver, vai junto.
+     */
+    static mensagemLimiteDeUso(nome: string, explicacaoDoServidor?: string): string {
+        // 429 é "Too Many Requests": pode ser a cota da conta ou o ritmo de pedidos — qual dos dois, só a explicação do servidor diz.
+        return `⚠️ **Limite de uso do provedor "${nome}" atingido** (HTTP 429): o provedor recusou o pedido. `
+            + 'Enquanto o limite valer, os pedidos ao modelo vão falhar.'
+            + (explicacaoDoServidor ? ` Resposta do provedor: ${mascararSegredos(explicacaoDoServidor).slice(0, 300)}` : '');
     }
 
     /** Texto ao usuário quando o provedor existe mas nenhum modelo foi escolhido para ele. */
@@ -529,6 +547,14 @@ export class ProviderFactory {
 
         if (activeProviders.length === 0) {
             log.error(`[${requestId}] ALL_PROVIDERS_CIRCUIT_OPEN — no provider available`);
+            // O circuito abriu pelo 429 (limite de uso): a causa é o limite, não "indisponível". Só quando TODO provedor da
+            // chamada tem o 429 como última falha registrada — com um só sem esse fato, não se afirma o limite.
+            const comLimite = providerOrder.filter(name => this.limiteDeUsoAtingido.has(name));
+            if (comLimite.length === providerOrder.length) {
+                const limite = ProviderFactory.mensagemLimiteDeUso(comLimite[0], this.limiteDeUsoAtingido.get(comLimite[0])?.explicacaoDoServidor);
+                log.error(`[${requestId}] [LIMITE-DE-USO] circuito aberto pelo HTTP 429 em [${comLimite.join(',')}]`);
+                return { status: 'error' as const, content: limite, fallbackReason: 'usage_limit' as FallbackReason, fallbackMessage: limite, attempts: attemptLog };
+            }
             // Sem `fallbackMessage`, o AgentLoop (`response.fallbackMessage || 'Erro ao processar...'`)
             // descartava este texto e o usuário recebia só o genérico — visto em 23/09/2026, com o
             // Ollama parado após o reboot: turno respondido com "Erro ao processar sua mensagem.",
@@ -736,6 +762,7 @@ export class ProviderFactory {
                         // alimenta a latência típica do provedor, de onde saem os orçamentos das
                         // chamadas auxiliares (ver getBudgetAuxiliar em shared/auxTimeout.ts).
                         this.circuitBreakers.getOrCreate({ name: providerName }).recordSuccess(duration);
+                        this.limiteDeUsoAtingido.delete(providerName);
                         log.info(`[${attemptId}] SUCCESS content=${result.content.length}chars thinking=${(result.thinking || '').length}chars toolCalls=${result.toolCalls?.length || 0} duration=${duration}ms`);
                         sombraDoCorteDeuResposta('a repetição');
                         return {
@@ -806,13 +833,22 @@ export class ProviderFactory {
                         errorMessage(error)?.includes('Empty response from stream'));
 
                     log.warn(`[${attemptId}] FAILED ${errorMessage(error)} duration=${duration}ms retryable=${isRetryable && attempt < MAX_RETRIES}${prazoDestaTentativa ? ' reason=caller_deadline' : ''}`);
+                    const httpStatus = (error as { httpStatus?: unknown })?.httpStatus;
+                    const explicacaoDoServidor = (error as { explicacaoDoServidor?: unknown })?.explicacaoDoServidor;
                     attemptLog.push({
                         provider: providerName,
                         model: modelUsed,
                         duration,
                         status: isTimeout ? 'timeout' : 'error',
-                        errorMessage: errorMessage(error)
+                        errorMessage: errorMessage(error),
+                        ...(typeof httpStatus === 'number' ? { httpStatus } : {}),
+                        ...(typeof explicacaoDoServidor === 'string' ? { explicacaoDoServidor } : {}),
                     });
+                    if (httpStatus === 429) {
+                        this.limiteDeUsoAtingido.set(providerName, typeof explicacaoDoServidor === 'string' ? { explicacaoDoServidor } : {});
+                    } else {
+                        this.limiteDeUsoAtingido.delete(providerName);
+                    }
 
                     if (tentativaTele) Object.assign(tentativaTele, { status: (isTimeout || prazoDestaTentativa) ? 'timeout' : 'error', errorMessage: errorMessage(error), durationMs: duration });
                     this.registrarFalhaSeForAvaria(providerName, errorMessage(error));
@@ -840,7 +876,12 @@ export class ProviderFactory {
         if (modeloNaoEncontrado && podeTentarNaoStreaming) {
             log.info(`[${requestId}] O servidor respondeu 404 em todas as tentativas — sem refação sem streaming (mesmo modelo, mesmo servidor)`);
         }
-        if (!prazoEsgotado && !semRefacaoPeloCorte && !modeloNaoEncontrado && podeTentarNaoStreaming && attemptLog.every(a => a.status === 'timeout' || a.status === 'error')) {
+        // 429 na última tentativa: o limite é da conta, não do transporte — a refação sem streaming iria à mesma conta.
+        const limiteDeUso = attemptLog[attemptLog.length - 1]?.httpStatus === 429;
+        if (limiteDeUso && podeTentarNaoStreaming) {
+            log.info(`[${requestId}] O servidor respondeu 429 (limite de uso) — sem refação sem streaming (mesma conta)`);
+        }
+        if (!prazoEsgotado && !semRefacaoPeloCorte && !modeloNaoEncontrado && !limiteDeUso && podeTentarNaoStreaming && attemptLog.every(a => a.status === 'timeout' || a.status === 'error')) {
             const sharedOllama = this.providers.get('ollama');
             // O fallback sem streaming respeita o MODELO que o chamador pediu, como o streaming já respeita
             // (linha do `getProviderWithModel` acima). Antes ele usava a instância compartilhada, com o modelo
@@ -888,7 +929,13 @@ export class ProviderFactory {
                         };
                     }
                 } catch (fallbackErr) {
-                    attemptLog.push({ provider: 'ollama', model: 'non-streaming-fallback', duration: Date.now() - startTime, status: 'error', errorMessage: errorMessage(fallbackErr) });
+                    const httpStatus = (fallbackErr as { httpStatus?: unknown })?.httpStatus;
+                    const explicacaoDoServidor = (fallbackErr as { explicacaoDoServidor?: unknown })?.explicacaoDoServidor;
+                    attemptLog.push({
+                        provider: 'ollama', model: 'non-streaming-fallback', duration: Date.now() - startTime, status: 'error', errorMessage: errorMessage(fallbackErr),
+                        ...(typeof httpStatus === 'number' ? { httpStatus } : {}),
+                        ...(typeof explicacaoDoServidor === 'string' ? { explicacaoDoServidor } : {}),
+                    });
                 }
             }
         }
@@ -899,6 +946,14 @@ export class ProviderFactory {
         log.error(`[${requestId}] EXHAUSTED attempts=${attemptLog.length}`);
         if (cortePeloLimiteEm !== undefined && !naoRepetirCorte) {
             log.info(`[${requestId}] [CORTE-LIMITE-SOMBRA] nada deu resposta depois do corte — a regra nova pouparia ${Date.now() - cortePeloLimiteEm} ms`);
+        }
+
+        // Última tentativa recusada por limite de uso (HTTP 429): a mensagem diz o limite com todas as letras.
+        const ultimaTentativa = attemptLog[attemptLog.length - 1];
+        if (ultimaTentativa?.httpStatus === 429) {
+            log.error(`[${requestId}] [LIMITE-DE-USO] '${ultimaTentativa.provider}' respondeu HTTP 429`);
+            const limite = ProviderFactory.mensagemLimiteDeUso(ultimaTentativa.provider, ultimaTentativa.explicacaoDoServidor);
+            return { status: 'error', content: '', toolCalls: undefined, fallbackReason: 'usage_limit', fallbackMessage: limite, attempts: attemptLog };
         }
 
         // `fallbackMessage` fixa em português mantém o débito de i18n do Core já declarado em `ARCHITECTURE.md`

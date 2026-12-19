@@ -70,6 +70,13 @@ export interface GoalBlocker {
      * Único consumidor: `GracefulDeliveryOrchestrator.buildFailureMessage()` ("O que faltou").
      */
     userSummary?: string;
+    /**
+     * Manchete de atenção para o topo da mensagem de falha (com ⚠️), quando quem registrou o bloqueio tem um fato
+     * estruturado que o usuário precisa ver antes de tudo — hoje, o limite de uso do provedor (HTTP 429; produção,
+     * 14/12/2026: a usuária recebeu duas falhas sem perceber que era o limite). Único consumidor:
+     * `GracefulDeliveryOrchestrator.buildFailureMessage()`.
+     */
+    alerta?: string;
     /** Ações sugeridas — GoalPlanner usa isso como input para replan */
     suggestedActions: string[];
     detectedAt: number;
