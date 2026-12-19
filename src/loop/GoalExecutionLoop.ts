@@ -1658,7 +1658,9 @@ export class GoalExecutionLoop {
             // ainda pendentes. Rodada 5 com o Qwen4 (18/12/2026): o plano zerado apagava o send_document adiado do marco
             // concluído (os adiados só rodam no fim do objetivo); de 3 arquivos pedidos, a pessoa recebeu 1 e a resposta
             // dizia 3. Mesmo mecanismo do replano (issue 065f).
-            const enviosDoMarcoConcluido = GoalExecutionLoop.pendingDeferredSends(goal.currentPlan, [], goal.sentArtifacts ?? []);
+            // O marco de origem vai junto: o arquivo do marco concluído não pode fechar o marco novo pelo atalho de disco.
+            const enviosDoMarcoConcluido = GoalExecutionLoop.pendingDeferredSends(goal.currentPlan, [], goal.sentArtifacts ?? [])
+                .map(s => ({ ...s, levadoDoMarco: s.levadoDoMarco ?? (goal.currentMilestoneIndex ?? 0) }));
             this.goalStore.update(goal.id, {
                 currentMilestoneIndex: nextIndex,
                 currentPlan: enviosDoMarcoConcluido,
@@ -3833,7 +3835,12 @@ export class GoalExecutionLoop {
             .map(a => {
                 const completa = state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
                 let args = '';
-                try { args = JSON.stringify(a.args ?? {}); } catch { /* sem args */ }
+                // O conteúdo de um `write` é o arquivo inteiro: o validador já lê o arquivo do disco (bloco de artefatos), e
+                // repeti-lo aqui tirava espaço das saídas (code-review de 18/12/2026). Fica o tamanho, como fato.
+                const argsVistos = a.toolName === 'write' && typeof a.args?.['content'] === 'string'
+                    ? { ...a.args, content: `[conteúdo gravado: ${(a.args['content'] as string).length} caracteres]` }
+                    : a.args;
+                try { args = JSON.stringify(argsVistos ?? {}); } catch { /* sem args */ }
                 return { a, texto: completa ?? a.output ?? '', soTrecho: completa === undefined, args: args && args !== '{}' ? args : '' };
             });
         const CABECALHO_POR_ITEM = 120;
@@ -4579,7 +4586,9 @@ export class GoalExecutionLoop {
                     // e cai para o caminho normal (LLM validator) — mais conservador do que o
                     // necessário no caso raro de um blocker não relacionado ao artefato, mas nunca
                     // erra para o lado de pular uma reprovação semântica real.
-                    const pendingSendSteps = this.getPendingSteps(goal.currentPlan, 'send_document');
+                    // Envio levado de um marco concluído (S540) fica de fora: o arquivo é do marco anterior e não prova o
+                    // trabalho do atual. Sem envio do próprio marco, o atalho não vale e o juiz decide (code-review 18/12/2026).
+                    const pendingSendSteps = this.getPendingSteps(goal.currentPlan, 'send_document').filter(s => s.levadoDoMarco === undefined);
                     const hasPriorBlocker = goal.blockers.length > 0;
                     // Quando este goal executou com sucesso uma tool produtora de artefato
                     // (ex: exec_command/ssh_exec/write), um arquivo antigo no workspace cujo

@@ -22,6 +22,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as os from 'node:os';
 import { nomeDoNo, IDS_DOS_NOS_DO_SISTEMA, PROTECTED_NODE_IDS } from '../../memory/MemoryFacade';
 import { DOMAIN_DEFINITIONS } from '../../memory/DomainRegistry';
 import Database from 'better-sqlite3';
@@ -133,6 +134,22 @@ async function main(): Promise<void> {
             goal2, { achieved: true }, 1, 0, undefined, { saidasCompletas: [] }, { channel: 'test', chatId: 'u' }, undefined, new Set<string>(), () => {},
         ));
         assert(!goalStore.getById(goal2.id)!.currentPlan.some(s => s.toolName === 'send_document'), 'arquivo já entregue: o envio não é levado');
+        // Code-review: o envio levado guarda o marco de origem, e o arquivo dele não fecha o marco novo pelo atalho de disco.
+        assert(envios[0].levadoDoMarco === 0, 'o envio levado guarda o marco de origem', envios[0]);
+        const arquivoDoMarco1 = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 's540-')), 'estoque.py');
+        fs.writeFileSync(arquivoDoMarco1, '# estoque\n' + 'x = 1\n'.repeat(80));
+        const comArquivo = (levadoDoMarco?: number) => ({
+            ...depois, blockers: [], attempts: [],
+            currentPlan: [
+                { id: 'm2s1', description: 'Escrever os testes', status: 'completed', fallbackSteps: [] },
+                { ...envios[0], toolArgs: { file_path: arquivoDoMarco1 }, levadoDoMarco },
+            ],
+            successCriteria: depois.successCriteria.map(c => ({ ...c, status: 'pending' })),
+        } as unknown as Goal);
+        const doMarcoAnterior = await quieto<any>(() => (loop as any).evaluateCriteria(comArquivo(0)));
+        assert(doMarcoAnterior.result !== 'all_met', 'só o envio levado pendente: o atalho de disco não aprova o marco novo (vai ao juiz)', doMarcoAnterior.result);
+        const doProprioMarco = await quieto<any>(() => (loop as any).evaluateCriteria(comArquivo(undefined)));
+        assert(doProprioMarco.result === 'all_met', 'controle: o envio do próprio marco continua pelo atalho de disco', doProprioMarco.result);
     }
 
     console.log('\n[3] replano: pede critérios próprios; sem eles, sai o de ferramenta abandonada');
@@ -212,17 +229,33 @@ async function main(): Promise<void> {
         const apertado = GoalExecutionLoop.resultadosParaOJuiz(grande, { saidasCompletas: new Map() } as any, 6_000);
         assert(apertado.ferramentas.length <= 6_000 + 400 && apertado.ferramentas.includes('cortado para caber'),
             'argumentos entram no orçamento; o corte da saída é declarado', apertado.ferramentas.length);
-        // Code-review: um `write` de 40 KB não pode zerar as outras saídas — argumentos e saídas dividem o orçamento.
+        // Code-review: o conteúdo de um `write` é o arquivo, que o validador já lê do disco — vai só o tamanho, sem tirar
+        // espaço das saídas.
+        const saidaGrande = 's'.repeat(40_000);
         const comWrite = {
             ...goal,
             attempts: [
                 { planStepId: 's1', planGeneration: 0, toolName: 'write', args: { path: 'relatorio.md', content: 'z'.repeat(40_000) }, result: 'success', output: 'gravado', executedAt: 1 },
+                { ...(goal.attempts[0] as any), output: saidaGrande, executedAt: 2 },
+            ],
+        } as unknown as Goal;
+        const doWrite = GoalExecutionLoop.resultadosParaOJuiz(comWrite, { saidasCompletas: new Map() } as any, 30_000);
+        assert(doWrite.ferramentas.includes('[conteúdo gravado: 40000 caracteres]') && !doWrite.ferramentas.includes('z'.repeat(100))
+            && doWrite.ferramentas.includes('"path":"relatorio.md"'),
+            'write: vai o caminho e o tamanho do conteúdo, não o conteúdo', doWrite.ferramentas.slice(0, 300));
+        assert(/cortado para caber: mostrando 2\d{4} de 40000 caracteres/.test(doWrite.ferramentas),
+            'a saída grande fica com quase todo o orçamento (o conteúdo do write não disputa com ela)', doWrite.ferramentas.match(/mostrando \d+ de 40000/)?.[0]);
+        // Argumento grande de outra ferramenta: argumentos e saídas dividem o orçamento, e as pequenas ficam inteiras.
+        const comComandoGrande = {
+            ...goal,
+            attempts: [
+                { planStepId: 's1', planGeneration: 0, toolName: 'exec_command', args: { command: 'w'.repeat(40_000) }, result: 'success', output: 'ok', executedAt: 1 },
                 { ...(goal.attempts[0] as any), executedAt: 2 },
             ],
         } as unknown as Goal;
-        const dividido = GoalExecutionLoop.resultadosParaOJuiz(comWrite, { saidasCompletas: new Map() } as any, 30_000);
+        const dividido = GoalExecutionLoop.resultadosParaOJuiz(comComandoGrande, { saidasCompletas: new Map() } as any, 30_000);
         assert(dividido.ferramentas.includes('6 arquivo(s) copiado(s)') && dividido.ferramentas.includes(JSON.stringify({ command: comando })),
-            'argumento grande de um write: a saída e o comando das outras chamadas continuam inteiros', dividido.ferramentas.slice(-600));
+            'argumento grande: a saída e o comando das outras chamadas continuam inteiros', dividido.ferramentas.slice(-600));
         assert(dividido.ferramentas.length <= 30_000 && /argumentos cortados para caber: mostrando \d+ de 40\d{3} caracteres/.test(dividido.ferramentas),
             'o argumento grande é cortado, com o corte declarado, dentro do orçamento', dividido.ferramentas.length);
     }
