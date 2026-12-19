@@ -196,6 +196,27 @@ export function blocoDoRoteiro(goal: Pick<Goal, 'roadmap' | 'currentMilestoneInd
     return `ROTEIRO (marcos concluídos já estão feitos: não planeje de novo o que eles entregaram):\n${linhas.join('\n')}\n`;
 }
 
+/**
+ * Rodada 5 com o Qwen4 (18/12/2026): só o prompt do plano inicial pedia `successCriteria`; o do replano não tinha o
+ * campo, e nos 10 replanos da rodada o juiz continuou recebendo os critérios do plano abandonado. Campo e regras num
+ * lugar só, usados pelos dois prompts.
+ */
+function campoDosCriteriosDeSucesso(): string {
+    return `  "successCriteria": [
+    { "id": "c1", "description": "O que deve ser verdade quando o objetivo estiver concluído", "check": "tool_succeeded|output_contains|output_not_contains|file_exists|response_produced", "tool": "nome_da_tool", "value": "texto opcional para contains/not_contains" }
+  ]`;
+}
+
+function regrasDosCriteriosDeSucesso(): string {
+    return `CRITÉRIOS DE SUCESSO (successCriteria) — máximo 3, verificados deterministicamente:
+- tool_succeeded: algum attempt da tool teve resultado de sucesso. Ex: envio de arquivo → { "check": "tool_succeeded", "tool": "send_document" }
+- output_not_contains: output de attempt bem-sucedido NÃO contém value. Ex: nome substituído → { "check": "output_not_contains", "tool": "exec_command", "value": "NomeAntigo" }
+- output_contains: output contém value. Ex: conteúdo esperado existe → { "check": "output_contains", "tool": "exec_command", "value": "NovoConteudo" }
+- file_exists: exec_command retornou output não-vazio (arquivo encontrado). Ex: arquivo criado → { "check": "file_exists", "tool": "exec_command" }
+- response_produced: o objetivo só está concluído quando existe uma resposta em texto, adequada à pergunta do usuário — não basta ter coletado dados ou executado um side-effect (ex: memory_write) sem apresentá-los. Use quando o pedido do usuário é uma PERGUNTA (pedir informação, comparação, explicação, análise) — não use para pedidos de AÇÃO pura sem pergunta embutida (ex: "salve isso na memória", "delete o arquivo X"). Ex: { "id": "c_resposta", "description": "Existe uma resposta que endereça a pergunta do usuário", "check": "response_produced" }. Este critério nunca é satisfeito automaticamente — sua presença só direciona a validação final para examinar se a resposta existe, não decide sozinho.
+Inclua SEMPRE um critério tool_succeeded para send_document quando o objetivo envolve entrega de arquivo, e um critério tool_succeeded para send_audio quando o objetivo envolve entrega de áudio. Isso é reforço de qualidade — mesmo que você esqueça, o sistema garante esses critérios automaticamente com base nas tools do plano final.`;
+}
+
 function buildPlanPrompt(goal: Goal, availableTools: string[], skillContext?: string, runtimeContext?: string, capabilityContext?: string, skillsSummary?: string, activeMilestone?: string, toolDescriptions?: string): string {
     const goalText  = `${goal.objective} ${goal.userIntent}`;
     // ADR-059, incremento 4: a lista de skills vai no bloco de escolha (nome e para que serve), não repetida no [ENV].
@@ -264,18 +285,10 @@ Responda APENAS com JSON válido (sem markdown):
   ${campoDoAvisoDeInicio()},
   "skills": ["nome-da-skill"],
   "adjustedRoadmap": ["Marco 1...", "Marco 2..."],
-  "successCriteria": [
-    { "id": "c1", "description": "O que deve ser verdade quando o objetivo estiver concluído", "check": "tool_succeeded|output_contains|output_not_contains|file_exists|response_produced", "tool": "nome_da_tool", "value": "texto opcional para contains/not_contains" }
-  ]
+${campoDosCriteriosDeSucesso()}
 }
 
-CRITÉRIOS DE SUCESSO (successCriteria) — máximo 3, verificados deterministicamente:
-- tool_succeeded: algum attempt da tool teve resultado de sucesso. Ex: envio de arquivo → { "check": "tool_succeeded", "tool": "send_document" }
-- output_not_contains: output de attempt bem-sucedido NÃO contém value. Ex: nome substituído → { "check": "output_not_contains", "tool": "exec_command", "value": "NomeAntigo" }
-- output_contains: output contém value. Ex: conteúdo esperado existe → { "check": "output_contains", "tool": "exec_command", "value": "NovoConteudo" }
-- file_exists: exec_command retornou output não-vazio (arquivo encontrado). Ex: arquivo criado → { "check": "file_exists", "tool": "exec_command" }
-- response_produced: o objetivo só está concluído quando existe uma resposta em texto, adequada à pergunta do usuário — não basta ter coletado dados ou executado um side-effect (ex: memory_write) sem apresentá-los. Use quando o pedido do usuário é uma PERGUNTA (pedir informação, comparação, explicação, análise) — não use para pedidos de AÇÃO pura sem pergunta embutida (ex: "salve isso na memória", "delete o arquivo X"). Ex: { "id": "c_resposta", "description": "Existe uma resposta que endereça a pergunta do usuário", "check": "response_produced" }. Este critério nunca é satisfeito automaticamente — sua presença só direciona a validação final para examinar se a resposta existe, não decide sozinho.
-Inclua SEMPRE um critério tool_succeeded para send_document quando o objetivo envolve entrega de arquivo, e um critério tool_succeeded para send_audio quando o objetivo envolve entrega de áudio. Isso é reforço de qualidade — mesmo que você esqueça, o sistema garante esses critérios automaticamente com base nas tools do plano final.
+${regrasDosCriteriosDeSucesso()}
 
 ⚠️ GERAÇÃO DE CONTEÚDO EXTENSO (slides, relatórios, HTML completo, documentos) — LEIA PRIMEIRO:
 Quando o objetivo exige criar um artefato extenso (apresentação, relatório, HTML de slides, documento longo):
@@ -697,8 +710,12 @@ Responda APENAS com JSON válido (sem markdown):
   ],
   "strategy": "descrição de 1 linha da nova estratégia",
   "skills": ["nome-da-skill"],
-  "adjustedRoadmap": ["Marco 1...", "Marco 2..."]
+  "adjustedRoadmap": ["Marco 1...", "Marco 2..."],
+${campoDosCriteriosDeSucesso()}
 }
+
+${regrasDosCriteriosDeSucesso()}
+Os critérios descrevem o que deve ser verdade com ESTE plano novo: os do plano anterior deixam de valer. Não cite ferramenta que este plano não usa.
 
 Máximo 3 steps. Se o blocker for 'missing_tool', inclua step de instalação como primeiro step.
 ${roadmapAdjustmentInstruction}

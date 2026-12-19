@@ -935,7 +935,7 @@ export class GoalExecutionLoop {
             log.info(`[DELIVERY-CARRY] goal=${goal.id} carried="${enviosMantidos.map(s => String(s.toolArgs?.file_path ?? s.toolArgs?.path ?? '')).join(',')}" reason=pending_deferred_send_kept_across_replan`);
         }
 
-        const mergedCriteria = GoalExecutionLoop.criteriosDoPlanoNovo(goal.successCriteria ?? [], planResult.successCriteria ?? [], 'replano');
+        const mergedCriteria = GoalExecutionLoop.criteriosDoPlanoNovo(goal.successCriteria ?? [], planResult.successCriteria ?? [], 'replano', finalPlan);
         // Campanha "O8 — Contrato de Modalidade": send_document/send_audio pode sumir do plano
         // final SEM que nenhum critério restante force a passagem pelo validador LLM (achado real:
         // categorias fora de RESPONSE_CONTRACT_CATEGORIES, ex. system_operation/destructive, não têm
@@ -1654,10 +1654,16 @@ export class GoalExecutionLoop {
                 message: `✅ *Marco Concluído:* ${prevMilestone}\n\n👉 *Próximo Marco:* ${nextMilestone}`
             });
 
-            // Avança o marco e limpa o plano atual para forçar replanejamento para o novo marco
+            // Avança o marco e limpa o plano atual para forçar replanejamento para o novo marco — menos os envios adiados
+            // ainda pendentes. Rodada 5 com o Qwen4 (18/12/2026): o plano zerado apagava o send_document adiado do marco
+            // concluído (os adiados só rodam no fim do objetivo); de 3 arquivos pedidos, a pessoa recebeu 1 e a resposta
+            // dizia 3. Mesmo mecanismo do replano (issue 065f).
+            // O marco de origem vai junto: o arquivo do marco concluído não pode fechar o marco novo pelo atalho de disco.
+            const enviosDoMarcoConcluido = GoalExecutionLoop.pendingDeferredSends(goal.currentPlan, [], goal.sentArtifacts ?? [])
+                .map(s => ({ ...s, levadoDoMarco: s.levadoDoMarco ?? (goal.currentMilestoneIndex ?? 0) }));
             this.goalStore.update(goal.id, {
                 currentMilestoneIndex: nextIndex,
-                currentPlan: [],
+                currentPlan: enviosDoMarcoConcluido,
                 marcoIniciadoEm: Date.now(),
             });
             goal = this.goalStore.getById(goal.id)!;
@@ -1688,13 +1694,19 @@ export class GoalExecutionLoop {
                 initialPlan = riskReport.planAdjusted ? riskReport.adjustedPlan : initialPlan;
             }
 
+            const enviosMantidos = GoalExecutionLoop.pendingDeferredSends(enviosDoMarcoConcluido, initialPlan, goal.sentArtifacts ?? []);
+            if (enviosMantidos.length > 0) {
+                initialPlan = [...initialPlan, ...enviosMantidos];
+                log.info(`[DELIVERY-CARRY] goal=${goal.id} carried="${enviosMantidos.map(s => String(s.toolArgs?.file_path ?? s.toolArgs?.path ?? (s.toolName === 'send_audio' ? '__send_audio__' : ''))).join(',')}" reason=pending_deferred_send_kept_across_milestone`);
+            }
+
             // Code-review (18/12/2026): os critérios do marco novo. Antes ficavam os do marco anterior — já cumpridos — e o juiz
             // do marco novo os recebia como "cumprido" (blocoDosCriteriosDoPlano); os de entrega já cumpridos ainda podiam fechar
             // o marco novo pelo atalho sem LLM. Mesma composição do replano.
             const promessasDoMarco = trackPromisedDeliveryTools(initialPlan, goal.deliveryToolsEverPromised ?? []);
             const criteriosDoMarco = ensureDeliveryNotAbandonedCriterion(
                 detectAbandonedDeliveryTools(promessasDoMarco, initialPlan, goal.sentArtifacts ?? []),
-                ensureDeliverySuccessCriteria(initialPlan, GoalExecutionLoop.criteriosDoPlanoNovo(goal.successCriteria ?? [], planResult.successCriteria ?? [], 'marco_novo')),
+                ensureDeliverySuccessCriteria(initialPlan, GoalExecutionLoop.criteriosDoPlanoNovo(goal.successCriteria ?? [], planResult.successCriteria ?? [], 'marco_novo', initialPlan)),
             );
             log.info(`[GoalLoop] successCriteria do marco ${nextIndex}: ${criteriosDoMarco.map(c => `${c.id}(${c.check})`).join(', ') || '(nenhum)'}`);
 
@@ -2620,7 +2632,9 @@ export class GoalExecutionLoop {
         // Max cycles atingido — mas se todos os steps completaram, ainda roda a validação final.
         // Sem esta verificação, o goal falha mesmo quando o último step termina com sucesso
         // no mesmo ciclo em que MAX_CYCLES é atingido (a iteração de validação nunca roda).
-        const allStepsDone = this.getPendingSteps(currentGoal.currentPlan).length === 0;
+        // Envio adiado pendente não é passo por fazer: só sai depois do veredito (mesma regra do readyToValidate). Com o envio
+        // levado de um marco para o seguinte (S540), contá-lo deixava a validação final sem rodar (code-review de 18/12/2026).
+        const allStepsDone = this.getPendingSteps(currentGoal.currentPlan).every(s => s.toolName === 'send_document' || s.toolName === 'send_audio');
         if (allStepsDone) {
             log.info(`[GoalLoop] goal=${currentGoal.id} MAX_CYCLES=${GOAL_LIMITS.MAX_CYCLES} reached but all steps done — running final validation`);
             const activeMilestone = currentGoal.isConstruction && currentGoal.roadmap && currentGoal.roadmap.length > 0
@@ -2629,7 +2643,15 @@ export class GoalExecutionLoop {
             const validation = await this.validateGoalCompletion(currentGoal, activeMilestone, state);
             if (validation.achieved) {
                 const isLastMilestone = !currentGoal.isConstruction || !currentGoal.roadmap || (currentGoal.currentMilestoneIndex ?? 0) === currentGoal.roadmap.length - 1;
-                if (isLastMilestone) {
+                if (isLastMilestone && this.getPendingSteps(currentGoal.currentPlan).length > 0) {
+                    // Sobraram só envios adiados: saem pelo mesmo caminho da conclusão normal (entrega, depois o resultado).
+                    const fase = await this.runValidationAchievedPhase(
+                        currentGoal, validation, totalCycles, totalReplans, priorFeedback, state, channelContext, onProgress,
+                        sentArtifacts, trackArtifact,
+                    );
+                    if (fase.action === 'earlyReturn') return fase.result;
+                    currentGoal = fase.goal;
+                } else if (isLastMilestone) {
                     this.goalStore.setStatus(currentGoal.id, 'completed');
                     // Mesmo registro do outro ponto de conclusão (Caso, conhecimento operacional, skill).
                     this.registrarAprendizados(currentGoal.id);
@@ -3801,21 +3823,38 @@ export class GoalExecutionLoop {
      * dizia "toda segunda-feira" com a tarefa diária errada ativa. E a descrição do passo só vale na mesma geração do plano:
      * os ids se repetem a cada replanejamento ("step_1"), e o `memory_write` da geração anterior saía rotulado com a
      * descrição do passo novo ("Confirmar a persistência do agendamento semanal") — a mesma alegação falsa que o juiz repetiu.
+     *
+     * Rodada 5 com o Qwen4 (18/12/2026): entram também os argumentos de cada chamada, como o juiz de etapa já recebe
+     * (`secaoDoPlanoParaEtapa`). O juiz via a descrição do passo e a saída "6 arquivo(s) copiado(s)", nunca o comando — um
+     * `xcopy` para uma pasta nova `playlists/Favoritas/` —, aprovou "adicionei à playlist Favoritas.m3u" e escreveu isso
+     * para a pessoa; o `.m3u` estava intacto. O que foi feito é parte do objeto julgado, não só o que a ferramenta respondeu.
      */
     static resultadosParaOJuiz(goal: Goal, state: GoalExecutionState, orcamentoChars: number): { passos: string; ferramentas: string } {
         const executadas = goal.attempts
             .filter(a => a.result === 'success' || a.result === 'partial')
             .map(a => {
                 const completa = state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
-                return { a, texto: completa ?? a.output ?? '', soTrecho: completa === undefined };
+                let args = '';
+                // O conteúdo de um `write` é o arquivo inteiro: o validador já lê o arquivo do disco (bloco de artefatos), e
+                // repeti-lo aqui tirava espaço das saídas (code-review de 18/12/2026). Fica o tamanho, como fato.
+                const argsVistos = a.toolName === 'write' && typeof a.args?.['content'] === 'string'
+                    ? { ...a.args, content: `[conteúdo gravado: ${(a.args['content'] as string).length} caracteres]` }
+                    : a.args;
+                try { args = JSON.stringify(argsVistos ?? {}); } catch { /* sem args */ }
+                return { a, texto: completa ?? a.output ?? '', soTrecho: completa === undefined, args: args && args !== '{}' ? args : '' };
             });
         const CABECALHO_POR_ITEM = 120;
-        const limite = limiteComum(executadas.map(x => x.texto.length), orcamentoChars - executadas.length * CABECALHO_POR_ITEM);
+        // Argumentos e saídas dividem o mesmo orçamento, pela mesma regra (code-review de 18/12/2026): um `write` de 40 KB
+        // descontado à parte zerava todas as saídas e ainda passava do teto.
+        const limite = limiteComum([...executadas.map(x => x.texto.length), ...executadas.map(x => x.args.length)], orcamentoChars - executadas.length * CABECALHO_POR_ITEM);
         const geracaoAtual = goal.planGeneration ?? 0;
         const descricaoDoPasso = (a: GoalAttempt): string => (a.planGeneration ?? 0) === geracaoAtual
             ? goal.currentPlan.find(p => p.id === a.planStepId)?.description ?? ''
             : '';
-        const ferramentas = executadas.map(({ a, texto, soTrecho }) => {
+        const ferramentas = executadas.map(({ a, texto, soTrecho, args: argsInteiros }) => {
+            const args = argsInteiros.length > limite
+                ? `${argsInteiros.slice(0, limite)}… [argumentos cortados para caber: mostrando ${limite} de ${argsInteiros.length} caracteres]`
+                : argsInteiros;
             const cortado = texto.length > limite;
             const corpo = texto ? (cortado ? texto.slice(0, limite) : texto) : '(sem output)';
             const notas = [
@@ -3829,7 +3868,7 @@ export class GoalExecutionLoop {
                 cortado ? `cortado para caber: mostrando ${limite} de ${texto.length} caracteres` : '',
             ].filter(Boolean);
             const passo = descricaoDoPasso(a);
-            return `- ${a.toolName}${passo ? ` (passo: ${passo.slice(0, 120)})` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}: ${corpo}`;
+            return `- ${a.toolName}${args ? ` ${args}` : ''}${passo ? ` (passo: ${passo.slice(0, 120)})` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}: ${corpo}`;
         }).join('\n');
         const passos = goal.currentPlan.filter(p => p.status === 'completed').map(p => `- ${p.description}`).join('\n');
         return { passos, ferramentas };
@@ -4547,7 +4586,9 @@ export class GoalExecutionLoop {
                     // e cai para o caminho normal (LLM validator) — mais conservador do que o
                     // necessário no caso raro de um blocker não relacionado ao artefato, mas nunca
                     // erra para o lado de pular uma reprovação semântica real.
-                    const pendingSendSteps = this.getPendingSteps(goal.currentPlan, 'send_document');
+                    // Envio levado de um marco concluído (S540) fica de fora: o arquivo é do marco anterior e não prova o
+                    // trabalho do atual. Sem envio do próprio marco, o atalho não vale e o juiz decide (code-review 18/12/2026).
+                    const pendingSendSteps = this.getPendingSteps(goal.currentPlan, 'send_document').filter(s => s.levadoDoMarco === undefined);
                     const hasPriorBlocker = goal.blockers.length > 0;
                     // Quando este goal executou com sucesso uma tool produtora de artefato
                     // (ex: exec_command/ssh_exec/write), um arquivo antigo no workspace cujo
@@ -4746,8 +4787,11 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
      * Os de entrega do plano anterior saem sempre: são refeitos sobre o plano novo. Os do planejador valem para o plano que os
      * declarou. Code-review (18/12/2026): o merge só acrescentava id que ainda não existia, e o prompt dá "c1" de exemplo —
      * o c1 do plano abandonado ficava e o c1 novo sumia sem log.
-     *  - replano com critérios próprios: os do planejador anterior são trocados pelos novos; sem critérios novos, ficam
-     *    (comportamento de antes).
+     *  - replano com critérios próprios: os do planejador anterior são trocados pelos novos; sem critérios novos, ficam —
+     *    menos os que ainda não foram cumpridos e dependem de uma ferramenta que o plano novo não usa. Rodada 5 com o
+     *    Qwen4 (18/12/2026): o plano novo editava o arquivo da playlist e o juiz seguia recebendo "chamadas ao servidor…
+     *    [api_request: não verificável]", de um plano abandonado. Fato de forma (o nome da ferramenta está ou não no
+     *    plano), o mesmo que `ensureDeliverySuccessCriteria` usa para os de entrega. O já cumprido fica: é fato.
      *  - marco novo: os do planejador anterior saem sempre — eram do marco concluído.
      * Os automáticos que não são de entrega (contrato de resposta, desvio estrutural) ficam: são do pedido, não do plano.
      */
@@ -4755,6 +4799,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         anteriores: readonly SuccessCriterion[],
         doPlanejador: readonly SuccessCriterion[],
         quando: 'replano' | 'marco_novo',
+        planoNovo: readonly PlanStep[],
     ): SuccessCriterion[] {
         const automaticos = new Set<string>(Object.values(AUTO_DELIVERY_CRITERION_IDS));
         const deEntrega = new Set<string>([
@@ -4763,7 +4808,13 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
             AUTO_DELIVERY_CRITERION_IDS.delivery_not_abandoned,
         ]);
         const trocaOsDoPlanejador = quando === 'marco_novo' || doPlanejador.length > 0;
-        const mantidos = anteriores.filter(c => !deEntrega.has(c.id) && (automaticos.has(c.id) || !trocaOsDoPlanejador));
+        const ferramentasDoPlano = new Set(planoNovo.map(s => s.toolName).filter((t): t is string => !!t));
+        // Passo do agente (sem toolName, ou 'agentloop'): ele escolhe as ferramentas ao executar — as do plano não são
+        // conhecidas, e nada sai por esse motivo (code-review de 18/12/2026; Nunca Adivinhar).
+        const ferramentasConhecidas = planoNovo.every(s => !!s.toolName && s.toolName !== 'agentloop');
+        const aindaSeAplica = (c: SuccessCriterion) => !c.tool || c.status === 'met' || !ferramentasConhecidas || ferramentasDoPlano.has(c.tool);
+        const mantidos = anteriores.filter(c => !deEntrega.has(c.id)
+            && (automaticos.has(c.id) || (!trocaOsDoPlanejador && aindaSeAplica(c))));
         const resultado = [...mantidos];
         for (const c of doPlanejador) {
             if (!resultado.some(existing => existing.id === c.id)) resultado.push(c);

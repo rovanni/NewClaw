@@ -176,6 +176,12 @@ export interface PlanStep {
      */
     originStepId?: string;
     /**
+     * Envio adiado levado de um marco concluído para o plano do marco seguinte (índice do marco de origem). O arquivo
+     * é do marco anterior: não prova nada sobre o trabalho do marco atual, então fica fora do atalho estrutural
+     * `pending_send_verified_on_disk` (code-review de 18/12/2026, S540).
+     */
+    levadoDoMarco?: number;
+    /**
      * S529 (17/12/2026, D1): etapa do agente INSERIDA por `sanitizePlanSteps` antes de um `send_audio` para escrever o
      * texto que ele fala. Ela só escreve a resposta (o envio é o passo seguinte), por isso não é obrigada a chamar
      * ferramenta. Marca estrutural: uma etapa que o planejador escreveu, mesmo alimentando o áudio, não a tem.
