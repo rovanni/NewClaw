@@ -14,7 +14,7 @@ import { obterMotor } from '../validation/motorPadrao';
 import type { DecisaoDeQualidade } from '../validation/tipos/demaisTipos';
 const log = createLogger('Observervalidator');
 
-export type FailureType = 'incomplete_response' | 'read_only' | 'future_action' | 'tool_error' | 'other' | 'none';
+export type FailureType = 'incomplete_response' | 'read_only' | 'future_action' | 'tool_error' | 'claimed_without_execution' | 'other' | 'none';
 
 export interface ValidationResult {
     approved: boolean;
@@ -23,6 +23,7 @@ export interface ValidationResult {
     suggestedFix?: string;
     validationSkipped?: boolean;
     failureType?: FailureType;
+    mensagemAoUsuario?: string;
     /** Gravador de voo (ADR-013): id do registro deste julgamento, quando houve julgamento. */
     avaliacaoId?: string;
 }
@@ -41,6 +42,8 @@ export interface ResponseCommit {
     failureType?: FailureType;
     /** E4: presente quando o julgamento de qualidade por LLM não rodou de propósito (passo de objetivo). */
     juizDeQualidade?: 'pulado_no_passo_de_objetivo';
+    /** True quando o juiz semântico (`qualidade_da_resposta`) avaliou esta resposta neste commit. */
+    verificacaoSemanticaExecutada?: boolean;
 }
 
 // ── C1 · Groundedness (ADR-010) ──────────────────────────────────────────────
@@ -317,7 +320,9 @@ export class ObserverValidator {
             );
             return {
                 approved: d.approved, reason: d.reason, confidence: d.confidence,
-                suggestedFix: d.suggestedFix, failureType: d.failureType as FailureType, avaliacaoId: veredito.avaliacaoId,
+                suggestedFix: d.suggestedFix, failureType: d.failureType as FailureType,
+                ...(d.mensagemAoUsuario ? { mensagemAoUsuario: d.mensagemAoUsuario } : {}),
+                avaliacaoId: veredito.avaliacaoId,
             };
         } catch (error) {
             if (signal?.aborted) {
@@ -403,7 +408,31 @@ export class ObserverValidator {
         const elapsed = Date.now() - t0;
 
         if (llmResult.approved || llmResult.validationSkipped) {
-            return { valid: true, hallucinationRisk: Math.max(0, 1 - llmResult.confidence) * 0.5, blocked: false, validationMs: elapsed };
+            return {
+                valid: true,
+                hallucinationRisk: Math.max(0, 1 - llmResult.confidence) * 0.5,
+                blocked: false,
+                validationMs: elapsed,
+                verificacaoSemanticaExecutada: !llmResult.validationSkipped,
+            };
+        }
+
+        // Bug A (21/12/2026): quando o juiz detecta ação afirmada sem execução (ex.: memory_write rodou, mas a resposta
+        // afirma "Resposta enviada via áudio" sem send_audio), deve bloquear e entregar mensagem honesta.
+        if (llmResult.failureType === 'claimed_without_execution') {
+            const hallucinationRisk = Math.max(0.85, llmResult.confidence);
+            log.warn(`[COMMIT] Claimed action without execution detected by LLM judge (risk=${hallucinationRisk.toFixed(2)}, tool=${toolUsed}) — blocking response`);
+            return {
+                valid: false,
+                hallucinationRisk,
+                blocked: true,
+                blockReason: llmResult.reason,
+                failureType: 'claimed_without_execution',
+                correctedResponse: llmResult.mensagemAoUsuario?.trim()
+                    || 'Afirmei ter executado uma ação que não foi confirmada pelas ferramentas deste turno — nada foi entregue para essa ação. Pode pedir de novo?',
+                validationMs: elapsed,
+                verificacaoSemanticaExecutada: true,
+            };
         }
 
         // O LLM rejeitou a qualidade (ex: não atendeu plenamente).
@@ -419,6 +448,7 @@ export class ObserverValidator {
             blocked,
             blockReason: llmResult.reason,
             validationMs: elapsed,
+            verificacaoSemanticaExecutada: true,
         };
     }
 
