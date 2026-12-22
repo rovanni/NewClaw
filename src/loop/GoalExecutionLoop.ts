@@ -57,7 +57,8 @@ import { GracefulDeliveryOrchestrator } from './GracefulDeliveryOrchestrator';
 import { StrategyDiversityGuard } from '../shared/StrategyDiversityGuard';
 import { resolvePath, commandExists } from '../utils/crossPlatform';
 import { ensureDeliverySuccessCriteria, ensureResponseContractCriterion, AUTO_DELIVERY_CRITERION_IDS, trackPromisedDeliveryTools, detectAbandonedDeliveryTools, ensureDeliveryNotAbandonedCriterion, findResponseContractGap } from './planning/ensureDeliverySuccessCriteria';
-import type { IntentCategory } from '../shared/domainTypes';
+import type { IntentCategory, SubToolExecution } from '../shared/domainTypes';
+import { computeToolInputKey } from '../shared/computeToolInputKey';
 import { resolveInstallCommand } from './planning/resolveInstallCommand';
 import { inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
 import { MIN_DELIVERABLE_SIZE, resolveArtifactPathFromEvidence } from './planning/artifactContract';
@@ -212,6 +213,55 @@ export function writesFromTrace(steps: Array<{ type: string; data?: Record<strin
         const p = input.path ?? input.file_path;
         if (typeof p === 'string' && p.trim()) out.push(p.trim());
     }
+    return out;
+}
+
+/**
+ * Extrai a sequência cronológica das subchamadas de ferramenta de um trace de sub-turno
+ * `agentloop`, pareando cada `tool_call` com seu `tool_result` via fila FIFO por ferramenta.
+ * Chamadas sem `tool_result` correspondente permanecem `status: 'incomplete'`.
+ */
+export function subToolHistoryFromTrace(
+    steps: Array<{ type: string; data?: Record<string, any> }>,
+): SubToolExecution[] {
+    const out: SubToolExecution[] = [];
+    const pendingByTool = new Map<string, SubToolExecution[]>();
+    let seq = 0;
+
+    for (const s of steps) {
+        if (s.type === 'tool_call') {
+            const tool = String(s.data?.tool ?? '').trim();
+            if (!tool) continue;
+            seq++;
+            const entry: SubToolExecution = {
+                seq,
+                tool,
+                inputKey: computeToolInputKey(tool, s.data?.input ?? {}),
+                status: 'incomplete',
+            };
+            out.push(entry);
+            const queue = pendingByTool.get(tool) ?? [];
+            queue.push(entry);
+            pendingByTool.set(tool, queue);
+            continue;
+        }
+        if (s.type === 'tool_result') {
+            const tool = String(s.data?.tool ?? '').trim();
+            if (!tool) continue;
+            const queue = pendingByTool.get(tool);
+            const entry = queue?.shift();
+            if (!entry) continue;
+            entry.status = s.data?.success === true ? 'ok' : 'error';
+            const raw = s.data?.error;
+            if (typeof raw === 'string' && raw.trim()) {
+                entry.error = raw.slice(0, SUB_TOOL_ERROR_LIMIT);
+            }
+            if (s.data?.argumentosRecusados === true) {
+                entry.argumentosRecusados = true;
+            }
+        }
+    }
+
     return out;
 }
 
@@ -1591,6 +1641,7 @@ export class GoalExecutionLoop {
         sentArtifacts: Set<string>,
         trackArtifact: (fp: string) => void,
         audioDeliveredKey: string,
+        semProgressoNoUltimoReplano = false,
     ): Promise<ValidationPhaseResult> {
         // Todos os steps concluídos — LLM valida se o objetivo foi realmente atingido
         log.info(`[GoalLoop] goal=${goal.id} all steps completed — running LLM validation`);
@@ -1621,6 +1672,7 @@ export class GoalExecutionLoop {
         }
         return this.runValidationNotAchievedPhase(
             goal, validation, totalCycles, totalReplans, priorFeedback, state, onProgress, sentArtifacts, audioDeliveredKey,
+            semProgressoNoUltimoReplano,
         );
     }
 
@@ -2006,6 +2058,7 @@ export class GoalExecutionLoop {
         onProgress: ProgressCallback | undefined,
         sentArtifacts: Set<string>,
         audioDeliveredKey: string,
+        semProgressoNoUltimoReplano = false,
     ): Promise<ValidationPhaseResult> {
         // LLM diz que o objetivo ainda não foi atingido
         log.info(`[GoalLoop] goal=${goal.id} not yet complete: ${validation.reason}`);
@@ -2108,9 +2161,10 @@ export class GoalExecutionLoop {
 
         if (goal.replanBudget <= 0) {
             // C: budget adaptativo — se há progresso substancial, concede +1 replan bonus
-            // focalizado nos componentes pendentes em vez de reiniciar do zero
+            // focalizado nos componentes pendentes em vez de reiniciar do zero.
+            // Bug B v2: não concede bônus se o último replan já não teve progresso líquido.
             const progressPct = state.progressModel?.overallPercent ?? 0;
-            const bonusGranted = progressPct >= 60 && totalReplans <= 1;
+            const bonusGranted = progressPct >= 60 && totalReplans <= 1 && !semProgressoNoUltimoReplano;
             if (bonusGranted) {
                 log.info(
                     `[ADAPTIVE-BUDGET] goal=${goal.id}` +
@@ -2307,8 +2361,9 @@ export class GoalExecutionLoop {
                     ` reason="${(semanticValidation.reason ?? '').slice(0, 100)}"` +
                     ` action=downgrade_to_partial`
                 );
-                state.cognitiveContext.failedStrategies.push(
-                    `${pendingStep.toolName} (step ${pendingStep.id}): output irrelevante para a intenção — ${semanticValidation.reason ?? 'mismatch'}`
+                GoalExecutionLoop.adicionarEstrategiaFalhada(
+                    state,
+                    `${pendingStep.toolName ?? 'agentloop'} (step ${pendingStep.id}): output irrelevante para a intenção — ${semanticValidation.reason ?? 'mismatch'}`,
                 );
                 // P5: persiste na ReflectionMemory para que futuros goals evitem o mesmo padrão
                 // S2a: outcome='partial' (não 'failure') — a ferramenta rodou e produziu
@@ -2442,8 +2497,9 @@ export class GoalExecutionLoop {
                     ` reason="${(semanticValidation.reason ?? '').slice(0, 100)}"` +
                     ` action=log_only (below downgrade threshold)`
                 );
-                state.cognitiveContext.failedStrategies.push(
-                    `${pendingStep.toolName}: possível mismatch semântico — ${semanticValidation.reason ?? 'output pode não ser relevante'}`
+                GoalExecutionLoop.adicionarEstrategiaFalhada(
+                    state,
+                    `${pendingStep.toolName ?? 'agentloop'}: possível mismatch semântico — ${semanticValidation.reason ?? 'output pode não ser relevante'}`,
                 );
             }
         }
@@ -2492,10 +2548,13 @@ export class GoalExecutionLoop {
         // O limite conta só os ciclos SEM AVANÇO (passo que falhou, replanejamento, validação que não confirmou). Um passo que
         // termina com sucesso é trabalho feito, não tentativa gasta. Antes contava TODO ciclo: no reteste do GenOffice (16/10/2026)
         // um plano de 5 passos com 3 replanejamentos esgotou os 12 ciclos com os passos dando certo — o mesmo corte injusto do
-        // relógio, por contagem. Proteção contra repetição sem fim continua: este limite e o orçamento próprio dos
-        // replanejamentos — é a detecção de travamento do objetivo (ADR-027: não há mais relógio). `initialCycles` (retomada)
-        // entra como já gasto — conservador.
+        // relógio, por contagem. Proteção contra repetição sem fim continua: este limite, o orçamento próprio dos
+        // replanejamentos e a detecção de replanos consecutivos sem progresso líquido (STALL_DETECTION_WINDOW) —
+        // sem teto global sobre tarefas que progridem e sem relógio (ADR-027). `initialCycles` (retomada) entra como já gasto.
         let ciclosSemAvanco = initialCycles;
+        let replanSemProgressoConsecutivo = 0;
+        let ultimaAssinaturaProgressoNoReplano: string | null = null;
+        let motivoInterrupcaoEstrutural: string | null = null;
         while (ciclosSemAvanco < GOAL_LIMITS.MAX_CYCLES) {
             totalCycles++;
 
@@ -2528,17 +2587,33 @@ export class GoalExecutionLoop {
             );
 
             if (readyToValidate) {
+                const replansAntesValidacao = totalReplans;
                 const validationResult = await this.runValidationPhase(
                     currentGoal, totalCycles, totalReplans, priorFeedback, state, channelContext, onProgress,
-                    sentArtifacts, trackArtifact, AUDIO_DELIVERED_KEY,
+                    sentArtifacts, trackArtifact, AUDIO_DELIVERED_KEY, replanSemProgressoConsecutivo >= 1,
                 );
                 if (validationResult.action === 'earlyReturn') return validationResult.result;
                 currentGoal = validationResult.goal;
                 totalReplans = validationResult.totalReplans;
                 priorFeedback = validationResult.priorFeedback;
                 ciclosSemAvanco++;   // a validação não confirmou a conclusão: ciclo sem avanço
+                if (totalReplans > replansAntesValidacao) {
+                    const stallCheck = this.avaliarStallNoReplano(
+                        currentGoal, state, sentArtifacts, totalCycles, totalReplans,
+                        ultimaAssinaturaProgressoNoReplano, replanSemProgressoConsecutivo, priorFeedback,
+                    );
+                    ultimaAssinaturaProgressoNoReplano = stallCheck.assinaturaAtual;
+                    replanSemProgressoConsecutivo = stallCheck.consecutivos;
+                    priorFeedback = stallCheck.priorFeedback;
+                    if (stallCheck.motivoStall) {
+                        motivoInterrupcaoEstrutural = stallCheck.motivoStall;
+                        break;
+                    }
+                }
                 continue;
             }
+
+            const replansAntesStep = totalReplans;
 
             const stepExecResult = await this.runStepExecutionPhase(
                 currentGoal, pendingStep, totalCycles, totalReplans, state, channelContext,
@@ -2595,6 +2670,20 @@ export class GoalExecutionLoop {
             const avancou = currentGoal.currentPlan.some(s => s.id === pendingStep.id && s.status === 'completed');
             if (!avancou) ciclosSemAvanco++;
 
+            if (totalReplans > replansAntesStep) {
+                const stallCheck = this.avaliarStallNoReplano(
+                    currentGoal, state, sentArtifacts, totalCycles, totalReplans,
+                    ultimaAssinaturaProgressoNoReplano, replanSemProgressoConsecutivo, priorFeedback,
+                );
+                ultimaAssinaturaProgressoNoReplano = stallCheck.assinaturaAtual;
+                replanSemProgressoConsecutivo = stallCheck.consecutivos;
+                priorFeedback = stallCheck.priorFeedback;
+                if (stallCheck.motivoStall) {
+                    motivoInterrupcaoEstrutural = stallCheck.motivoStall;
+                    break;
+                }
+            }
+
             // Complemento do usuário chegado durante a execução (ver MessageBus.ts,
             // GoalOrchestrator.trySupplementActiveGoal) — roda DEPOIS do switch de outcome
             // acima, então o resultado real do step (sucesso/falha) já foi processado e
@@ -2618,6 +2707,8 @@ export class GoalExecutionLoop {
                 currentGoal = await this.planWithSpiral(currentGoal, supplementBlocker, priorFeedback, totalReplans + 1, state);
                 totalReplans++;
                 priorFeedback = supplementBlocker.description;
+                replanSemProgressoConsecutivo = 0;
+                ultimaAssinaturaProgressoNoReplano = null;
             } else if (supplements.length > 0) {
                 // Sem replanBudget para um replan dedicado — não descarta: soma ao priorFeedback,
                 // que Q1/contextualize() já injeta no contexto de qualquer chamada de LLM
@@ -2635,7 +2726,7 @@ export class GoalExecutionLoop {
         // Envio adiado pendente não é passo por fazer: só sai depois do veredito (mesma regra do readyToValidate). Com o envio
         // levado de um marco para o seguinte (S540), contá-lo deixava a validação final sem rodar (code-review de 18/12/2026).
         const allStepsDone = this.getPendingSteps(currentGoal.currentPlan).every(s => s.toolName === 'send_document' || s.toolName === 'send_audio');
-        if (allStepsDone) {
+        if (!motivoInterrupcaoEstrutural && allStepsDone) {
             log.info(`[GoalLoop] goal=${currentGoal.id} MAX_CYCLES=${GOAL_LIMITS.MAX_CYCLES} reached but all steps done — running final validation`);
             const activeMilestone = currentGoal.isConstruction && currentGoal.roadmap && currentGoal.roadmap.length > 0
                 ? currentGoal.roadmap[currentGoal.currentMilestoneIndex ?? 0]
@@ -2665,14 +2756,19 @@ export class GoalExecutionLoop {
         // O motivo da saída é um FATO a registrar e a dizer: antes o goal ia para "failed" sem uma linha de log explicando
         // (teste real 16/10/2026: 22 min, 4 replanos, "executing → failed" com um passo ainda por fazer e nada dizendo por quê).
         const pendentes = this.getPendingSteps(currentGoal.currentPlan);
-        const motivoDaSaida = allStepsDone
+        const motivoDaSaida = motivoInterrupcaoEstrutural ?? (allStepsDone
             ? `Atingi o limite de ${GOAL_LIMITS.MAX_CYCLES} ciclos sem avanço (passos que falharam ou replanejamentos) e a conferência final não confirmou a conclusão.`
             : `Atingi o limite de ${GOAL_LIMITS.MAX_CYCLES} ciclos sem avanço (passos que falharam ou replanejamentos) com ${pendentes.length} passo(s) ainda por fazer` +
-              (pendentes.length ? `: ${pendentes.map(s => `"${s.description.slice(0, 120)}"`).join('; ')}.` : '.');
-        log.warn(`[GoalLoop] goal=${currentGoal.id} MAX_CYCLES=${GOAL_LIMITS.MAX_CYCLES} ciclos sem avanço esgotados (ciclos no total=${totalCycles}) — replans=${totalReplans} pendentes=${pendentes.map(s => s.id).join(',') || 'nenhum'} → failed`);
+              (pendentes.length ? `: ${pendentes.map(s => `"${s.description.slice(0, 120)}"`).join('; ')}.` : '.'));
+        if (motivoInterrupcaoEstrutural) {
+            log.warn(`[GoalLoop] goal=${currentGoal.id} interrupção estrutural por falta de progresso (ciclos no total=${totalCycles}, semAvanco=${ciclosSemAvanco}) — replans=${totalReplans} → failed`);
+        } else {
+            log.warn(`[GoalLoop] goal=${currentGoal.id} MAX_CYCLES=${GOAL_LIMITS.MAX_CYCLES} ciclos sem avanço esgotados (ciclos no total=${totalCycles}) — replans=${totalReplans} pendentes=${pendentes.map(s => s.id).join(',') || 'nenhum'} → failed`);
+        }
         currentGoal = await this.entregarProntosAntesDaFalha(currentGoal, totalCycles, state);
         this.goalStore.setStatus(currentGoal.id, 'failed');
         const explanation = this.gracefulDelivery.buildFailureMessage(currentGoal, state.cognitiveContext, motivoDaSaida);
+        await onProgress?.({ goalId: currentGoal.id, cycle: totalCycles, event: 'failed', message: explanation });
         return this.buildResult(currentGoal, false, totalCycles, totalReplans, explanation, state.saidasCompletas);
     }
 
@@ -2772,6 +2868,7 @@ export class GoalExecutionLoop {
                 stepSuccessConfident: agentloopResult.stepSuccessConfident,
                 agentloopTraceId: agentloopResult.agentloopTraceId,
                 agentloopSubToolCalls: agentloopResult.agentloopSubToolCalls,
+                agentloopSubToolHistory: agentloopResult.agentloopSubToolHistory,
                 agentloopSubToolFailures: agentloopResult.agentloopSubToolFailures,
                 agentloopSubToolWrites: agentloopResult.agentloopSubToolWrites,
                 agentloopAlteracoes: agentloopResult.agentloopAlteracoes,
@@ -3080,13 +3177,18 @@ export class GoalExecutionLoop {
             stepSuccessConfident: boolean;
             agentloopTraceId?: string;
             agentloopSubToolCalls?: string[];
+            agentloopSubToolHistory?: SubToolExecution[];
             agentloopSubToolFailures?: Array<{ tool: string; error?: string }>;
             agentloopSubToolWrites?: string[];
             agentloopAlteracoes?: string[];
         }
     > {
         // Sem tool específica → chama AgentLoop com prompt focado no step
-        const cognitiveBlock = this.buildIncrementalExecutionContext(goal, step, state);
+        // ADR-051: orçamento restante efetivo calculado a partir da janela medida do modelo.
+        const modeloDaEtapa = process.env.MODEL_CHAT || undefined;
+        const teto = typeof this.providerFactory.tetoDeEntrada === 'function'
+            ? await this.providerFactory.tetoDeEntrada(modeloDaEtapa)
+            : { chars: DECISION_PROMPT_MAX_CHARS, origem: 'padrão (janela do modelo não medida)' };
         const focusLine = goal.cycleFocus
             ? `\nFoco do ciclo: ${goal.cycleFocus}`
             : '';
@@ -3127,19 +3229,32 @@ export class GoalExecutionLoop {
         const respostaDirective = GoalExecutionLoop.etapaEscreveARespostaFinal(goal.currentPlan ?? [], step)
             ? GoalExecutionLoop.diretivaDaRespostaFinal(goal.userIntent || goal.objective)
             : '';
-        const stepPromptSemResultados = [
+        const stepHeader = [
             `[GOAL STEP] ${this.sanitizeStepDescription(step.description)}`,
             `\nContexto do objetivo: ${goal.objective}`,
             focusLine,
             reflectionLine,
             evidenceDirective,
             respostaDirective,
-            cognitiveBlock ? `\n${cognitiveBlock}` : '',
         ].join('');
+        const orcamentoRestanteParaContexto = Math.max(0, teto.chars - stepHeader.length);
+        const cognitiveBlock = this.buildIncrementalExecutionContext(
+            goal,
+            step,
+            state,
+            orcamentoRestanteParaContexto,
+            teto.origem,
+        );
+        const stepPromptSemResultados = cognitiveBlock ? `${stepHeader}\n${cognitiveBlock}` : stepHeader;
         // Campanha 09/10/2026: os resultados INTEIROS dos passos anteriores e os passos que ainda virão. Antes, esta
         // etapa via 150–200 chars de cada resultado e refazia as consultas (goal de 08/10: "Top 10 losers" 2×,
         // Bitcoin de novo, memória gravada aqui e de novo no passo seguinte do plano).
-        const secaoDoPlano = GoalExecutionLoop.secaoDoPlanoParaEtapa(goal, step, state, DECISION_PROMPT_MAX_CHARS - stepPromptSemResultados.length);
+        const secaoDoPlano = GoalExecutionLoop.secaoDoPlanoParaEtapa(
+            goal,
+            step,
+            state,
+            Math.max(0, teto.chars - stepPromptSemResultados.length),
+        );
         const stepPrompt = stepPromptSemResultados + secaoDoPlano;
         const { channel: goalCh, userId: sessionUserId } = parseSessionKey(goal.sessionKey);
         const stepSessionKey = { channel: goalCh || 'unknown', userId: sessionUserId || goal.conversationId };
@@ -3299,6 +3414,7 @@ export class GoalExecutionLoop {
         const relatedTrace = traceManager.getRecentTraces(10).find(t => t.sessionId === goal.conversationId);
         let agentloopTraceId: string | undefined;
         let agentloopSubToolCalls: string[] | undefined;
+        let agentloopSubToolHistory: SubToolExecution[] | undefined;
         let agentloopSubToolFailures: Array<{ tool: string; error?: string }> | undefined;
         let agentloopSubToolWrites: string[] | undefined;
         if (relatedTrace) {
@@ -3316,7 +3432,7 @@ export class GoalExecutionLoop {
             // O erro vai como a ferramenta o escreveu. Truncado só para o goal persistido não
             // crescer sem limite — `api_request` embute o corpo da resposta HTTP no erro.
             agentloopSubToolFailures = relatedTrace.steps
-                .filter(s => s.type === 'tool_result' && s.data?.success === false)
+                .filter(s => s.type === 'tool_result' && s.data?.success === false && s.data?.argumentosRecusados !== true)
                 .map(s => {
                     const tool = String(s.data?.tool ?? '').trim();
                     const raw = s.data?.error;
@@ -3329,6 +3445,7 @@ export class GoalExecutionLoop {
             // AgentLoop.evidencesFromTrace). Fato para o StepSemanticValidator — NÃO alimenta
             // producedArtifactPaths, que decide qual arquivo enviar (um script auxiliar competiria com a entrega).
             agentloopSubToolWrites = writesFromTrace(relatedTrace.steps);
+            agentloopSubToolHistory = subToolHistoryFromTrace(relatedTrace.steps);
         }
 
         // Guarda de saída: step-name usado como path de arquivo (CR#5)
@@ -3359,7 +3476,7 @@ export class GoalExecutionLoop {
         const stepEvalForAttempt = { confidence: stepEval.confidence, reason: stepEval.reason };
         const toolResult = { success: stepEval.success, output: text };
 
-        return { earlyReturn: false, toolResult, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolFailures, agentloopSubToolWrites, agentloopAlteracoes: alteracoesDoPasso };
+        return { earlyReturn: false, toolResult, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolHistory, agentloopSubToolFailures, agentloopSubToolWrites, agentloopAlteracoes: alteracoesDoPasso };
     }
 
     /**
@@ -3383,6 +3500,7 @@ export class GoalExecutionLoop {
             stepSuccessConfident: boolean;
             agentloopTraceId?: string;
             agentloopSubToolCalls?: string[];
+            agentloopSubToolHistory?: SubToolExecution[];
             agentloopSubToolFailures?: Array<{ tool: string; error?: string }>;
             agentloopSubToolWrites?: string[];
             agentloopAlteracoes?: string[];
@@ -3390,7 +3508,7 @@ export class GoalExecutionLoop {
             deferredAudioArgs?: Record<string, unknown>;
         },
     ): CycleResult {
-        const { stepMutations, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolFailures, agentloopSubToolWrites, deferredSendArgs } = opts;
+        const { stepMutations, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolHistory, agentloopSubToolFailures, agentloopSubToolWrites, deferredSendArgs } = opts;
         // ADR-028: passo de tool direta → a alteração do próprio resultado; passo do agente → as do sub-turno.
         const alteracoes = opts.agentloopAlteracoes ?? (toolResult.success && toolResult.alteracao ? [toolResult.alteracao] : []);
 
@@ -3416,6 +3534,7 @@ export class GoalExecutionLoop {
             evaluation: stepEvalForAttempt,
             traceId: agentloopTraceId,
             subToolCalls: agentloopSubToolCalls,
+            subToolHistory: agentloopSubToolHistory,
             subToolFailures: agentloopSubToolFailures,
             subToolWrites: agentloopSubToolWrites,
             producedArtifactPaths: toolResult.artifactPaths,
@@ -3920,7 +4039,13 @@ export class GoalExecutionLoop {
         return linhas.join('\n');
     }
 
-    private buildIncrementalExecutionContext(goal: Goal, currentStep: PlanStep, state: GoalExecutionState): string {
+    private buildIncrementalExecutionContext(
+        goal: Goal,
+        currentStep: PlanStep,
+        state: GoalExecutionState,
+        orcamentoMaximo?: number,
+        origemTeto?: string,
+    ): string {
         const attempts = goal.attempts;
 
         // ── Derivar categorias a partir de goal.attempts ─────────────────────
@@ -4095,7 +4220,17 @@ export class GoalExecutionLoop {
         if (lines.length === 1) return '';
 
         lines.push('\n[FIM DO CONTEXTO COGNITIVO]');
-        return lines.join('\n');
+        const fullBlock = lines.join('\n');
+        if (orcamentoMaximo === undefined || fullBlock.length <= orcamentoMaximo) {
+            return fullBlock;
+        }
+        if (orcamentoMaximo <= 0) return '';
+        const template = (mantidos: number) =>
+            `\n...[contexto cognitivo cortado pelo sistema: exibindo primeiros ${mantidos} de ${fullBlock.length} caracteres — teto derivado de ${origemTeto ?? 'janela medida'}]\n[FIM DO CONTEXTO COGNITIVO]`;
+        const maxRodape = template(fullBlock.length).length;
+        if (orcamentoMaximo < maxRodape) return '';
+        const mantidos = orcamentoMaximo - maxRodape;
+        return fullBlock.slice(0, mantidos) + template(mantidos);
     }
 
     /**
@@ -4271,6 +4406,16 @@ export class GoalExecutionLoop {
         // com Python só para descobrir a data de amanhã — parado pelo modo SAFE. O relógio é fato medido: vai primeiro.
         const parts: string[] = [agoraParaOPlanejador()];
 
+        // Feedback do ciclo anterior (Q4 → Q1) e complementos do usuário têm prioridade antes de
+        // blocos de memória para que PromptComposer.enforceMemoryBudget() não os corte no fim.
+        if (priorFeedback && cycleNumber > 1) {
+            parts.push(
+                `Análise do ciclo ${cycleNumber - 1} (o que não funcionou):\n` +
+                `${priorFeedback}\n` +
+                `→ Ajuste a estratégia para resolver especificamente este problema.`
+            );
+        }
+
         // Memória semântica relevante ao objetivo
         try {
             const nodes = await this.memory.semanticSearch(goal.userIntent, 3);
@@ -4421,15 +4566,6 @@ export class GoalExecutionLoop {
             );
         }
 
-        // Feedback do ciclo anterior (Q4 → Q1)
-        if (priorFeedback && cycleNumber > 1) {
-            parts.push(
-                `Análise do ciclo ${cycleNumber - 1} (o que não funcionou):\n` +
-                `${priorFeedback}\n` +
-                `→ Ajuste a estratégia para resolver especificamente este problema.`
-            );
-        }
-
         const context = parts.join('\n\n');
         if (context) {
             log.info(`[GoalLoop] Q1 cycle=${cycleNumber} context_len=${context.length}`);
@@ -4454,12 +4590,61 @@ export class GoalExecutionLoop {
         }
 
         // Cache in-memory para a sessão atual (compatibilidade com código legado)
+        GoalExecutionLoop.adicionarEstrategiaFalhada(state, entry);
+    }
+
+    private static adicionarEstrategiaFalhada(state: GoalExecutionState, entry: string): void {
         if (!state.cognitiveContext.failedStrategies.includes(entry)) {
             state.cognitiveContext.failedStrategies.push(entry);
             if (state.cognitiveContext.failedStrategies.length > 6) {
                 state.cognitiveContext.failedStrategies.shift();
             }
         }
+    }
+
+    /**
+     * Assinatura estrutural objetiva de progresso (zero hash de saída textual livre e zero
+     * dependência de `step.id` mutável em `progressModel.components`).
+     * Captura entregas, artefatos verificados, escritas em disco, mutações ADR-028,
+     * marcos e critérios satisfeitos.
+     */
+    static assinaturaDeProgresso(goal: Goal, _state: GoalExecutionState, sentArtifacts: Set<string>): string {
+        const sent = sentArtifacts.size;
+        const produced = new Set(GoalExecutionLoop.producedArtifactPaths(goal.attempts)).size;
+        const writes = new Set(goal.attempts.flatMap(a => a.subToolWrites ?? [])).size;
+        const alteracoes = new Set(goal.attempts.flatMap(a => a.alteracoes ?? [])).size;
+        const milestone = goal.currentMilestoneIndex ?? 0;
+        const criteriaMet = (goal.successCriteria ?? [])
+            .filter(c => c.status === 'met')
+            .map(c => c.id)
+            .sort()
+            .join(',');
+        return `${sent}|${produced}|${writes}|${alteracoes}|${milestone}|${criteriaMet}`;
+    }
+
+    private avaliarStallNoReplano(
+        goal: Goal,
+        state: GoalExecutionState,
+        sentArtifacts: Set<string>,
+        totalCycles: number,
+        totalReplans: number,
+        ultimaAssinatura: string | null,
+        consecutivosAntes: number,
+        priorFeedback: string | undefined,
+    ): { assinaturaAtual: string; consecutivos: number; priorFeedback: string | undefined; motivoStall?: string } {
+        const assinaturaAtual = GoalExecutionLoop.assinaturaDeProgresso(goal, state, sentArtifacts);
+        const consecutivos = ultimaAssinatura !== null && assinaturaAtual === ultimaAssinatura
+            ? consecutivosAntes + 1
+            : 0;
+        if (consecutivos >= GOAL_LIMITS.STALL_DETECTION_WINDOW) {
+            const motivoStall = `Interrompido após ${consecutivos} replanejamentos consecutivos sem progresso líquido (ciclos=${totalCycles}, replans=${totalReplans}).`;
+            log.warn(`[GoalLoop] STALL-DETECTED goal=${goal.id} ${motivoStall}`);
+            return { assinaturaAtual, consecutivos, priorFeedback, motivoStall };
+        }
+        const notaStall = consecutivos >= 1 && !priorFeedback?.includes('[AVISO DE PROGRESSO]:')
+            ? `${priorFeedback ? `${priorFeedback}\n` : ''}[AVISO DE PROGRESSO]: O replanejamento anterior não produziu progresso líquido. Mude de abordagem ou ferramenta para destravar o objetivo.`
+            : priorFeedback;
+        return { assinaturaAtual, consecutivos, priorFeedback: notaStall };
     }
 
     /**
