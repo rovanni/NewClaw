@@ -95,7 +95,11 @@ export class WebSearchTool implements ToolExecutor {
 
         const deduped = this.rankCandidates(this.deduplicateCandidates(allCandidates), query).slice(0, Math.max(options.maxResults * 2, options.maxSources + 2));
         if (deduped.length === 0) {
-            return { success: false, output: '', error: this.descreverBuscaSemResultado(query, desfechos) };
+            const responderam = [...new Set(desfechos.filter(d => d.respondeu).map(d => d.fonte))];
+            if (responderam.length === 0) {
+                return { success: false, output: '', error: this.descreverBuscaSemResultado(query, desfechos) };
+            }
+            return { success: true, output: this.formatarSaidaSemResultados(query, desfechos) };
         }
 
         const pages = options.readPages
@@ -242,12 +246,32 @@ export class WebSearchTool implements ToolExecutor {
             : `${base} Tente simplificar ou especificar melhor a busca.`;
     }
 
+    /**
+     * Formata uma busca legítima que não encontrou resultados (ao menos uma fonte respondeu
+     * validamente, com lista vazia) como sucesso factual, informando eventuais falhas parciais.
+     */
+    private formatarSaidaSemResultados(query: string, desfechos: DesfechoDaFonte[]): string {
+        const lines: string[] = [];
+        lines.push(`Consulta: ${query}`);
+        lines.push(`Consultado em: ${new Date().toISOString()}`);
+        lines.push('Resultados agregados: 0');
+        lines.push(this.descreverBuscaSemResultado(query, desfechos));
+        const notes = [...this.falhasSemResposta(desfechos)].map(([fonte, falha]) => `Fonte falhou: ${fonte}: ${falha}`);
+        if (notes.length > 0) {
+            lines.push(`Observacoes tecnicas: ${[...new Set(notes)].slice(0, 3).join(' | ')}`);
+        }
+        return lines.join('\n').trim();
+    }
+
 
     private async bingNewsRss(query: string, maxResults: number): Promise<SearchCandidate[]> {
         const searchUrl = "https://www.bing.com/news/search?q=" + encodeURIComponent(query) + "&format=rss";
         const resp = await fetch(searchUrl, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
         exigirHttp200(resp);
         const xml = await resp.text();
+        if (!/<rss\b|<channel\b|<feed\b/i.test(xml)) {
+            throw new Error('Resposta HTTP 200 inválida (não é RSS/XML)');
+        }
         const results: SearchCandidate[] = [];
         const items = xml.split('<item>');
         
@@ -302,11 +326,17 @@ export class WebSearchTool implements ToolExecutor {
 
     private async wikipediaSearch(query: string, maxResults: number): Promise<SearchCandidate[]> {
         const url = `https://pt.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&utf8=&format=json`;
-        const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        const resp = await fetch(url, { headers: { 'User-Agent': 'NewClaw/2.4 (web_search)' }, signal: AbortSignal.timeout(8000) });
         exigirHttp200(resp);
 
-        const data = await resp.json() as { query?: { search?: Array<{ title?: string; snippet?: string; [key: string]: unknown }> } };
-        const items = Array.isArray(data?.query?.search) ? data.query.search : [];
+        const data = await resp.json() as { error?: { code?: string; info?: string }; query?: { search?: Array<{ title?: string; snippet?: string; [key: string]: unknown }> } };
+        if (data?.error) {
+            throw new Error(`Wikipedia API error: ${data.error.code || data.error.info || 'desconhecido'}`);
+        }
+        if (!data || typeof data !== 'object' || !Array.isArray(data.query?.search)) {
+            throw new Error('Resposta HTTP 200 inválida (estrutura query.search ausente)');
+        }
+        const items = data.query.search;
         return items.slice(0, maxResults).map((item) => ({
             title: this.cleanText(item.title || ''),
             url: `https://pt.wikipedia.org/wiki/${encodeURIComponent(String(item.title || '').replace(/\s+/g, '_'))}`,
@@ -332,8 +362,20 @@ export class WebSearchTool implements ToolExecutor {
         const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
         exigirHttp200(resp);
 
-        const data = await resp.json() as { items?: Array<{ title?: string; link?: string; snippet?: string; [key: string]: unknown }> };
-        const items = Array.isArray(data?.items) ? data.items : [];
+        const data = await resp.json() as {
+            error?: { code?: number | string; message?: string };
+            kind?: string;
+            searchInformation?: unknown;
+            queries?: unknown;
+            items?: Array<{ title?: string; link?: string; snippet?: string; [key: string]: unknown }>;
+        };
+        if (data?.error) {
+            throw new Error(`Google Search API error: ${data.error.message || data.error.code || 'desconhecido'}`);
+        }
+        if (!data || typeof data !== 'object' || (!Array.isArray(data.items) && !data.searchInformation && !data.queries && data.kind !== 'customsearch#search')) {
+            throw new Error('Resposta HTTP 200 inválida (estrutura Google Search ausente)');
+        }
+        const items = Array.isArray(data.items) ? data.items : [];
         return items.slice(0, maxResults).map((item: { title?: string; link?: string; snippet?: string; [key: string]: unknown }) => ({
             title: this.cleanText(item.title || ''),
             url: String(item.link || '').trim(),
@@ -393,7 +435,10 @@ export class WebSearchTool implements ToolExecutor {
         exigirHttp200(resp);
 
         const data = await resp.json() as { results?: Array<{ title?: string; url?: string; content?: string; [key: string]: unknown }> };
-        const results = Array.isArray(data?.results) ? data.results : [];
+        if (!data || typeof data !== 'object' || !Array.isArray(data.results)) {
+            throw new Error('Resposta HTTP 200 inválida (campo results ausente)');
+        }
+        const results = data.results;
         return results.slice(0, maxResults).map((item: { title?: string; url?: string; content?: string; [key: string]: unknown }) => ({
             title: this.cleanText(item.title || ''),
             url: String(item.url || '').trim(),

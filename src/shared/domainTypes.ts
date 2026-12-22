@@ -182,6 +182,24 @@ export interface PlanStep {
      * 16/07/2026 — 3 arquivos .pptx enviados pra 1 pedido de "mudar as cores", um por retry).
      */
     originStepId?: string;
+    /**
+     * Envio adiado levado de um marco concluído para o plano do marco seguinte (índice do marco de origem). O arquivo
+     * é do marco anterior: não prova nada sobre o trabalho do marco atual, então fica fora do atalho estrutural
+     * `pending_send_verified_on_disk` (code-review de 18/12/2026, S540).
+     */
+    levadoDoMarco?: number;
+    /**
+     * S529 (17/12/2026, D1): etapa do agente INSERIDA por `sanitizePlanSteps` antes de um `send_audio` para escrever o
+     * texto que ele fala. Ela só escreve a resposta (o envio é o passo seguinte), por isso não é obrigada a chamar
+     * ferramenta. Marca estrutural: uma etapa que o planejador escreveu, mesmo alimentando o áudio, não a tem.
+     */
+    escreveOTextoDoAudio?: boolean;
+    /**
+     * S531 (17/12/2026, D2): o que a etapa faz, numa frase curta para o usuário, escrita por quem planejou (o planejador ou o
+     * revisor de risco) no idioma configurado. É o que o relato de progresso mostra; `description` é instrução para o
+     * executor e nunca vai ao usuário. Sem resumo, o relato diz "etapa N de M".
+     */
+    resumoParaOUsuario?: string;
 }
 
 // ── Attempts ─────────────────────────────────────────────────────────────────
@@ -204,6 +222,17 @@ export interface ToolMutation {
  * aqui, só ganharam nome.
  */
 export type AttemptOutcome = 'success' | 'failure' | 'partial';
+
+export type SubToolStatus = 'ok' | 'error' | 'incomplete';
+
+export interface SubToolExecution {
+    seq: number;
+    tool: string;
+    inputKey: string;
+    status: SubToolStatus;
+    error?: string;
+    argumentosRecusados?: true;
+}
 
 export interface GoalAttempt {
     id: string;
@@ -253,6 +282,12 @@ export interface GoalAttempt {
      * diretamente no histórico do goal, sem custo de armazenamento relevante.
      */
     subToolCalls?: string[];
+    /**
+     * Histórico cronológico das subchamadas de ferramenta dentro do sub-turno `agentloop`,
+     * com `seq` monotônico, `inputKey` canônico e 3 estados (`ok`, `error`, `incomplete`).
+     * Chamadas sem `tool_result` no trace permanecem `incomplete`.
+     */
+    subToolHistory?: SubToolExecution[];
     /**
      * `ADR-011`: as invocações de ferramenta do sub-turno que FALHARAM, com o erro que cada uma
      * reportou (`ToolResult.error`, sem reescrita). Fato estrutural observado, nunca veredito.
@@ -360,6 +395,12 @@ export interface Goal {
      */
     deliveryToolsEverPromised?: string[];
     /**
+     * ADR-059, incremento 4: os nomes das skills que o planejador escolheu para o plano vigente (lista de títulos). O texto
+     * delas vai em cada passo, sem nova escolha; o replano pode trocar. Ausente ou vazio = nenhuma (o passo ainda vê a lista
+     * e pode carregar com `carregar_ferramenta`).
+     */
+    skillsDoPlano?: string[];
+    /**
      * ADR-048: o pedido que criou este goal foi falado (`metadata.modalidade` do turno) e a resposta vai ser ouvida. Gravado
      * para valer também depois de uma aprovação (`resumeFromAuth` reconstrói o contexto do turno a partir do goal). Ausente =
      * texto, o de sempre.
@@ -371,6 +412,12 @@ export interface Goal {
     isConstruction?: boolean;          // true se o objetivo é classificado como construção incremental
     roadmap?: string[];                // lista de marcos (milestones) do projeto
     currentMilestoneIndex?: number;    // índice do marco atualmente ativo
+    /**
+     * Quando o marco atual começou (epoch ms). Os critérios de sucesso do marco são checados só com as tentativas a partir
+     * daqui: um envio do marco anterior não cumpre o critério de entrega do marco novo (code-review de 18/12/2026).
+     * Ausente = 1º marco ou goal sem roteiro.
+     */
+    marcoIniciadoEm?: number;
     allowRoadmapAdjustment?: boolean;  // true se o planner puder ajustar dinamicamente o roadmap em caso de blockers/dependências
 
     /** Checklist de critérios para validar conclusão do goal sem LLM. Gerado no plan inicial e preservado entre replans. */
@@ -384,6 +431,12 @@ export interface Goal {
     requiresAuth: boolean;
     authorizationScope: string[];      // tools autorizadas para este goal
     pendingTxnId?: string;            // ID de AuthTransaction pendente
+    /**
+     * ADR-057: o goal parou porque o que falta só o usuário pode dar (senha recusada, autorização, uma escolha) — esta é a
+     * pergunta que ele recebeu, escrita pelo juiz de conclusão. Presente só com status 'blocked'; a resposta retoma este
+     * mesmo goal (GoalOrchestrator). Some ao entrar em estado terminal.
+     */
+    perguntaPendente?: string;
 
     createdAt: number;
     updatedAt: number;

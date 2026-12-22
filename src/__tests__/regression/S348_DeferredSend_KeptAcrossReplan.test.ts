@@ -54,12 +54,14 @@ console.log('\n=== S348-2 — sem duplicar nem reenviar ===');
         'envio PLANEJADO (sem originStepId) não é mantido — evita enviar o arquivo de ontem');
 }
 
-console.log('\n=== S348-3 — os três pontos que trocam/zeram o plano usam a regra ===');
+console.log('\n=== S348-3 — os pontos que trocam/zeram o plano usam a regra ===');
 {
     const src = fs.readFileSync(path.join(process.cwd(), 'src', 'loop', 'GoalExecutionLoop.ts'), 'utf-8');
     const usos = (src.match(/GoalExecutionLoop\.pendingDeferredSends\(/g) ?? []).length;
-    assert(usos === 3, `replan + plano rejeitado pelo Q2 (CR#3) + plano rejeitado sem etapa de resposta (059) — encontrados: ${usos}`);
-    assert(/finalPlan = \[\.\.\.finalPlan, \.\.\.enviosMantidos\];[\s\S]{0,400}const preservedCriteria/.test(src), 'no replan, mantido ANTES dos critérios (a promessa não conta como abandonada)');
+    // + troca de marco (S540, 18/12/2026): guarda os envios ao zerar o plano e os junta ao plano do marco novo.
+    assert(usos === 5, `replan + plano rejeitado pelo Q2 (CR#3) + plano rejeitado sem etapa de resposta (059) + troca de marco (2) — encontrados: ${usos}`);
+    // 18/12/2026: os critérios do replano passaram a sair de criteriosDoPlanoNovo (S534); a ordem continua sendo o que importa.
+    assert(/finalPlan = \[\.\.\.finalPlan, \.\.\.enviosMantidos\];[\s\S]{0,400}const mergedCriteria = GoalExecutionLoop\.criteriosDoPlanoNovo\(/.test(src), 'no replan, mantido ANTES dos critérios (a promessa não conta como abandonada)');
 }
 
 console.log(`\n${'─'.repeat(60)}`);

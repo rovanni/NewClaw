@@ -20,6 +20,12 @@
 
     - **Durante o trabalho:** `npm run test:regression:afetados` — roda só os testes afetados pelas mudanças desde que a branch saiu de `origin/main` (commits, alterações não commitadas e arquivos novos). A seleção é conservadora e mostra o motivo de cada teste escolhido (ver `docs/testes/TESTES_AFETADOS.md`).
     - **Ao terminar, antes de enviar ao GitHub (push ou PR):** a suíte completa, `npm run test:regression`. O resultado dos afetados nunca substitui a completa nem pode ser relatado como "suíte verde" — o relatório diz `modo: "afetados"`. O CI também roda a completa em todo push e PR.
+    - **Sempre que fizer uma correção, utilizar as skills de validação pertinentes** antes de declarar concluído ou enviar ao GitHub:
+      - **Revisão do diff (`/review` / `/code-review`):** aplicar o checklist de revisão pré-landing (duas passadas + *Fix-First*) sobre o diff completo para capturar regressões sutis, casos de borda e desvios de contrato.
+      - **Validação em instância isolada real (`verify` — `.agents/skills/verify/SKILL.md` / `.claude/skills/verify/SKILL.md`):** subir instância isolada com LLM, banco, workspace e porta separados conforme a Etapa 4 da Validação Progressiva (`docs/DIRETRIZ_ARQUITETURA_2026-07-13.md`).
+      - **Investigação de falhas (`/investigate`):** usar quando um teste real ou de regressão falhar.
+      - **Auditoria de segurança (`security-audit` — `.claude/skills/security-audit/SKILL.md`):** usar quando a mudança tocar autenticação, rede, SQL, IPC, execução shell ou fronteira de confiança.
+      - Ler sempre o `SKILL.md` ou checklist real antes de executar, sem presumir procedimentos, e registrar no relatório quais skills foram aplicadas e eventuais limitações do ambiente.
 
 7. **Consultar os alertas de segurança do GitHub.** Ao trabalhar neste projeto, verifique os problemas reportados em [GitHub Security do NewClaw](https://github.com/rovanni/NewClaw/security) e considere os alertas relevantes para a mudança investigada.
 

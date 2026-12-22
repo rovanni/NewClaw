@@ -93,7 +93,7 @@ async function main() {
         /fingerprint\(steps: PlanStep\[\]\): string \{\s*return steps\.map\(s => s\.toolName \?\? 'agentloop'\)\.join\('→'\)/.test(guardSrc),
         'fingerprint() = steps.map(toolName).join("→") — confirmado no código real, não assumido'
     );
-    assert(!guardSrc.includes('toolArgs'), 'confirmado: toolArgs NÃO participa do fingerprint');
+    assert(!/fingerprint[\s\S]{0,120}toolArgs/.test(guardSrc), 'confirmado: toolArgs NÃO participa do fingerprint');
     assert(!/fingerprint[\s\S]{0,120}objective/.test(guardSrc), 'confirmado: goal.objective NÃO participa do fingerprint');
     {
         const fpAB = StrategyDiversityGuard.fingerprint(plan('read', 'write'));

@@ -2,8 +2,10 @@
  * SkillDiscovery — quais skills servem a um pedido, pelos gatilhos delas (ADR-040).
  *
  * Um gatilho é uma FRASE que a pessoa escreveria ("o que tenho hoje"); casa inteira, com fronteira de palavra e sem
- * diferença de acento. É a única regra de escolha por texto: o agente (AgentLoop), o planejador (GoalOrchestrator →
- * getSkillContextForQuery, GoalExecutionLoop) e o RiskAnalyzer usam esta mesma função.
+ * diferença de acento. É a única regra de escolha por texto. Depois da ADR-059 (17/12/2026), nem o agente nem o planejador
+ * escolhem mais por gatilho: o agente vê a lista de títulos e carrega o que servir, e o planejador escolhe no plano
+ * (incremento 4). Quem ainda lê gatilhos: o RiskAnalyzer (`matchSkillByTrigger`) e o SkillLearner. `discoverSkills` ficou
+ * sem chamador em produção; sai junto com a revisão dos gatilhos (ADR-059, "fora desta ADR").
  *
  * Saiu em 17/11/2026 (ADR-040, decisão da operadora) o casamento por palavra de etiqueta e de descrição
  * (`byCapability`, Sprint 3.7A): nas 443 mensagens reais medidas ele trazia até 26 skills (p90 6), puxadas por "quando",

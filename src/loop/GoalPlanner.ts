@@ -11,7 +11,8 @@
  * Output: PlanStep[] — lista de steps com toolName, toolArgs e fallbackSteps.
  */
 
-import { linhaDoCatalogo } from '../skills/SkillLoader';
+import { indiceDeSkills } from '../skills/SkillLoader';
+import { campoDoResumoParaOUsuario, campoDoAvisoDeInicio, textoDoAvisoDeInicio } from './relatoDeProgresso';
 import path from 'path';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
@@ -41,6 +42,28 @@ export interface PlanResult {
     adjustedRoadmap?: string[];
     /** Checklist de critérios verificáveis que provam a conclusão do goal. Gerado APENAS no plan inicial. */
     successCriteria?: SuccessCriterion[];
+    /**
+     * ADR-059, incremento 4: nomes das skills que os passos devem seguir, escolhidos pelo planejador na lista de títulos e
+     * conferidos contra as skills deste sistema. Ausente = o planejador não disse (o replano mantém as do plano vigente);
+     * `[]` = nenhuma.
+     */
+    skills?: string[];
+    /** E2: o aviso de início que o planejador escreveu para o usuário (só no plano inicial). Ausente = não escreveu. */
+    avisoDeInicio?: string;
+}
+
+/**
+ * ADR-059, incremento 4 — a lista de títulos para o planejador ESCOLHER: nome e para que serve (a mesma lista do agente).
+ * Antes o planejador via só os nomes, dentro do `[ENV]` (`skills: [a,b,…]`), e quem escolhia o texto que ele recebia era o
+ * gatilho casado no pedido (`GoalOrchestrator`, "INSTRUÇÕES DE SKILL ATIVAS").
+ */
+function blocoDeEscolhaDeSkills(skillsSummary?: string, atuais?: readonly string[]): string {
+    if (!skillsSummary) return '';
+    const vigentes = atuais && atuais.length > 0
+        ? `\nSkills do plano atual: ${atuais.join(', ')} — mantenha, troque ou tire conforme a nova estratégia.`
+        : '';
+    return `\nHABILIDADES (skills) — só os títulos. Em "skills", liste os nomes EXATOS das que os passos devem seguir: o texto ` +
+        `inteiro delas vai junto em cada passo. Nenhuma serve: "skills": [].${vigentes}\n${skillsSummary}\n`;
 }
 
 // ── Contratos de ferramentas — injetado em todos os prompts de planejamento ──
@@ -159,9 +182,46 @@ function buildToolDescriptions(toolNames: string[]): string {
 
 // ── Prompt templates ─────────────────────────────────────────────────────────
 
+/**
+ * O roteiro inteiro, com o que já foi concluído marcado — fato do goal. Rodada com o Qwen4 (18/12/2026): o prompt mostrava
+ * só o marco atual e pedia "os marcos já concluídos ficam como estão: não os repita" sem dizer quais eram; o ajuste do
+ * roteiro criou "Garantir que o README.md exista" depois de o marco 4 tê-lo criado. Os arquivos que já existem vêm no
+ * CONTEXTO (ESTADO ATUAL DO WORKSPACE).
+ */
+export function blocoDoRoteiro(goal: Pick<Goal, 'roadmap' | 'currentMilestoneIndex'>): string {
+    const roteiro = goal.roadmap ?? [];
+    if (roteiro.length === 0) return '';
+    const atual = goal.currentMilestoneIndex ?? 0;
+    const linhas = roteiro.map((m, i) => `  ${i < atual ? '✓ concluído' : i === atual ? '👉 atual' : '· a fazer'} — Marco ${i + 1}: ${m}`);
+    return `ROTEIRO (marcos concluídos já estão feitos: não planeje de novo o que eles entregaram):\n${linhas.join('\n')}\n`;
+}
+
+/**
+ * Rodada 5 com o Qwen4 (18/12/2026): só o prompt do plano inicial pedia `successCriteria`; o do replano não tinha o
+ * campo, e nos 10 replanos da rodada o juiz continuou recebendo os critérios do plano abandonado. Campo e regras num
+ * lugar só, usados pelos dois prompts.
+ */
+function campoDosCriteriosDeSucesso(): string {
+    return `  "successCriteria": [
+    { "id": "c1", "description": "O que deve ser verdade quando o objetivo estiver concluído", "check": "tool_succeeded|output_contains|output_not_contains|file_exists|response_produced", "tool": "nome_da_tool", "value": "texto opcional para contains/not_contains" }
+  ]`;
+}
+
+function regrasDosCriteriosDeSucesso(): string {
+    return `CRITÉRIOS DE SUCESSO (successCriteria) — máximo 3, verificados deterministicamente:
+- tool_succeeded: algum attempt da tool teve resultado de sucesso. Ex: envio de arquivo → { "check": "tool_succeeded", "tool": "send_document" }
+- output_not_contains: output de attempt bem-sucedido NÃO contém value. Ex: nome substituído → { "check": "output_not_contains", "tool": "exec_command", "value": "NomeAntigo" }
+- output_contains: output contém value. Ex: conteúdo esperado existe → { "check": "output_contains", "tool": "exec_command", "value": "NovoConteudo" }
+- file_exists: exec_command retornou output não-vazio (arquivo encontrado). Ex: arquivo criado → { "check": "file_exists", "tool": "exec_command" }
+- response_produced: o objetivo só está concluído quando existe uma resposta em texto, adequada à pergunta do usuário — não basta ter coletado dados ou executado um side-effect (ex: memory_write) sem apresentá-los. Use quando o pedido do usuário é uma PERGUNTA (pedir informação, comparação, explicação, análise) — não use para pedidos de AÇÃO pura sem pergunta embutida (ex: "salve isso na memória", "delete o arquivo X"). Ex: { "id": "c_resposta", "description": "Existe uma resposta que endereça a pergunta do usuário", "check": "response_produced" }. Este critério nunca é satisfeito automaticamente — sua presença só direciona a validação final para examinar se a resposta existe, não decide sozinho.
+Inclua SEMPRE um critério tool_succeeded para send_document quando o objetivo envolve entrega de arquivo, e um critério tool_succeeded para send_audio quando o objetivo envolve entrega de áudio. Isso é reforço de qualidade — mesmo que você esqueça, o sistema garante esses critérios automaticamente com base nas tools do plano final.`;
+}
+
 function buildPlanPrompt(goal: Goal, availableTools: string[], skillContext?: string, runtimeContext?: string, capabilityContext?: string, skillsSummary?: string, activeMilestone?: string, toolDescriptions?: string): string {
     const goalText  = `${goal.objective} ${goal.userIntent}`;
-    const capBlock  = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, skillsSummary);
+    // ADR-059, incremento 4: a lista de skills vai no bloco de escolha (nome e para que serve), não repetida no [ENV].
+    const capBlock  = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText);
+    const escolhaDeSkills = blocoDeEscolhaDeSkills(skillsSummary);
     const skillBlock = skillContext
         ? `\nINSTRUÇÕES DE SKILL ATIVAS (siga rigorosamente):\n${skillContext}\n`
         : '';
@@ -178,7 +238,7 @@ function buildPlanPrompt(goal: Goal, availableTools: string[], skillContext?: st
     const milestoneInstruction = activeMilestone
         ? `\n⚠️ CONSTRUÇÃO INCREMENTAL ATIVA:
 Foque APENAS em planejar passos para resolver o Marco Atual. NÃO tente resolver o objetivo global ou outros marcos do roadmap ainda.
-MARCO ATUAL A SER RESOLVIDO: ${activeMilestone}\n`
+MARCO ATUAL A SER RESOLVIDO: ${activeMilestone}\n${blocoDoRoteiro(goal)}`
         : '';
 
     const CONTENT_REF_PATTERN = /\b(esse|aquele|este|aquela|aquele)\s+conteúdo\b|o\s+que\s+eu\s+enviei|com\s+(esse|este|aquele|aquela)\s+conteúdo|usando\s+(aquele|esse|este)\s+conteúdo|\besse\s+material\b|\baquele\s+material\b/i;
@@ -193,7 +253,7 @@ ESTRATÉGIA OBRIGATÓRIA — siga exatamente esta ordem:
         : '';
 
     const roadmapAdjustmentInstruction = goal.allowRoadmapAdjustment
-        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode retornar o roadmap inteiro redefinido e atualizado na propriedade JSON "adjustedRoadmap" (máximo de 3 a 5 marcos). Caso contrário, omita essa propriedade.\n`
+        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode retornar na propriedade JSON "adjustedRoadmap" os marcos que FALTAM, a partir do marco atual (inclusive), já reordenados (máximo de 3 a 5 marcos). O marco atual continua primeiro, com o mesmo texto: os passos deste plano são para ele. Os marcos já concluídos ficam como estão: não os repita. Caso contrário, omita essa propriedade.\n`
         : '';
 
     return `Você é um planejador de tarefas. Decomponha o objetivo abaixo em steps executáveis com ferramentas.
@@ -201,7 +261,7 @@ ESTRATÉGIA OBRIGATÓRIA — siga exatamente esta ordem:
 OBJETIVO GLOBAL: ${goal.objective}
 INTENÇÃO ORIGINAL: ${goal.userIntent}
 ${milestoneInstruction}
-${pathsBlock}${contentRefBlock}${capBlock ? `\n${capBlock}\n` : ''}${skillBlock}${contextBlock}
+${pathsBlock}${contentRefBlock}${capBlock ? `\n${capBlock}\n` : ''}${escolhaDeSkills}${skillBlock}${contextBlock}
 Ferramentas disponíveis (use EXATAMENTE esses nomes): ${availableTools.join(', ')}
 ${toolDescriptions ?? ''}
 ${buildToolContracts(availableTools)}
@@ -212,6 +272,7 @@ Responda APENAS com JSON válido (sem markdown):
     {
       "id": "step_1",
       "description": "descrição curta do que este step faz",
+      ${campoDoResumoParaOUsuario()},
       "toolName": "write",
       "toolArgs": {
         "path": "index.html",
@@ -221,19 +282,13 @@ Responda APENAS com JSON válido (sem markdown):
     }
   ],
   "strategy": "descrição de 1 linha da estratégia geral",
+  ${campoDoAvisoDeInicio()},
+  "skills": ["nome-da-skill"],
   "adjustedRoadmap": ["Marco 1...", "Marco 2..."],
-  "successCriteria": [
-    { "id": "c1", "description": "O que deve ser verdade quando o objetivo estiver concluído", "check": "tool_succeeded|output_contains|output_not_contains|file_exists|response_produced", "tool": "nome_da_tool", "value": "texto opcional para contains/not_contains" }
-  ]
+${campoDosCriteriosDeSucesso()}
 }
 
-CRITÉRIOS DE SUCESSO (successCriteria) — máximo 3, verificados deterministicamente:
-- tool_succeeded: algum attempt da tool teve resultado de sucesso. Ex: envio de arquivo → { "check": "tool_succeeded", "tool": "send_document" }
-- output_not_contains: output de attempt bem-sucedido NÃO contém value. Ex: nome substituído → { "check": "output_not_contains", "tool": "exec_command", "value": "NomeAntigo" }
-- output_contains: output contém value. Ex: conteúdo esperado existe → { "check": "output_contains", "tool": "exec_command", "value": "NovoConteudo" }
-- file_exists: exec_command retornou output não-vazio (arquivo encontrado). Ex: arquivo criado → { "check": "file_exists", "tool": "exec_command" }
-- response_produced: o objetivo só está concluído quando existe uma resposta em texto, adequada à pergunta do usuário — não basta ter coletado dados ou executado um side-effect (ex: memory_write) sem apresentá-los. Use quando o pedido do usuário é uma PERGUNTA (pedir informação, comparação, explicação, análise) — não use para pedidos de AÇÃO pura sem pergunta embutida (ex: "salve isso na memória", "delete o arquivo X"). Ex: { "id": "c_resposta", "description": "Existe uma resposta que endereça a pergunta do usuário", "check": "response_produced" }. Este critério nunca é satisfeito automaticamente — sua presença só direciona a validação final para examinar se a resposta existe, não decide sozinho.
-Inclua SEMPRE um critério tool_succeeded para send_document quando o objetivo envolve entrega de arquivo, e um critério tool_succeeded para send_audio quando o objetivo envolve entrega de áudio. Isso é reforço de qualidade — mesmo que você esqueça, o sistema garante esses critérios automaticamente com base nas tools do plano final.
+${regrasDosCriteriosDeSucesso()}
 
 ⚠️ GERAÇÃO DE CONTEÚDO EXTENSO (slides, relatórios, HTML completo, documentos) — LEIA PRIMEIRO:
 Quando o objetivo exige criar um artefato extenso (apresentação, relatório, HTML de slides, documento longo):
@@ -244,6 +299,7 @@ Quando o objetivo exige criar um artefato extenso (apresentação, relatório, H
      Step 2: {sem toolName} "Gere o HTML completo dos slides de Scrum com Reveal.js usando os dados pesquisados acima"
      Step 3: send_document (entregar)
   → O AgentLoop tem acesso ao output de web_search/read e produzirá o artefato real — você não pode pré-gerar isso no JSON do plano.
+  → É um caso da regra VALOR QUE OUTRO PASSO VAI TRAZER (abaixo), que vale para qualquer argumento.
   → Qualquer write step com content curto ou placeholder será BLOQUEADO automaticamente pelo sistema.
 
 CRIAÇÃO DE CONTEÚDO — regras para steps com "write" (conteúdo ESTÁTICO, não depende de pesquisa):
@@ -267,7 +323,9 @@ ${roadmapAdjustmentInstruction}
 ARGS OBRIGATÓRIOS POR FERRAMENTA:
 ${buildRequiredArgsReference()}
 
-${buildBatchCollectionBlock()}`.trim();
+${buildBatchCollectionBlock()}
+
+${regraDoValorQueOutroPassoTraz()}`.trim();
 }
 
 // ARCH-025: os dois blocos abaixo eram copiados à mão em buildPlanPrompt() e buildReplanPrompt()
@@ -300,6 +358,21 @@ function buildBatchCollectionBlock(): string {
   1. memory_search — verifique o que já está salvo sobre esses itens.
   2. Sem toolName (AgentLoop): inclua na description a lista COMPLETA de itens e instrua explicitamente a iterar sobre todos. Ex: "busque crypto_analysis para BTC, ETH, SOL, River, ZEC e Pi individualmente e consolide os resultados".
 - O AgentLoop executará a iteração completa automaticamente — não limite a lista.`;
+}
+
+/**
+ * Nunca Adivinhar no plano. Objetivo da Selic (VPS, 18/12/2026): o plano saiu com step_1 `web_search` "taxa Selic hoje" e
+ * step_3 `exec_command` "python3 simulacao_selic_40anos.py 15.0 12.0 10.0" — o 15% foi escrito pelo planejador ANTES da
+ * busca, que trouxe 13,75%. O replano seguinte reaproveitou o 15% da saída do step_3, o juiz reprovou o número central e só
+ * a terceira geração do plano acertou. A regra de omitir `toolName` já existia, mas só para conteúdo extenso; aqui vale
+ * para todo argumento que vem de outro passo. Texto num lugar só, usado pelo plano e pelo replano (`S542`).
+ */
+function regraDoValorQueOutroPassoTraz(): string {
+    return `VALOR QUE OUTRO PASSO VAI TRAZER — nunca escreva no plano um dado que ainda não foi observado:
+- Se um argumento depende do resultado de um passo anterior (o número, a data ou a taxa que uma busca vai trazer; o caminho ou o nome que um comando vai descobrir; o conteúdo gerado com os dados pesquisados), você ainda não tem esse valor ao escrever o plano. Um valor escrito agora é palpite, e os passos seguintes o tratariam como fato.
+- O passo que usa esse valor fica SEM toolName e SEM toolArgs, e a description diz de qual passo vem o valor. O AgentLoop executa esse passo em runtime, com o resultado observado dos passos anteriores.
+- Exemplo ("quanto rende um aporte mensal à Selic?"): step_1 web_search "taxa Selic atual"; step_2 write de um script que recebe a taxa pela linha de comando (conteúdo estático, pode ir completo); step_3 {sem toolName} "Rode o script do step_2 com a taxa encontrada no step_1".
+- Valor já observado — no pedido do usuário, no CONTEXTO ou na saída de um passo que o buscou — pode ir fixo.`;
 }
 
 // Campanha A (S-A1): projeção factual do histórico do goal para o replan.
@@ -335,11 +408,15 @@ export function buildAttemptFactsBlock(
     for (let i = attempts.length - 1; i >= 0 && chosen.length < limites.maxPassos; i--) {
         const a = attempts[i];
         const body = a.result === 'failure' ? (a.error ?? '') : (a.output ?? '');
-        if (!body.trim()) continue;
+        const subFailures = (a.subToolFailures ?? [])
+            .filter(f => f.tool)
+            .map(f => `${f.tool}${f.error ? ` (${headAndTail(f.error, 80)})` : ''}`);
+        const subPart = subFailures.length > 0 ? ` [sub-falhas: ${subFailures.join('; ')}]` : '';
+        if (!body.trim() && !subPart) continue;
         const target = a.args?.['command'] ?? a.args?.['path'] ?? a.args?.['file_path'];
         const targetPart = typeof target === 'string' ? ` — ${headAndTail(target, 100)}` : '';
-        const label = `Passo ${i + 1} — ${a.toolName} — ${a.result}${targetPart}\n  saída: `;
-        const line = label + headAndTail(body, limites.maxPorPasso);
+        const label = `Passo ${i + 1} — ${a.toolName} — ${a.result}${targetPart}${subPart}\n  saída: `;
+        const line = label + (body.trim() ? headAndTail(body, limites.maxPorPasso) : '(sem saída textual)');
         if (used + line.length + 1 > budget) break;
         chosen.push(line);
         used += line.length + 1;
@@ -400,7 +477,9 @@ function buildLoopDirective(opts: {
 function buildReplanPrompt(goal: Goal, blocker: GoalBlocker, reflectionHint: string, availableTools: string[], runtimeContext?: string, capabilityContext?: string, skillsSummary?: string, activeMilestone?: string, skillContext?: string, diversityBlock?: string, progressModel?: GoalProgressModel, operationalHint?: string, attemptFacts?: string): string {
     const goalText            = `${goal.objective} ${goal.userIntent}`;
     const compressedRefl      = PromptComposer.compressReflection(reflectionHint);
-    const capBlock            = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, skillsSummary, compressedRefl);
+    // ADR-059, incremento 4: a lista de skills vai no bloco de escolha, com as do plano atual (o replano pode trocar).
+    const capBlock            = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, undefined, compressedRefl);
+    const escolhaDeSkills     = blocoDeEscolhaDeSkills(skillsSummary, goal.skillsDoPlano);
     const skillBlock          = skillContext ? `\nINSTRUÇÕES DE SKILL ATIVAS (siga rigorosamente para este replan):\n${skillContext}\n` : '';
 
     const strategiesBlock = goal.strategiesTried.length > 0
@@ -598,11 +677,11 @@ ${attemptFacts}
     const milestoneInstruction = activeMilestone
         ? `\n⚠️ CONSTRUÇÃO INCREMENTAL ATIVA:
 Proponha uma nova estratégia para resolver o Marco Atual. NÃO tente resolver o objetivo global ou outros marcos do roadmap ainda.
-MARCO ATUAL A SER RESOLVIDO: ${activeMilestone}\n`
+MARCO ATUAL A SER RESOLVIDO: ${activeMilestone}\n${blocoDoRoteiro(goal)}`
         : '';
 
     const roadmapAdjustmentInstruction = goal.allowRoadmapAdjustment
-        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode sugerir o roadmap inteiro redefinido e atualizado na propriedade JSON "adjustedRoadmap" (máximo de 3 a 5 marcos). Caso contrário, omita essa propriedade.\n`
+        ? `\n- AJUSTE DO ROADMAP: Se você descobrir novas dependências, blockers ou a necessidade de reordenar os marcos, você pode sugerir na propriedade JSON "adjustedRoadmap" os marcos que FALTAM, a partir do marco atual (inclusive), já reordenados (máximo de 3 a 5 marcos). O marco atual continua primeiro, com o mesmo texto: os passos deste plano são para ele. Os marcos já concluídos ficam como estão: não os repita. Caso contrário, omita essa propriedade.\n`
         : '';
 
     // P4: dica de retry com args corrigidos quando o blocker é de arg inválido/ausente
@@ -635,7 +714,7 @@ INTENÇÃO ORIGINAL: ${goal.userIntent}
 ${milestoneInstruction}
 BLOCKER ATUAL: ${blocker.description} (tipo: ${blocker.kind})
 AÇÕES SUGERIDAS PELO SISTEMA: ${blocker.suggestedActions.join('; ')}${retryHint}${ratioLimitHint}
-${pipVenvLoopDirective}${execCommandBanDirective}${execCommandEvidenceHint}${contentStubDirective}${implementDirective}${skillBlock}${capBlock}${strategiesBlock}${factsSection}${blockersBlock}${reflectionBlock}${operationalSection}${contextBlock}${progressSection}${diversitySection}
+${pipVenvLoopDirective}${execCommandBanDirective}${execCommandEvidenceHint}${contentStubDirective}${implementDirective}${escolhaDeSkills}${skillBlock}${capBlock}${strategiesBlock}${factsSection}${blockersBlock}${reflectionBlock}${operationalSection}${contextBlock}${progressSection}${diversitySection}
 IMPORTANTE: Não repita estratégias já tentadas. Proponha abordagem genuinamente diferente.
 
 ${buildToolContracts(availableTools)}
@@ -646,13 +725,19 @@ Responda APENAS com JSON válido (sem markdown):
     {
       "id": "step_1",
       "description": "descrição curta",
+      ${campoDoResumoParaOUsuario()},
       "toolName": "nome_da_ferramenta",
       "toolArgs": { "argumento": "valor" }
     }
   ],
   "strategy": "descrição de 1 linha da nova estratégia",
-  "adjustedRoadmap": ["Marco 1...", "Marco 2..."]
+  "skills": ["nome-da-skill"],
+  "adjustedRoadmap": ["Marco 1...", "Marco 2..."],
+${campoDosCriteriosDeSucesso()}
 }
+
+${regrasDosCriteriosDeSucesso()}
+Os critérios descrevem o que deve ser verdade com ESTE plano novo: os do plano anterior deixam de valer. Não cite ferramenta que este plano não usa.
 
 Máximo 3 steps. Se o blocker for 'missing_tool', inclua step de instalação como primeiro step.
 ${roadmapAdjustmentInstruction}
@@ -660,6 +745,8 @@ REFERÊNCIA DE ARGS OBRIGATÓRIOS:
 ${buildRequiredArgsReference()}
 
 ${buildBatchCollectionBlock()}
+
+${regraDoValorQueOutroPassoTraz()}
 
 REGRAS CRÍTICAS para blocker 'environment_limit':
 - Se o blocker mencionar PEP 668 ou 'externally-managed':
@@ -801,7 +888,12 @@ export class GoalPlanner {
     /** O modelo do planejador escolhido pelo usuário ('' = o padrão do provedor escolhido). Usado também pelo aprendizado de skills (ADR-017). */
     getModel(): string { return this.model; }
     private skillContext: string | undefined;
-    private readonly skillLoader = new SkillLoader();
+    /**
+     * ADR-059, incremento 4: o MESMO SkillLoader do agente (pasta `SKILLS_DIR`), injetado pelo GoalOrchestrator. Antes o
+     * planejador lia sempre `./skills`, e o agente a pasta configurada: com `SKILLS_DIR` em outra pasta, o planejador escolheria
+     * nomes que o passo não acha. Sem injeção (testes), `./skills`, como antes.
+     */
+    private readonly skillLoader: SkillLoader;
     private skillsSummaryCache: { summary: string; loadedAt: number } | null = null;
     private static readonly SKILLS_CACHE_TTL_MS = 60_000;
     private readonly classifyContentStub: ContentStubClassifier;
@@ -817,8 +909,10 @@ export class GoalPlanner {
         /** RFC-002 — opcional: sem ele, o bloco de Casos semelhantes simplesmente não aparece
          *  no prompt de plan(), mesmo fail-open que os demais Evidence Providers. */
         private readonly caseMemory?: CaseMemory,
+        skillLoader?: SkillLoader,
     ) {
         this.classifyContentStub = classifyContentStub ?? makeContentStubClassifier(providerFactory);
+        this.skillLoader = skillLoader ?? new SkillLoader();
     }
 
     setModel(model: string): void {
@@ -832,9 +926,9 @@ export class GoalPlanner {
         }
         try {
             const skills = this.skillLoader.loadAll();
-            const summary = skills.length === 0
-                ? ''
-                : skills.map(s => linhaDoCatalogo(s, '  ')).join('\n');   // ADR-035: os mesmos avisos do roteador
+            // ADR-059: a mesma lista de títulos do agente e do juiz de suficiência (descrição cortada e declarada, sem as de
+            // outro sistema). Antes: a descrição inteira das 86 skills, ~4,4 mil tokens em todo plano e replano.
+            const summary = indiceDeSkills(skills, { recuo: '  ' }).texto;
             this.skillsSummaryCache = { summary, loadedAt: Date.now() };
             return summary;
         } catch {
@@ -916,7 +1010,7 @@ export class GoalPlanner {
         const skillsSummary  = this.loadSkillsSummary();
         const toolDescriptions = buildToolDescriptions(availableTools);
         const prompt         = buildPlanPrompt(goal, availableTools, this.skillContext, enrichedContext, capabilityContext, skillsSummary, activeMilestone, toolDescriptions);
-        const capBlock       = PromptComposer.buildCompactEnv(capabilityContext ?? '', `${goal.objective} ${goal.userIntent}`, skillsSummary);
+        const capBlock       = PromptComposer.buildCompactEnv(capabilityContext ?? '', `${goal.objective} ${goal.userIntent}`);
         const messages: LLMMessage[] = [{ role: 'user', content: prompt }];
 
         PromptComposer.recordPlan(prompt.length, capBlock.length, 0, enrichedContext.length);
@@ -946,7 +1040,15 @@ export class GoalPlanner {
             const steps = this.prependPathValidation(goal, parsed.steps);
             log.info(`[GoalPlanner] plan ok: steps=${steps.length} strategy="${parsed.strategy}" tools=[${steps.map(s => s.toolName ?? 'agentloop').join(',')}]`);
             PromptComposer.logMetrics();
-            return { steps, strategy: parsed.strategy };
+            // 18/12/2026: os critérios de sucesso que o planejador escreveu chegam ao objetivo. Desde o 1º commit do laço
+            // (247c689, 29/05) o parse os lia e o plano os descartava — o trace real mostrava "criteria":[]. Eles entram
+            // como fato para o juiz de conclusão, não como atalho de aprovação (validateGoalCompletion).
+            return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}),
+                ...(parsed.successCriteria?.length ? { successCriteria: parsed.successCriteria } : {}),
+                // Mesmo defeito, mesmo commit: o prompt de construção pede o roadmap ajustado e o laço o aplica
+                // (GoalExecutionLoop.aplicarRoadmapAjustado), mas o plano o descartava.
+                ...(parsed.adjustedRoadmap?.length ? { adjustedRoadmap: parsed.adjustedRoadmap } : {}),
+                ...(parsed.avisoDeInicio ? { avisoDeInicio: parsed.avisoDeInicio } : {}) };
         } catch (err) {
             log.warn(`[GoalPlanner] plan exception: model=${this.model} err="${String(err).slice(0, 100)}"`);
             return this.fallbackPlan(goal);
@@ -1008,7 +1110,7 @@ export class GoalPlanner {
         }
         const compressedRefl    = PromptComposer.compressReflection(reflectionHint);
         const goalText          = `${goal.objective} ${goal.userIntent}`;
-        const capBlock          = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, skillsSummary, compressedRefl);
+        const capBlock          = PromptComposer.buildCompactEnv(capabilityContext ?? '', goalText, undefined, compressedRefl);
         const diversityConstraints = StrategyDiversityGuard.buildConstraints(goal);
         log.debug(
             `[GoalPlanner] diversity constraints:` +
@@ -1073,7 +1175,10 @@ export class GoalPlanner {
             );
 
             PromptComposer.logMetrics();
-            return { steps, strategy: parsed.strategy };
+            // Os critérios do replano (ver plan()): o laço já os junta aos preservados (GoalExecutionLoop, replan).
+            return { steps, strategy: parsed.strategy, ...(parsed.skills ? { skills: parsed.skills } : {}),
+                ...(parsed.successCriteria?.length ? { successCriteria: parsed.successCriteria } : {}),
+                ...(parsed.adjustedRoadmap?.length ? { adjustedRoadmap: parsed.adjustedRoadmap } : {}) };
         } catch (err) {
             log.warn(`[GoalPlanner] replan exception: model=${this.model} err="${String(err).slice(0, 100)}"`);
             return this.emergencyFallback(goal, blocker);
@@ -1125,6 +1230,20 @@ export class GoalPlanner {
     }
 
     // ── Parsing ───────────────────────────────────────────────────────────────
+
+    /**
+     * ADR-059, incremento 4: o campo `skills` do plano conferido contra as skills que valem neste sistema (o mesmo
+     * `getSkillParaCarregar` do agente). Forma, não significado: nome que não existe sai, e o log diz qual. Campo ausente ou
+     * que não é lista → `undefined` (o planejador não disse).
+     */
+    private skillsConferidas(campo: unknown): string[] | undefined {
+        if (!Array.isArray(campo)) return undefined;
+        const pedidas = [...new Set(campo.filter((n): n is string => typeof n === 'string').map(n => n.trim()).filter(Boolean))];
+        const validas = pedidas.filter(n => this.skillLoader.getSkillParaCarregar(n));
+        const desconhecidas = pedidas.filter(n => !validas.includes(n));
+        log.info(`[SKILLS-DO-PLANO] escolhidas=${validas.join(',') || '-'}` + (desconhecidas.length ? ` desconhecidas=${desconhecidas.join(',')}` : ''));
+        return validas;
+    }
 
     private async parsePlanResponse(content: string, pedidoDoUsuario?: string): Promise<PlanResult> {
         try {
@@ -1182,7 +1301,10 @@ export class GoalPlanner {
                     status: 'pending',
                 }));
 
-            return { steps, strategy: String(parsed.strategy ?? ''), adjustedRoadmap, successCriteria };
+            const skills = this.skillsConferidas(parsed.skills);
+            const avisoDeInicio = textoDoAvisoDeInicio(parsed.avisoDeInicio);
+            return { steps, strategy: String(parsed.strategy ?? ''), adjustedRoadmap, successCriteria, ...(skills ? { skills } : {}),
+                ...(avisoDeInicio ? { avisoDeInicio } : {}) };
         } catch (err) {
             // Issue 056 (F1): antes o erro era engolido em silêncio e o log só dizia "plan empty", com os
             // primeiros 120 chars — que num JSON válido no início não explicam nada (05/10/2026: modelo local,
@@ -1274,12 +1396,14 @@ Ferramentas disponíveis: ${toolNames.join(', ')}
 ${buildToolContracts(toolNames)}
 
 Decomponha em 2-3 steps executáveis. Responda APENAS com JSON válido (sem markdown):
-{"steps":[{"id":"step_1","description":"descrição","toolName":"nome_da_tool","toolArgs":{"arg":"valor"}}],"strategy":"estratégia em 1 linha"}
+{"steps":[{"id":"step_1","description":"descrição",${campoDoResumoParaOUsuario()},"toolName":"nome_da_tool","toolArgs":{"arg":"valor"}}],"strategy":"estratégia em 1 linha"}
 
 Regras:
 - Use EXATAMENTE os nomes de ferramenta listados acima
 - Para arquivos grandes use exec_command com Python/sed em vez de read+write
-- O step final deve ser send_document quando o resultado for um arquivo`.trim();
+- O step final deve ser send_document quando o resultado for um arquivo
+
+${regraDoValorQueOutroPassoTraz()}`.trim();
     }
 
     private async retryWithMinimalPrompt(goal: Goal, context: 'plan' | 'replan'): Promise<PlanResult | null> {

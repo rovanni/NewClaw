@@ -163,11 +163,11 @@ console.log('\n=== S234-2 — sem NENHUM conteúdo real (nem agentloop, nem resu
 console.log('\n=== S234-3 — fix presente estruturalmente em GoalExecutionLoop.ts ===');
 {
     assert(
-        /private pickBestAvailableContent\(goal: Goal, fallbackText: string \| undefined\): string \| undefined \{/.test(SOURCE),
+        /private pickBestAvailableContent\(goal: Goal, fallbackText: string \| undefined, saidasCompletas\?: Map<string, string>\): string \| undefined \{/.test(SOURCE),
         'pickBestAvailableContent() existe como método único, reusável',
     );
     assert(
-        /const bestContent = this\.pickBestAvailableContent\(goal, validation\.summary\);/.test(SOURCE),
+        /const bestContent = this\.pickBestAvailableContent\(goal, validation\.summary, state\.saidasCompletas\);/.test(SOURCE),
         'o ramo de falha de envio diferido usa pickBestAvailableContent() — não decide sozinho com validation.summary cru',
     );
     assert(
@@ -175,7 +175,7 @@ console.log('\n=== S234-3 — fix presente estruturalmente em GoalExecutionLoop.
         'sendErr combina o melhor conteúdo disponível + deliveryNote — nunca descarta silenciosamente',
     );
     assert(
-        /\?\? this\.pickBestAvailableContent\(goal, overrideOutput\)/.test(SOURCE),
+        /\?\? this\.pickBestAvailableContent\(goal, overrideOutput, saidasCompletas\)/.test(SOURCE),
         'buildResult() (caminho de sucesso) usa a MESMA função — precedência não duplicada em dois lugares',
     );
     // Guarda de regressão: a versão antiga checava validation.summary diretamente, sem consultar

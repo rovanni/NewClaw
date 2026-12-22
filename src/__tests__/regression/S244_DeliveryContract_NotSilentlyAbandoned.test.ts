@@ -48,6 +48,7 @@ import {
     AUTO_DELIVERY_CRITERION_IDS,
 } from '../../loop/planning/ensureDeliverySuccessCriteria';
 import { PlanStep, SuccessCriterion } from '../../loop/GoalTypes';
+import { GoalExecutionLoop } from '../../loop/GoalExecutionLoop';
 
 let passed = 0;
 let failed = 0;
@@ -173,13 +174,19 @@ console.log('\n=== S244-7 — Fix presente estruturalmente: GoalExecutionLoop.ts
     const source = fs.readFileSync(path.join(process.cwd(), 'src', 'loop', 'GoalExecutionLoop.ts'), 'utf-8');
     // Issue 065d (06/10/2026): terceiro ponto legítimo — a injeção do envio adiado no plano também é uma promessa de
     // entrega (goal ENADE: o .md adiado sumiu num replan e a proteção não disparou porque a promessa nunca foi registrada).
+    // 18/12/2026 (S534): quarto ponto — a troca de marco também troca o plano inteiro; antes ela herdava os critérios
+    // e as promessas do marco concluído. Recalcula os dois ali, como no replano.
     assert(
-        (source.match(/trackPromisedDeliveryTools\(/g) ?? []).length === 3,
-        'trackPromisedDeliveryTools chamado nos 3 pontos que mudam o plano (plano inicial + replan + injeção do envio adiado)',
+        (source.match(/trackPromisedDeliveryTools\(/g) ?? []).length === 4,
+        'trackPromisedDeliveryTools chamado nos 4 pontos que mudam o plano (plano inicial + replan + injeção do envio adiado + troca de marco)',
     );
     assert(
-        (source.match(/ensureDeliveryNotAbandonedCriterion\(/g) ?? []).length === 2,
-        'ensureDeliveryNotAbandonedCriterion chamado nos mesmos 2 pontos',
+        (source.match(/ensureDeliveryNotAbandonedCriterion\(/g) ?? []).length === 3,
+        'ensureDeliveryNotAbandonedCriterion chamado nos 3 pontos que recalculam successCriteria (plano inicial + replan + troca de marco)',
+    );
+    assert(
+        /deliveryToolsEverPromised: promessasDoMarco,/.test(source),
+        'a troca de marco persiste as promessas recalculadas no goalStore.update()',
     );
     assert(
         /deliveryToolsEverPromised: promisedDeliveryTools,/.test(source),
@@ -197,12 +204,26 @@ console.log('\n=== S244-7 — Fix presente estruturalmente: GoalExecutionLoop.ts
         /\$\{responseContractBlock\}\$\{abandonedDeliveryBlock\}/.test(source),
         'o novo bloco de fato está encadeado no prompt, ao lado do bloco irmão já existente',
     );
-    // Não-regressão: preservedCriteria (replan) continua filtrando o critério de abandono, para
-    // que ensureDeliveryNotAbandonedCriterion recalcule do zero a cada replan (mesmo padrão de
-    // send_document/send_audio) — sem isso, um GATE de uma geração abandonada ficaria "preso".
+    // Não-regressão: o critério de abandono sai antes do merge, para que ensureDeliveryNotAbandonedCriterion
+    // recalcule do zero a cada replan e troca de marco (mesmo padrão de send_document/send_audio) — sem isso,
+    // um GATE de uma geração abandonada ficaria "preso". Desde 18/12 o filtro é criteriosDoPlanoNovo: checado
+    // pelo comportamento, e os dois pontos o usam.
+    const gate: SuccessCriterion = {
+        id: AUTO_DELIVERY_CRITERION_IDS.delivery_not_abandoned,
+        description: 'GATE de uma geração anterior',
+        check: 'delivery_not_silently_abandoned',
+    } as SuccessCriterion;
+    for (const quando of ['replano', 'marco_novo'] as const) {
+        const novos = GoalExecutionLoop.criteriosDoPlanoNovo([gate], [], quando, []);
+        assert(
+            !novos.some(c => c.id === AUTO_DELIVERY_CRITERION_IDS.delivery_not_abandoned),
+            `${quando}: o critério de abandono anterior sai antes do merge — recalculado, não acumulado`,
+        );
+    }
     assert(
-        /c\.id !== AUTO_DELIVERY_CRITERION_IDS\.delivery_not_abandoned/.test(source),
-        'preservedCriteria filtra o critério de abandono antes do merge — recalculado, não acumulado',
+        /criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'replano', finalPlan\)/.test(source)
+            && /criteriosDoPlanoNovo\(goal\.successCriteria \?\? \[\], planResult\.successCriteria \?\? \[\], 'marco_novo', initialPlan\)/.test(source),
+        'replan e troca de marco montam os critérios por criteriosDoPlanoNovo',
     );
 }
 

@@ -183,7 +183,7 @@ async function main() {
         const plannerSrc = readSource('loop/GoalPlanner.ts');
         const orchestratorSrc = readSource('loop/GoalOrchestrator.ts');
         assert(/this\.caseMemory\?\.buildCaseEvidenceHint\(goal\.objective\)/.test(plannerSrc), 'GoalPlanner.plan() consulta caseMemory.buildCaseEvidenceHint(goal.objective)');
-        assert(/new GoalPlanner\([^)]*caseMemory\)/.test(orchestratorSrc.replace(/\s+/g, ' ')), 'GoalOrchestrator injeta caseMemory no construtor de GoalPlanner');
+        assert(/new GoalPlanner\([^;]*\bcaseMemory\b/.test(orchestratorSrc.replace(/\s+/g, ' ')), 'GoalOrchestrator injeta caseMemory no construtor de GoalPlanner');
         assert(!/void this\.caseMemory\.findApplicableCasesShadow/.test(readSource('loop/GoalExecutionLoop.ts')), 'GoalExecutionLoop não tem mais a chamada fire-and-forget redundante (RFC-002)');
     }
 

@@ -210,7 +210,9 @@ export function addEdge(
     relation: string,
     weight: number = 1.0,
     confidence: number = 1.0
-): void {
+): string {
+    // Devolve a relação GRAVADA: inválida para os tipos, ela vira related_to/has_trait (abaixo), e quem chama só sabe pelo
+    // retorno (code-review, 18/12/2026: o recibo e a saída do memory_write diziam a relação pedida, não a gravada).
     const fromNode = getNode(db, from);
     const toNode = getNode(db, to);
     if (fromNode && toNode) {
@@ -231,6 +233,7 @@ export function addEdge(
         INSERT OR REPLACE INTO memory_edges (from_node, to_node, relation, weight, confidence)
         VALUES (?, ?, ?, ?, ?)
     `).run(from, to, relation, weight, confidence);
+    return relation;
 }
 
 export function addEdgeWithInverse(

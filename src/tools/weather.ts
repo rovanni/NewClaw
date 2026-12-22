@@ -8,6 +8,61 @@ import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 const log = createLogger('WeatherTool');
 
+/**
+ * A busca por nome devolveu mais de uma cidade (ou nenhuma no estado/país pedido) e a ferramenta não escolhe
+ * (achado A2, ADR-056 Fase 0; `NUNCA_ADIVINHAR.md`). Não cai no wttr.in: ele resolveria o mesmo nome por palpite.
+ */
+class CidadeNaoDeterminada extends Error {}
+
+interface CandidatoDeCidade {
+    latitude: number; longitude: number; name: string;
+    country?: string; country_code?: string; admin1?: string;
+    [key: string]: unknown;
+}
+
+function normalizar(texto: unknown): string {
+    return String(texto ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+}
+
+function descreverCandidato(c: CandidatoDeCidade): string {
+    return [c.name, c.admin1, c.country].filter(Boolean).join(', ');
+}
+
+/**
+ * Escolhe a cidade só quando a escolha é um fato: um lugar só com aquele nome, ou um lugar só no estado/país que veio
+ * depois da vírgula ("Cidade, Estado" ou "Cidade, Estado, País"). Lugares com mesmo nome, estado e país contam como um
+ * (o primeiro da busca). Senão, lança `CidadeNaoDeterminada` com as candidatas, para o agente perguntar ou repetir a
+ * chamada com o estado.
+ */
+export function escolherCidade(pedido: string, resultados: CandidatoDeCidade[]): CandidatoDeCidade {
+    const [nome, ...qualificadores] = pedido.split(',').map(p => p.trim()).filter(Boolean);
+    // A busca do open-meteo é aproximada: para "Curitiba" ela devolve também "Curitibanos" e "Curitiba Airport"
+    // (medido em 13/12/2026). Nome parecido não é homônimo: só conta quem tem o nome igual (sem acento e caixa).
+    const exatos = resultados.filter(r => normalizar(r.name) === normalizar(nome));
+    if (exatos.length === 0) {
+        throw new CidadeNaoDeterminada(`Nenhuma cidade com o nome exato "${nome}". Nomes parecidos encontrados: `
+            + `${resultados.map(descreverCandidato).join('; ')}. Não escolhi nenhuma: chame de novo com o nome exato, `
+            + 'ou pergunte ao usuário.');
+    }
+    const distintos: CandidatoDeCidade[] = [];
+    const vistos = new Set<string>();
+    for (const r of exatos) {
+        const chave = `${normalizar(r.name)}|${normalizar(r.admin1)}|${normalizar(r.country)}`;
+        if (!vistos.has(chave)) { vistos.add(chave); distintos.push(r); }
+    }
+    const escolhidos = qualificadores.length === 0 ? distintos : distintos.filter(c =>
+        qualificadores.every(q => [c.admin1, c.country, c.country_code].some(v => v && normalizar(v) === normalizar(q))));
+    const lista = distintos.map(descreverCandidato).join('; ');
+    if (escolhidos.length === 1) return escolhidos[0];
+    if (escolhidos.length === 0) {
+        throw new CidadeNaoDeterminada(`Nenhuma cidade "${pedido}" com esse estado/país. Cidades com esse nome: ${lista}. `
+            + 'Não escolhi nenhuma: chame de novo com o estado ou o país de uma delas, ou pergunte ao usuário qual é.');
+    }
+    throw new CidadeNaoDeterminada(`Há ${escolhidos.length} cidades com o nome "${pedido}": ${escolhidos.map(descreverCandidato).join('; ')}. `
+        + 'Não escolhi nenhuma: chame de novo com o estado ou o país (ex.: "Nome, Estado"), se a conversa ou a memória disserem qual é, '
+        + 'ou pergunte ao usuário.');
+}
+
 export class WeatherTool implements ToolExecutor {
     name = 'weather';
     description = 'Obtém a previsão do tempo atual para qualquer cidade. Use quando o usuário perguntar sobre clima, temperatura, chuva, ou previsão do tempo. Sempre use esta ferramenta para clima — NÃO use web_search para isso.';
@@ -23,7 +78,9 @@ export class WeatherTool implements ToolExecutor {
                 type: 'string',
                 description: 'Cidade informada pelo usuário nesta conversa, ou já conhecida da memória. '
                     + 'NUNCA invente nem use uma cidade de exemplo: se nenhuma cidade for conhecida, '
-                    + 'pergunte ao usuário em vez de chamar esta ferramenta.',
+                    + 'pergunte ao usuário em vez de chamar esta ferramenta. '
+                    + 'Para cidade cujo nome existe em mais de um lugar, inclua estado e/ou país depois de vírgula '
+                    + '("Nome, Estado" ou "Nome, Estado, País"); a ferramenta não escolhe entre cidades homônimas.',
             },
             format: { type: 'string', enum: ['simple', 'detailed', 'full'], description: 'Nível de detalhe: simple (1 linha), detailed (resumo), full (completo). Padrão: detailed' }
         },
@@ -84,6 +141,10 @@ export class WeatherTool implements ToolExecutor {
                 const result = await source.fn();
                 if (result.success) return result;
             } catch (error) {
+                if (error instanceof CidadeNaoDeterminada) {
+                    log.info(`[WeatherTool] ${source.name}: cidade não determinada para "${city}" — sem palpite, sem outra fonte`);
+                    return { success: false, output: '', error: error.message };
+                }
                 log.warn(`[WeatherTool] ${source.name} failed for ${city}: ${errorMessage(error)}`);
             }
         }
@@ -97,16 +158,19 @@ export class WeatherTool implements ToolExecutor {
      */
     private async fetchOpenMeteo(city: string, format: string): Promise<ToolResult> {
         // 1. Geocoding
-        const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=pt`;
+        // A busca é só pelo nome (antes da vírgula); estado e país filtram as candidatas. `count=10`: com `count=1` a
+        // primeira homônima era usada sem aviso (achado A2).
+        const nome = city.split(',')[0].trim();
+        const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(nome)}&count=10&language=pt`;
         const geoRes = await fetch(geoUrl, { signal: AbortSignal.timeout(10000) });
         if (!geoRes.ok) throw new Error('Falha ao buscar a cidade na API de geocoding.');
-        
-        const geoData = await geoRes.json() as { results?: Array<{ latitude: number; longitude: number; name: string; country?: string; admin1?: string; [key: string]: unknown }> };
+
+        const geoData = await geoRes.json() as { results?: CandidatoDeCidade[] };
         if (!geoData.results || geoData.results.length === 0) {
             throw new Error(`Cidade "${city}" não encontrada.`);
         }
-        
-        const location = geoData.results[0];
+
+        const location = escolherCidade(city, geoData.results);
         const lat = location.latitude;
         const lon = location.longitude;
         

@@ -65,7 +65,8 @@ if (contextualizeSource) {
 
     assert(hasSemSearch, 'contextualize() tem: busca semântica na memória');
     assert(hasFailureHints, 'contextualize() tem: hints de falhas passadas');
-    assert(hasSkillDiscovery, 'contextualize() tem: skill discovery (Sprint 3.7A)');
+    // ADR-059, incremento 4 (17/12/2026): o planejador escolhe as skills na lista de títulos; a "descoberta" por gatilho saiu.
+    assert(!hasSkillDiscovery, 'contextualize() NÃO escolhe skill por gatilho (ADR-059, incremento 4)');
 }
 
 // ── Teste 2: SessionContext injeta artefatos entregues no prompt do AgentLoop ───

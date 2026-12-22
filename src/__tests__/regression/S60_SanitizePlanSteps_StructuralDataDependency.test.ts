@@ -63,9 +63,14 @@ console.log('\n=== S60-1 — texto SEM nenhuma palavra-molde (não bateria em NE
     ];
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, '[TEST]', fakeDetectMissingRequiredArgs, mockClassifyContentStub);
     const audioStep = result.steps.find(s => s.id === 'step_2')!;
-    assert(audioStep.toolName === undefined, 'mesmo sem nenhuma palavra-molde, o step é convertido para AgentLoop (garantia estrutural)', audioStep);
+    // S529 (D1 da operadora, 16/12/2026): o send_audio do planejador não é mais convertido — uma etapa do agente é inserida
+    // antes dele para escrever o conteúdo (validado pelo juiz) e o envio fica no plano apontando para ela. A garantia
+    // deste teste continua: o texto do planejador nunca chega cru ao send_audio.
+    const etapaDoAudio = result.steps[result.steps.indexOf(audioStep) - 1];
+    assert(audioStep.toolName === 'send_audio' && etapaDoAudio?.toolName === undefined && audioStep.toolArgs?.text === `{{${etapaDoAudio?.id}.output}}`,
+        'mesmo sem nenhuma palavra-molde, o conteúdo prematuro não chega ao send_audio: uma etapa do agente o escreve (garantia estrutural)', { etapaDoAudio, audioStep });
     const mutation = result.mutations.find(m => m.stepId === 'step_2');
-    assert(mutation?.reason === 'premature_content', 'motivo registrado é premature_content (não content_stub — não veio de regex)', mutation);
+    assert(mutation === undefined, 'nenhuma conversão registrada: o envio fica no plano (S529), sem passar pelo classificador de stub', mutation);
 }
 
 console.log('\n=== S60-2 — cobre outras DATA_PRODUCING_TOOLS além de weather ===');
@@ -120,7 +125,9 @@ console.log('\n=== S60-5 — tool produtora de dado em QUALQUER posição anteri
     ];
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, '[TEST]', fakeDetectMissingRequiredArgs, mockClassifyContentStub);
     const audioStep = result.steps.find(s => s.id === 'step_3')!;
-    assert(audioStep.toolName === undefined, 'weather no step_1 (não imediatamente anterior) ainda assim dispara a conversão do step_3', audioStep);
+    const etapaDoStep3 = result.steps[result.steps.indexOf(audioStep) - 1];
+    assert(etapaDoStep3?.toolName === undefined && audioStep.toolArgs?.text === `{{${etapaDoStep3?.id}.output}}`,
+        'weather no step_1 (não imediatamente anterior): o texto do step_3 também passa por uma etapa do agente', result.steps.map(s => `${s.id}:${s.toolName ?? 'agente'}`));
 }
 
 console.log(`\n${'─'.repeat(60)}`);

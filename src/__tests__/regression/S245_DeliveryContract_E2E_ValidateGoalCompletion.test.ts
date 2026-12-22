@@ -91,11 +91,13 @@ console.log('\n=== S245-2 — validateGoalCompletion(): sem o GATE, fecha por Ca
 {
     let llmCalls = 0;
     const { loop, goalStore } = makeLoop(async () => { llmCalls++; return { status: 'success', content: '{"achieved":true,"summary":"ok"}' }; });
+    // S534 (18/12/2026): o atalho sem LLM vale só para os critérios automáticos de entrega; um critério do planejador
+    // ("write rodou") vai ao juiz como fato. Por isso o Caminho 1 é provado com a entrega automática comprovada.
     const goal = makeGoal(goalStore, {
-        currentPlan: [{ id: 's1', description: 'write local', toolName: 'write', status: 'completed', fallbackSteps: [] }],
-        attempts: [{ id: 'a1', planStepId: 's1', toolName: 'write', args: {}, result: 'success', durationMs: 1, executedAt: Date.now() }],
+        currentPlan: [{ id: 's1', description: 'entregar o áudio', toolName: 'send_audio', status: 'completed', fallbackSteps: [] }],
+        attempts: [{ id: 'a1', planStepId: 's1', toolName: 'send_audio', args: {}, result: 'success', durationMs: 1, executedAt: Date.now() }],
         successCriteria: [
-            { id: 'outro', description: 'requisito não relacionado, já satisfeito', check: 'tool_succeeded', tool: 'write', status: 'pending' },
+            { id: AUTO_DELIVERY_CRITERION_IDS.send_audio, description: 'Entrega confirmada via send_audio', check: 'tool_succeeded', tool: 'send_audio', status: 'pending' },
         ],
     });
     const validation = await (loop as any).validateGoalCompletion(goal, undefined, state);

@@ -20,6 +20,7 @@
 
 import { createLogger } from './AppLogger';
 import { Goal, PlanStep } from './domainTypes';
+import { computeToolInputKey } from './computeToolInputKey';
 
 const log = createLogger('StrategyDiversityGuard');
 
@@ -117,19 +118,138 @@ export class StrategyDiversityGuard {
     }
 
     /**
-     * Identifica tools que falharam em ≥2 tentativas para este goal.
+     * Identifica tools que falharam em ≥2 tentativas para este goal
+     * (inclui subToolFailures de steps agentloop, exceto recusas ADR-047).
      */
     static extractExhaustedTools(goal: Goal): string[] {
         const failCounts = new Map<string, number>();
         for (const attempt of goal.attempts) {
             // ADR-047: recusa de argumento não é falha da ferramenta.
-            if (attempt.result === 'failure' && rodou(attempt)) {
+            if (!rodou(attempt)) continue;
+            if (attempt.result === 'failure' && attempt.toolName && attempt.toolName !== 'agentloop') {
                 failCounts.set(attempt.toolName, (failCounts.get(attempt.toolName) ?? 0) + 1);
+            }
+            if (attempt.subToolFailures && attempt.subToolFailures.length > 0) {
+                const seenInAttempt = new Set<string>();
+                for (const sub of attempt.subToolFailures) {
+                    if (!sub.tool || sub.tool === 'agentloop' || seenInAttempt.has(sub.tool)) continue;
+                    seenInAttempt.add(sub.tool);
+                    failCounts.set(sub.tool, (failCounts.get(sub.tool) ?? 0) + 1);
+                }
             }
         }
         return Array.from(failCounts.entries())
             .filter(([, count]) => count >= 2)
             .map(([tool]) => tool);
+    }
+
+    /**
+     * Resume chamadas concretas (`inputKey`) com falhas consecutivas >= threshold sem sucesso intermediário.
+     * Regras de segurança (ADR-047 e NUNCA_ADIVINHAR):
+     * - Controla sequência por `inputKey` (`tool + args` canônicos), para que o sucesso de um argumento
+     *   (ex: `/endpoint-b`) não apague o histórico de falhas de outro (`/endpoint-a`).
+     * - Ignora tentativas com `argumentosRecusados` (nada executou) e entradas `incomplete` (sem resultado).
+     * - Quando `attempt.subToolHistory` existir, usa a ordem cronológica exata por `seq`;
+     *   em registros legados sem `subToolHistory`, mantém o fallback conservador por ferramenta.
+     */
+    static summarizeRepeatedToolFailures(
+        goal: Goal,
+        threshold = 2,
+    ): Array<{ tool: string; inputKey?: string; consecutiveFailures: number; lastError?: string }> {
+        const streaks = new Map<string, { tool: string; consecutiveFailures: number; lastError?: string }>();
+        const inc = (key: string, tool: string, err?: string) => {
+            if (!tool || tool === 'agentloop' || !key) return;
+            const prev = streaks.get(key) ?? { tool, consecutiveFailures: 0 };
+            streaks.set(key, {
+                tool,
+                consecutiveFailures: prev.consecutiveFailures + 1,
+                lastError: err ?? prev.lastError,
+            });
+        };
+
+        for (const attempt of goal.attempts) {
+            if (!rodou(attempt)) continue;
+
+            if (attempt.toolName && attempt.toolName !== 'agentloop') {
+                const key = computeToolInputKey(attempt.toolName, attempt.args ?? {});
+                if (attempt.result === 'success') {
+                    streaks.delete(key);
+                } else if (attempt.result === 'failure') {
+                    inc(key, attempt.toolName, attempt.error);
+                }
+                continue;
+            }
+
+            if (attempt.subToolHistory !== undefined) {
+                const ordered = [...attempt.subToolHistory].sort((a, b) => a.seq - b.seq);
+                for (const sub of ordered) {
+                    if (!sub.tool || sub.tool === 'agentloop' || sub.argumentosRecusados === true) continue;
+                    if (sub.status === 'incomplete') continue;
+                    if (sub.status === 'ok') {
+                        streaks.delete(sub.inputKey);
+                    } else if (sub.status === 'error') {
+                        inc(sub.inputKey, sub.tool, sub.error);
+                    }
+                }
+                continue;
+            }
+
+            // Fallback legado (registros anteriores a subToolHistory): analisa subToolCalls x subToolFailures.
+            if (attempt.subToolFailures !== undefined) {
+                const callCounts = new Map<string, number>();
+                for (const called of attempt.subToolCalls ?? []) {
+                    if (!called || called === 'agentloop') continue;
+                    callCounts.set(called, (callCounts.get(called) ?? 0) + 1);
+                }
+
+                const failCounts = new Map<string, { count: number; lastError?: string }>();
+                for (const sub of attempt.subToolFailures) {
+                    if (!sub.tool || sub.tool === 'agentloop') continue;
+                    const prev = failCounts.get(sub.tool) ?? { count: 0 };
+                    failCounts.set(sub.tool, {
+                        count: prev.count + 1,
+                        lastError: sub.error ?? prev.lastError,
+                    });
+                }
+
+                for (const [tool] of callCounts) {
+                    if (!failCounts.has(tool)) {
+                        for (const [k, v] of streaks) {
+                            if (v.tool === tool) streaks.delete(k);
+                        }
+                    }
+                }
+
+                for (const [tool, failInfo] of failCounts) {
+                    const calls = callCounts.get(tool) ?? 0;
+                    if (calls === 0 || failInfo.count >= calls) {
+                        inc(`legacy:${tool}`, tool, failInfo.lastError);
+                    }
+                }
+            }
+        }
+
+        return Array.from(streaks.entries())
+            .filter(([, info]) => info.consecutiveFailures >= threshold)
+            .map(([inputKey, info]) => ({
+                tool: info.tool,
+                ...(inputKey.startsWith('legacy:') ? {} : { inputKey }),
+                consecutiveFailures: info.consecutiveFailures,
+                lastError: info.lastError,
+            }))
+            .sort((a, b) => b.consecutiveFailures - a.consecutiveFailures);
+    }
+
+    /**
+     * Retorna o conjunto de assinaturas concretas (`inputKey`) que atingiram >= threshold
+     * falhas consecutivas sem sucesso intermediário neste goal.
+     */
+    static extractExhaustedCallKeys(goal: Goal, threshold = 2): Set<string> {
+        const keys = new Set<string>();
+        for (const item of StrategyDiversityGuard.summarizeRepeatedToolFailures(goal, threshold)) {
+            if (item.inputKey) keys.add(item.inputKey);
+        }
+        return keys;
     }
 
     /**
@@ -172,6 +292,18 @@ export class StrategyDiversityGuard {
             if (newStrategy && prevStrategy) {
                 const overlap = StrategyDiversityGuard.wordOverlap(newStrategy, prevStrategy);
                 if (overlap < 0.5) {
+                    const exhaustedKeys = StrategyDiversityGuard.extractExhaustedCallKeys(goal, 2);
+                    const repeatsExhaustedCall = newPlan.some(s =>
+                        s.toolName && s.toolName !== 'agentloop' &&
+                        exhaustedKeys.has(computeToolInputKey(s.toolName, s.toolArgs ?? {}))
+                    );
+                    if (repeatsExhaustedCall) {
+                        log.warn(
+                            `[StrategyDiversityGuard] repeated exhausted call blocked despite strategy rewrite: goal=${goal.id}` +
+                            ` fingerprint="${newFp}" overlap=${overlap.toFixed(2)}`
+                        );
+                        return false;
+                    }
                     log.info(
                         `[StrategyDiversityGuard] fingerprint repeated but strategy changed: goal=${goal.id}` +
                         ` fingerprint="${newFp}" overlap=${overlap.toFixed(2)} — allowing pivot`
@@ -212,9 +344,18 @@ export class StrategyDiversityGuard {
         }
 
         if (exhaustedTools.length > 0) {
+            const repeatedByTool = new Map(
+                StrategyDiversityGuard.summarizeRepeatedToolFailures(goal, 2).map(r => [r.tool, r]),
+            );
             lines.push('');
             lines.push('TOOLS QUE FALHARAM AO RODAR ≥2x NESTE GOAL:');
-            lines.push(`  ${exhaustedTools.join(', ')}`);
+            const formatted = exhaustedTools.map(tool => {
+                const rep = repeatedByTool.get(tool);
+                if (!rep) return tool;
+                const errPart = rep.lastError ? ` — último erro: ${rep.lastError.slice(0, 100)}` : '';
+                return `${tool} (${rep.consecutiveFailures}x seguidas${errPart})`;
+            });
+            lines.push(`  ${formatted.join('; ')}`);
         }
 
         lines.push('');

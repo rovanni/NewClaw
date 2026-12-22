@@ -182,7 +182,9 @@ export class SkillLearner {
             name: 'Pedido de Áudio',
             trigger: campoDeGatilhos(['manda um áudio', 'mande um áudio', 'envia um áudio', 'gera um áudio', 'responde em áudio', 'em áudio', 'por voz']),
             description: 'Gera áudio TTS com conteúdo relevante em vez de repetir o pedido do usuário.',
-            prompt: 'Quando pedirem áudio, NUNCA repita o pedido. Gere o CONTEÚDO REAL para TTS. Use send_audio com {"text": "conteúdo gerado pelo assistente"}. Para áudio com dados, busque dados primeiro.',
+            // S529 (17/12/2026): o áudio fala a resposta final em texto (D1). O exemplo antigo `{"text": "conteúdo gerado pelo
+            // assistente"}` era copiado ao pé da letra (incidente de 05/07, S50) e ensinava um texto à parte para o áudio.
+            prompt: 'Quando pedirem áudio, NUNCA repita o pedido. O áudio fala a sua resposta final em texto — a mesma, inteira, ou o resumo que pediram: use send_audio com esse texto, nunca um texto diferente escrito só para o áudio. Para áudio com dados, busque os dados primeiro.',
             toolSeq: ['send_audio']
         },
         memory_write: {

@@ -199,6 +199,10 @@ export class ContextBudget {
 
     buildMessages(params: {
         systemPrompt: string;
+        /** ADR-059 (D1-a): as preferências salvas, fixas no começo, logo depois do prompt-mestre. */
+        preferencesBlock?: string;
+        /** ADR-059: a lista de títulos das skills, fixa no começo (o corpo vem por `carregar_ferramenta`). */
+        skillsIndexBlock?: string;
         stateBlock?: string;
         memoryBlock?: string;
         skillsBlock?: string;
@@ -212,6 +216,18 @@ export class ContextBudget {
         const system = truncateToTokens(params.systemPrompt, this.config.systemMaxTokens);
         blocks.push({ role: 'system', content: system, priority: 10 });
         totalTokens += estimateTokens(system);
+
+        // ADR-059: o que não muda de um turno para outro vem logo depois do prompt-mestre, antes do [ESTADO] (que tem o minuto):
+        // assim o começo do contexto é o mesmo entre turnos e o cache de prefixo do provedor vale (ADR-052/053). Sem teto
+        // próprio: os dois têm tamanho conhecido e declarado; no estouro do contexto, o corte por prioridade é declarado.
+        if (params.preferencesBlock) {
+            blocks.push({ role: 'system', content: params.preferencesBlock, priority: 7 });
+            totalTokens += estimateTokens(params.preferencesBlock);
+        }
+        if (params.skillsIndexBlock) {
+            blocks.push({ role: 'system', content: params.skillsIndexBlock, priority: 6 });
+            totalTokens += estimateTokens(params.skillsIndexBlock);
+        }
 
         if (params.stateBlock) {
             const state = truncateToTokens(params.stateBlock, this.config.stateMaxTokens);
@@ -1045,7 +1061,7 @@ export class ContextBuilder {
     /** Cabeçalho do bloco de preferências — fonte única: o GoalExtractor o reconhece pelo mesmo texto. */
     static readonly CABECALHO_PREFERENCIAS = '[PREFERÊNCIAS SALVAS DO USUÁRIO — aplique cada uma somente quando o pedido tratar do assunto dela; quando tratar, ela prevalece sobre o conhecimento geral]';
 
-    static blocoDePreferencias(prefs: Array<{ nome: string; texto: string }>, orcamentoChars: number): string {
+    static blocoDePreferencias(prefs: Array<{ nome: string; texto: string }>, orcamentoChars: number, destino = 'no contexto'): string {
         const itens = prefs.map(p => ({ nome: (p.nome || '').trim(), texto: (p.texto || '').replace(/\s*\n\s*/g, ' ').trim() }))
             .filter(p => p.texto.length > 0);
         if (itens.length === 0) return '';
@@ -1057,7 +1073,7 @@ export class ContextBuilder {
             const texto = cortado ? `${p.texto.slice(0, limite)} [cortado: ${limite} de ${p.texto.length} caracteres]` : p.texto;
             return `• ${p.nome ? `${p.nome}: ` : ''}${texto}`;
         });
-        log.info(`[PREFERENCIAS] ${itens.length} preferência(s) no contexto${Number.isFinite(limite) ? ` — cortadas para caber (limite ${limite} chars)` : ''}`);
+        log.info(`[PREFERENCIAS] ${itens.length} preferência(s) ${destino}${Number.isFinite(limite) ? ` — cortadas para caber (limite ${limite} chars)` : ''}`);
         return `${cabecalho}\n${linhas.join('\n')}`;
     }
 

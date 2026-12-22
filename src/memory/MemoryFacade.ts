@@ -49,6 +49,62 @@ export function descreverNo(node: { name?: string; type?: string; content?: stri
     return `"${node.name || '(sem nome)'}" (${node.type || '?'})${trecho ? ` — ${trecho}` : ' — vazio'}`;
 }
 
+/**
+ * D4 (18/12/2026): o nó no recibo "o que foi alterado" — só o nome. O conteúdo é escrito pelo agente para ele mesmo e
+ * levava ao recibo alias de SSH, comandos e horário em UTC (goal real, 17/12). O pedido de confirmação antes de apagar
+ * continua com `descreverNo`: ali ela precisa reconhecer o que vai sair.
+ */
+export function nomeDoNo(node: { id?: string; name?: string }, opcoes: { comA?: boolean } = {}): string {
+    const doSistema = node.id ? NOS_DO_SISTEMA_PARA_A_PESSOA[node.id] : undefined;
+    if (doSistema) return opcoes.comA ? doSistema.comA : doSistema.nome;
+    const nome = `"${(node.name || '(sem nome)').replace(/\s+/g, ' ').trim()}"`;
+    return opcoes.comA ? `a ${nome}` : nome;
+}
+
+/**
+ * Rodada com o Qwen4 (18/12/2026): o recibo dizia `Ligou "…" a "USER"` e `a "TOOLS"` — o nome interno dos nós que o
+ * grafo cria na instalação (`graphRepository`, `coreNodes`). Para esses ids fixos, o recibo diz o que o nó é. Tabela
+ * de ids conhecidos, não interpretação de texto; nó fora dela sai pelo nome, como antes.
+ * `comA`: o nó depois da preposição "a", já contraída ("ao seu perfil", "às ferramentas") — o recibo da ligação diz
+ * "Ligou X a Y", e "a o seu perfil" não é português (code-review de 18/12/2026). Escrita aqui, junto do nome, para as
+ * duas formas nunca divergirem; o nome entre aspas não contrai (`a "playlist"`).
+ */
+const NOS_DO_SISTEMA_PARA_A_PESSOA: Readonly<Record<string, { nome: string; comA: string }>> = {
+    core_user: { nome: 'o seu perfil', comA: 'ao seu perfil' },
+    user_identity: { nome: 'o seu perfil', comA: 'ao seu perfil' },
+    core_identity: { nome: 'a identidade do assistente', comA: 'à identidade do assistente' },
+    core_agent: { nome: 'o perfil do assistente', comA: 'ao perfil do assistente' },
+    core_soul: { nome: 'a personalidade do assistente', comA: 'à personalidade do assistente' },
+    core_tools: { nome: 'as ferramentas do assistente', comA: 'às ferramentas do assistente' },
+    core_heartbeat: { nome: 'o histórico do sistema', comA: 'ao histórico do sistema' },
+    core_memory: { nome: 'a memória do assistente', comA: 'à memória do assistente' },
+    core_workspace: { nome: 'a lista de arquivos do workspace', comA: 'à lista de arquivos do workspace' },
+    // Também criados na instalação; o `_` do nome punha a linha do recibo entre crases.
+    system_reflection: { nome: 'as anotações do sistema', comA: 'às anotações do sistema' },
+    agent_state: { nome: 'o estado do assistente', comA: 'ao estado do assistente' },
+    // Nó de memória sobre a pasta, não a pasta: "Apagou: a pasta de trabalho" diria que a pasta sumiu (S448).
+    pref_workspace: { nome: 'a anotação da pasta de trabalho', comA: 'à anotação da pasta de trabalho' },
+    // Rodada 5 com o Qwen4 (18/12/2026): `Ligou "…" a "Infraestrutura"` — hubs que o `MemoryCurator` cria para
+    // agrupar nós soltos, e os domínios do `DomainRegistry`. Também do sistema; a pessoa nunca criou nenhum deles.
+    // O S540 confere que todo nó de id fixo criado pelo sistema está nesta tabela.
+    ctx_daily_memory: { nome: 'o diário da memória', comA: 'ao diário da memória' },
+    ctx_system_memory: { nome: 'a memória do sistema', comA: 'à memória do sistema' },
+    ctx_infrastructure: { nome: 'as anotações de infraestrutura', comA: 'às anotações de infraestrutura' },
+    domain_identidade: { nome: 'o assunto Identidade', comA: 'ao assunto Identidade' },
+    domain_docencia: { nome: 'o assunto Docência', comA: 'ao assunto Docência' },
+    domain_projetos: { nome: 'o assunto Projetos', comA: 'ao assunto Projetos' },
+    domain_cripto: { nome: 'o assunto Criptomoedas', comA: 'ao assunto Criptomoedas' },
+    domain_clima: { nome: 'o assunto Clima', comA: 'ao assunto Clima' },
+    domain_infra: { nome: 'o assunto Infraestrutura', comA: 'ao assunto Infraestrutura' },
+    domain_agenda: { nome: 'o assunto Agenda', comA: 'ao assunto Agenda' },
+    domain_skills: { nome: 'o assunto Habilidades do assistente', comA: 'ao assunto Habilidades do assistente' },
+    domain_preferencias: { nome: 'o assunto Preferências', comA: 'ao assunto Preferências' },
+    domain_social: { nome: 'o assunto Vida social', comA: 'ao assunto Vida social' },
+};
+
+/** Ids da tabela acima — para o S540 conferir que ela cobre todo nó de id fixo que o sistema cria. */
+export const IDS_DOS_NOS_DO_SISTEMA: ReadonlySet<string> = new Set(Object.keys(NOS_DO_SISTEMA_PARA_A_PESSOA));
+
 export interface EdgeRow {
     from_node: string;
     to_node: string;

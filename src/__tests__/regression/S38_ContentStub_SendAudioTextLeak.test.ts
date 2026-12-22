@@ -108,17 +108,17 @@ console.log('\n=== S38-2 — sanitizePlanSteps detecta stub em send_audio.text (
 
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, "[TEST]", fakeDetectMissingRequiredArgs, mockClassifyContentStub);
 
-    const audioStep = result.steps.find(s => s.id === 'step_2')!;
-    assert(audioStep.toolName === undefined, 'step de send_audio com texto-stub foi convertido para AgentLoop (toolName undefined)', audioStep);
-    assert(audioStep.toolArgs === undefined, 'toolArgs do step convertido foi limpo', audioStep);
-
-    // Reason atualizado para 'premature_content': este cenário tem 'weather' (DATA_PRODUCING_TOOLS)
-    // antes do send_audio — o fix estrutural (ver sanitizePlanSteps.ts) agora pega esse caso pela
-    // ORDEM dos steps, sem precisar casar a palavra "step" no texto. O resultado (conversão para
-    // AgentLoop) é o mesmo; só o motivo registrado ficou mais preciso.
-    const mutation = result.mutations.find(m => m.stepId === 'step_2');
-    assert(mutation?.reason === 'premature_content', 'mutation registrada com reason=premature_content (detecção estrutural, não por regex)', mutation);
-    assert(mutation?.originalTool === 'send_audio', 'mutation preserva qual tool original foi convertida', mutation);
+    // S529 (D1 da operadora, 16/12/2026): o send_audio do planejador não é mais convertido — uma etapa do agente é inserida
+    // antes dele para escrever o conteúdo (validado pelo juiz) e o envio fica no plano apontando para ela. A garantia
+    // deste teste continua: o texto do planejador nunca chega cru ao send_audio.
+    const idx = result.steps.findIndex(s => s.id === 'step_2');
+    const audioStep = result.steps[idx];
+    const etapa = result.steps[idx - 1];
+    assert(etapa?.toolName === undefined && etapa?.id !== 'step_1', 'uma etapa do agente (AgentLoop) é inserida antes do envio para escrever o conteúdo', result.steps.map(s => s.id));
+    assert(audioStep.toolName === 'send_audio' && audioStep.toolArgs?.text === `{{${etapa?.id}.output}}`,
+        'o texto-stub não chega cru ao send_audio: o envio aponta para a etapa do agente', audioStep);
+    assert(!JSON.stringify(audioStep.toolArgs).includes('Um ser ir dado'), 'o texto garbled do incidente não está mais nos argumentos do áudio', audioStep.toolArgs);
+    assert(!!etapa?.description.includes('ninguém conferiu'), 'o texto do planejador vai para a etapa só como rascunho não conferido', etapa?.description);
 }
 
 console.log('\n=== S38-3 — send_audio.text LEGÍTIMO (sem menção a step) continua passando direto ===');
@@ -133,9 +133,14 @@ console.log('\n=== S38-3 — send_audio.text LEGÍTIMO (sem menção a step) con
     ];
 
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, "[TEST]", fakeDetectMissingRequiredArgs, mockClassifyContentStub);
-    const audioStep = result.steps[0];
-    assert(audioStep.toolName === 'send_audio', 'send_audio com texto real (sem stub) NÃO é convertido — sem falso positivo', audioStep);
+    // S529 (D1 da operadora, 16/12/2026): o send_audio do planejador não é mais convertido — uma etapa do agente é inserida
+    // antes dele para escrever o conteúdo (validado pelo juiz) e o envio fica no plano apontando para ela. A garantia
+    // deste teste continua: o texto do planejador nunca chega cru ao send_audio.
+    const [etapa, audioStep] = result.steps;
+    assert(audioStep.toolName === 'send_audio', 'send_audio com texto real (sem stub) NÃO é convertido — o envio continua no plano', audioStep);
     assert(result.mutations.length === 0, 'nenhuma mutation registrada para step legítimo', result.mutations);
+    assert(etapa.toolName === undefined && etapa.description.includes('A previsão do tempo para Belo Horizonte amanhã é de céu limpo, com máxima de 28 graus.'),
+        'o texto legítimo chega inteiro, como rascunho, à etapa do agente que escreve o conteúdo validado', etapa);
 }
 
 console.log('\n=== S38-4 — write.content continua protegido (comportamento pré-existente preservado) ===');

@@ -11,7 +11,7 @@ import type { Goal, GoalStatus, PlanStep } from './domainTypes';
 
 export const VERSAO_DO_CONTRATO = 2;
 
-export type EstadoDoTrabalho = 'executando' | 'aguardando_aprovacao' | 'replanejando' | 'concluido' | 'falhou' | 'cancelado';
+export type EstadoDoTrabalho = 'executando' | 'aguardando_aprovacao' | 'aguardando_resposta' | 'replanejando' | 'concluido' | 'falhou' | 'cancelado';
 export type EstadoDaEtapa = 'pendente' | 'executando' | 'concluida' | 'pulada' | 'falhou';
 
 export interface EtapaPublica { id: string; descricao: string; estado: EstadoDaEtapa }
@@ -27,14 +27,17 @@ export interface ResultadoDaTarefa {
     etapas: { total: number; concluidas: number };
 }
 
-/** Projeção estável de `GoalStatus`. `active`, e `blocked` sem aprovação pendente, são trabalho em andamento. */
-export function estadoDoTrabalho(status: GoalStatus, aguardandoAprovacao: boolean): EstadoDoTrabalho {
+/**
+ * Projeção estável de `GoalStatus`. `active`, e `blocked` sem aprovação nem pergunta pendente, são trabalho em andamento.
+ * ADR-057: `blocked` com pergunta pendente é `aguardando_resposta` — o objetivo parou porque falta algo que só o usuário dá.
+ */
+export function estadoDoTrabalho(status: GoalStatus, aguardandoAprovacao: boolean, aguardandoResposta = false): EstadoDoTrabalho {
     switch (status) {
         case 'completed': return 'concluido';
         case 'failed': return 'falhou';
         case 'abandoned': return 'cancelado';
         case 'replanning': return 'replanejando';
-        case 'blocked': return aguardandoAprovacao ? 'aguardando_aprovacao' : 'executando';
+        case 'blocked': return aguardandoAprovacao ? 'aguardando_aprovacao' : aguardandoResposta ? 'aguardando_resposta' : 'executando';
         case 'active':
         case 'executing': return 'executando';
     }
@@ -45,10 +48,10 @@ const ESTADO_DA_ETAPA: Record<PlanStep['status'], EstadoDaEtapa> = {
 };
 
 /** As etapas do plano vigente: só o texto que o planejador escreveu para a etapa (inteiro) e o estado. */
-export function projetarTrabalho(goal: Pick<Goal, 'status' | 'currentPlan' | 'planGeneration' | 'pendingTxnId' | 'requiresAuth'>): TrabalhoPublico {
+export function projetarTrabalho(goal: Pick<Goal, 'status' | 'currentPlan' | 'planGeneration' | 'pendingTxnId' | 'requiresAuth' | 'perguntaPendente'>): TrabalhoPublico {
     return {
         tipo: 'objetivo',
-        estado: estadoDoTrabalho(goal.status, !!goal.pendingTxnId || goal.requiresAuth),
+        estado: estadoDoTrabalho(goal.status, !!goal.pendingTxnId || goal.requiresAuth, !!goal.perguntaPendente),
         plano: goal.planGeneration ?? 0,
         etapas: (goal.currentPlan ?? []).map(s => ({ id: s.id, descricao: s.description, estado: ESTADO_DA_ETAPA[s.status] ?? 'pendente' })),
     };

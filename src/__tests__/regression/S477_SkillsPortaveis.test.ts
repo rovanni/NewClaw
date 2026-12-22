@@ -82,7 +82,10 @@ async function main(): Promise<void> {
         const r = s('requisitos').avisos!.curtos.join(' | ');
         assert(/falta: programa-que-falta-s477/.test(r) && !/falta:.*node/.test(r) && /não verificado: nome com espaco/.test(r), 'requer: encontrado (node), falta e não verificado — três estados', r);
         assert(s('pasta-faltando').avisos!.curtos.includes('pasta não configurada: fotos') && s('pasta-faltando').content.includes('{PASTA:fotos}'), 'pasta não configurada: aviso e marcador intacto');
-        assert(/\[feita para /.test(loader.getSkillSummaries()) && sl.linhaDoCatalogo(s('outro-sistema'), '  ').startsWith('  - outro-sistema: d ['), 'os avisos curtos entram no catálogo (roteador e planejador pela mesma função)');
+        // ADR-059 (17/12/2026): a skill feita para outro sistema sai da lista de títulos (decisão da operadora, como o Hermes);
+        // o aviso curto segue na linha do catálogo para as que ficam.
+        assert(!/- outro-sistema:/.test(loader.getSkillSummaries()) && /- nao-validada: .*\[ainda não validada/.test(loader.getSkillSummaries())
+            && sl.linhaDoCatalogo(s('outro-sistema'), '  ').startsWith('  - outro-sistema: d ['), 'lista de títulos: sem a de outro sistema, com os avisos curtos das que ficam');
         const avisoDeterminista = sl.avisosDaSkill({ name: 'r', description: '', requer: ['a', 'b', 'c'] }, 'x', [], AQUI, p => p === 'a' ? 'encontrado' : p === 'b' ? 'falta' : 'nao_verificado');
         assert(JSON.stringify(avisoDeterminista.curtos) === JSON.stringify(['falta: b', 'não verificado: c']), 'requisito: nunca "provavelmente tem"');
 

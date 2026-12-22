@@ -25,7 +25,7 @@ import { MemoryManager, descreverNoDaMemoria } from '../memory/MemoryManager';
 import { SkillLearner } from './SkillLearner';
 import { AgentStateManager } from '../core/AgentStateManager';
 import { extractText } from './ResponseAdapter';
-import { AuthorizationManager, literalNoMarkdown } from './AuthorizationManager';
+import { AuthorizationManager, textoOuLiteral } from './AuthorizationManager';
 import { ProtocolParser } from './ProtocolParser';
 import { createLogger } from '../shared/AppLogger';
 import { intervaloDoRelatoMs, montarRelatoDoTurno } from './relatoDeProgresso';
@@ -42,11 +42,13 @@ import { descreverArgumentos } from '../shared/argumentosDaChamada';
 import { ToolRegistry, DIRECT_DELIVERABLE_TOOLS } from '../core/ToolRegistry';
 import { comSegredos, validateToolArgs } from '../core/ToolRegistry';
 import { isReadOnlyExecCommand } from '../tools/exec_command';
-import { SkillLoader } from '../skills/SkillLoader';
+import { SkillLoader, indiceDeSkills } from '../skills/SkillLoader';
+import { ContextBuilder } from './ContextBuilder';
 import { ModelProfile } from './ModelProfileRegistry';
 import { errorMessage } from '../shared/errors';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import { ObserverValidator, ResponseCommit, EvidenceItem, GroundingState, GroundedClaim, type GroundingTraceContext } from './ObserverValidator';
+import { mascararSegredos } from '../shared/segredos';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
 import type { WorkflowEngine } from './WorkflowEngine';
@@ -105,19 +107,35 @@ export const TOOL_GROUP_REGISTRY: Record<string, string> = {
  * Texto fixo em português: mesmo débito de i18n do Core já declarado em ARCHITECTURE.md ("Gaps
  * conhecidos"); só é usado quando a síntese por LLM, que respeita o idioma, também falhou.
  */
-export function buildInterruptionNotice(
-    cycleHistory: Array<{ tool: string; status: string }>,
-    guardLabel: string,
-): string {
+function resumoPorFerramenta(cycleHistory: Array<{ tool: string; status: string }>): string {
     const porFerramenta = new Map<string, { ok: number; erro: number }>();
     for (const h of cycleHistory) {
         const e = porFerramenta.get(h.tool) ?? { ok: 0, erro: 0 };
         if (h.status === 'success') e.ok++; else e.erro++;
         porFerramenta.set(h.tool, e);
     }
-    const feito = [...porFerramenta.entries()]
+    return [...porFerramenta.entries()]
         .map(([tool, e]) => `${tool} (${e.ok} com sucesso${e.erro > 0 ? `, ${e.erro} com erro` : ''})`)
         .join('; ');
+}
+
+/**
+ * Achado B (18/12/2026): o turno executou ferramentas, as duas sínteses depois da ação vieram vazias e o único texto do
+ * LLM é a narração de antes da ação ("Adicionarei…"). Entregá-la diria no futuro algo que já rodou — sai só o estado
+ * factual, como na interrupção por trava.
+ */
+export function buildNoSynthesisNotice(cycleHistory: Array<{ tool: string; status: string }>): string {
+    const feito = resumoPorFerramenta(cycleHistory);
+    return `Executei as ações, mas não consegui escrever a resposta final. ` +
+        (feito ? `O que rodou: ${feito}. ` : 'Nenhuma ferramenta chegou a ser concluída. ') +
+        `Peça para eu resumir o resultado.`;
+}
+
+export function buildInterruptionNotice(
+    cycleHistory: Array<{ tool: string; status: string }>,
+    guardLabel: string,
+): string {
+    const feito = resumoPorFerramenta(cycleHistory);
     return `Execução interrompida pela trava de segurança (${guardLabel}). ` +
         (feito ? `Até aqui: ${feito}. ` : 'Nenhuma ferramenta chegou a ser concluída. ') +
         `Não foi possível concluir o pedido neste turno — peça para continuar ou reformule.`;
@@ -462,6 +480,18 @@ export interface TurnState {
     /** ADR-028: o que as ferramentas mudaram neste turno (`ToolResult.alteracao`), na ordem — `run()` anexa à resposta. */
     alteracoes?: string[];
 }
+
+/**
+ * O que o agente lê depois de pedir um áudio dentro de um objetivo (entrega adiada). D1 da operadora (16/12/2026): o áudio
+ * fala a resposta final em texto, depois de conferida pelo juiz — o texto posto no `send_audio` não é falado. Por isso a
+ * resposta em texto é o próprio conteúdo a ser falado, no formato pedido (resumo pedido = resumo), nunca um aviso de que o
+ * áudio foi enviado. Fonte única dos dois caminhos
+ * (tool-calling nativo e ação JSON).
+ */
+export const MENSAGEM_DO_AUDIO_ADIADO = '[DIFERIDO] Áudio registrado para entrega após validação do objetivo. O áudio vai falar a sua resposta final em texto, ' +
+    'depois de conferida — o mesmo conteúdo no texto e na voz. Não gere nem envie outro áudio agora; se não há mais tarefas pendentes, ' +
+    'conclua com a resposta final em texto, no formato que o usuário pediu (completa, resumo, ditado, outro idioma): é ' +
+    'exatamente esse texto que será falado. Não escreva apenas que enviou um áudio.';
 
 /** S5: marca literal da linha em que a resposta parcial avisa o que NÃO foi confirmado (o resto da resposta é o que foi sustentado). */
 export const MARCA_DO_AVISO_PARCIAL = '⚠️';
@@ -928,6 +958,16 @@ export class AgentLoop {
      * Nunca lança: roda FORA do try que envolve a chamada ao juiz (ver commitResponse) — uma
      * exceção aqui não pode escapar para o catch fail-open externo.
      */
+    private recordDeferredDeliveryInTrace(
+        trace: ExecutionTrace,
+        tool: string,
+        input: Record<string, unknown>,
+        output: string,
+    ): void {
+        traceManager.addStep(trace, 'tool_call', { tool, input });
+        traceManager.addStep(trace, 'tool_result', { tool, success: true, output });
+    }
+
     private static evidencesFromTrace(trace: ExecutionTrace): EvidenceItem[] {
         const evidences: EvidenceItem[] = [];
         const steps = trace.steps;
@@ -1103,15 +1143,78 @@ export class AgentLoop {
     }
 
     /**
+     * E4 (18/12/2026): o juiz de qualidade não roda no passo INTERNO de objetivo — a saída não vai ao usuário e os juízes do
+     * goal a julgam. Roda no passo que escreve a resposta final (`goalTrace.respostaFinal`) e quando a resposta parece só
+     * prometer a ação: a guarda de promessa pendente (abaixo) precisa do veredito dele como segundo sinal, e o juiz da etapa
+     * aprova por termos em comum sem chamar o modelo (StepSemanticValidator, hitRate ≥ 0,35).
+     */
+    /**
+     * Achado B (18/12/2026): a resposta do LLM trouxe uma chamada de ferramenta — nativa (`toolCalls`), pelo protocolo
+     * (`tool_call`) ou como ação JSON no texto. Fato de forma: o texto que veio junto é narração de antes da ação.
+     */
+    static respostaVeioComAcao(
+        hasNativeToolCalls: boolean,
+        tipoDoProtocolo: string | undefined,
+        atomicData: { action?: { type?: string; name?: string } } | null | undefined,
+    ): boolean {
+        return hasNativeToolCalls || tipoDoProtocolo === 'tool_call'
+            || (atomicData?.action?.type === 'tool' && !!atomicData?.action?.name);
+    }
+
+    /**
+     * Achado A (medição de 18/12/2026, 4 de 4 execuções): "como faço para adicionar as músicas novas na playlist?" foi
+     * respondido FAZENDO — o agente editou a playlist sem ninguém pedir. O roteador já tinha decidido a pergunta semântica
+     * (`information`: "o usuário pergunta COMO, não pede que você faça"), mas o agente não recebia esse fato. Aqui ele
+     * recebe — evidência do roteador, não bloqueio: as ferramentas continuam lá, e quem decide o que fazer é o agente.
+     * Fora do passo de objetivo (o planejador já decidiu que o passo age) e quando o roteador não tem certeza (< 0.65,
+     * mesmo corte de `buildToolDefs`).
+     */
+    static diretivaDoPedidoDeInformacao(intent: Pick<IntentDecision, 'category' | 'confidence'>, channelContext: ChannelContext | undefined): string {
+        if (intent.category !== 'information' || intent.confidence < 0.65 || channelContext?.goalTrace) return '';
+        return '[PEDIDO DE INFORMAÇÃO] O roteador classificou esta mensagem como pedido de informação ou de orientação ' +
+            '("como faço…?"): o usuário quer saber, não pediu que você faça. Responda com a explicação ou os passos. Pode ler e ' +
+            'consultar o que precisar para responder certo, mas não altere arquivos, serviços nem configurações dele. Se entender ' +
+            'que ele também quer que você faça, pergunte antes de fazer.';
+    }
+
+    static pulaJuizDeQualidade(channelContext: ChannelContext | undefined, response: string): boolean {
+        const g = channelContext?.goalTrace;
+        if (!g || g.respostaFinal) return false;
+        return !(AgentLoop.looksLikePendingActionPromise(response) || AgentLoop.looksLikeUnfulfilledFuturePromise(response));
+    }
+
+    /**
+     * Quais afirmações o juiz de evidência não sustentou, para o `[GROUNDING-TRACE]` da decisão. Antes só iam as contagens, e
+     * um bloqueio com 11 de 12 confirmadas (17/12/2026, +10 min no objetivo) não dava para conferir depois. Trecho curto,
+     * com segredos mascarados: o log já leva o pedido do usuário e a descrição do passo no mesmo registro.
+     */
+    static afirmacoesNaoSustentadasParaOLog(claims: readonly GroundedClaim[], max = 5): Array<{ afirmacao: string; veredito: string; contradicao?: true }> {
+        return claims.filter(c => c.verdict !== 'SUPPORTED').slice(0, max).map(c => {
+            const texto = mascararSegredos(c.claim.replace(/\s+/g, ' ').trim());
+            return {
+                afirmacao: texto.length > 200 ? `${texto.slice(0, 199)}…` : texto,
+                veredito: c.verdict,
+                ...(c.contradicaoApontada ? { contradicao: true as const } : {}),
+            };
+        });
+    }
+
+    /**
      * ADR-028: a resposta com a lista do que as ferramentas mudaram neste turno. Pedido da operadora (23/10/2026): o juiz
      * bloqueou a resposta de um turno que tinha mesclado, atualizado e apagado nós da memória, e ela nunca soube das
      * mudanças. Texto fixo do núcleo em pt-BR (mesmo débito de idioma do relato de progresso, ADR-027).
      */
     static comAlteracoes(texto: string, alteracoes: readonly string[], onde: 'neste turno' | 'neste objetivo' = 'neste turno'): string {
         if (alteracoes.length === 0) return texto;
+        // D4 (18/12/2026): linhas iguais viram uma, com a contagem. Caso real (17/12): 7 linhas, 3 delas o mesmo
+        // "Atualizou". A linha leva só o nome, não o id: dois nós de mesmo nome dão linhas iguais — a contagem mostra que
+        // foram duas alterações, em vez de esconder uma.
+        const vezes = new Map<string, number>();
+        for (const a of alteracoes) vezes.set(a, (vezes.get(a) ?? 0) + 1);
+        const lista = [...vezes].map(([a, n]) => (n > 1 ? `${a} (${n} vezes)` : a));
         const MOSTRAR = 20;
-        const linhas = alteracoes.slice(0, MOSTRAR).map(a => `• ${literalNoMarkdown(a)}`);
-        if (alteracoes.length > MOSTRAR) linhas.push(`• …e mais ${alteracoes.length - MOSTRAR}`);
+        const linhas = lista.slice(0, MOSTRAR).map(a => `• ${textoOuLiteral(a)}`);
+        if (lista.length > MOSTRAR) linhas.push(`• …e mais ${lista.length - MOSTRAR}`);
         return `${texto.trimEnd()}\n\n📝 O que foi alterado ${onde}:\n${linhas.join('\n')}`;
     }
 
@@ -1156,6 +1259,101 @@ export class AgentLoop {
      *   validadores do goal (conclusão, evidência) são quem as confere.
      * Desliga com `VALIDACAO_ACAO_AFIRMADA=off`.
      */
+    /**
+     * Monta o registro factual e determinístico das ações executadas neste turno,
+     * distinguindo: iniciada, concluida, falhou, adiada e entrega_confirmada.
+     * Pareamento estritamente FIFO por ferramenta e tratamento uniforme para as
+     * ferramentas de entrega (send_audio, send_document, send_image, send_video).
+     */
+    static montarRegistroDeExecucaoDoTurno(
+        trace?: ExecutionTrace,
+        channelContext?: ChannelContext,
+        toolFailureCount = 0,
+    ): string {
+        const DELIVERY_TOOLS = ['send_audio', 'send_document', 'send_image', 'send_video'] as const;
+        const DELIVERY_TOOL_SET = new Set<string>(DELIVERY_TOOLS);
+        const steps = trace?.steps ?? [];
+        const entries: Array<{ tool: string; state: 'iniciada' | 'concluida' | 'falhou' | 'adiada' | 'entrega_confirmada'; detail?: string }> = [];
+        const pendingCalls = new Map<string, number[]>();
+
+        for (const step of steps) {
+            if (step.type === 'tool_call') {
+                const tool = String((step.data as { tool?: string }).tool ?? '').trim();
+                if (!tool) continue;
+                const idx = entries.push({ tool, state: 'iniciada' }) - 1;
+                const queue = pendingCalls.get(tool);
+                if (queue) queue.push(idx);
+                else pendingCalls.set(tool, [idx]);
+            } else if (step.type === 'tool_result') {
+                const d = step.data as { tool?: string; success?: boolean; output?: string; error?: string; deferred?: boolean };
+                const tool = String(d.tool ?? '').trim();
+                if (!tool) continue;
+                let state: 'concluida' | 'falhou' | 'adiada' | 'entrega_confirmada';
+                let detail: string | undefined;
+                if (d.success === false) {
+                    state = 'falhou';
+                    detail = String(d.error ?? d.output ?? '').slice(0, 120);
+                } else if (d.deferred === true) {
+                    state = 'adiada';
+                } else if (DELIVERY_TOOL_SET.has(tool)) {
+                    state = 'entrega_confirmada';
+                } else {
+                    state = 'concluida';
+                }
+                const queue = pendingCalls.get(tool);
+                const existingIdx = queue?.shift();
+                if (queue && queue.length === 0) pendingCalls.delete(tool);
+                if (existingIdx !== undefined) {
+                    entries[existingIdx] = { tool, state, detail };
+                } else {
+                    entries.push({ tool, state, detail });
+                }
+            }
+        }
+
+        const bemSucedidas = entries.filter(e => e.state === 'concluida' || e.state === 'entrega_confirmada');
+        const lines: string[] = [];
+        if (bemSucedidas.length === 0) {
+            lines.push('Ferramentas executadas com sucesso neste turno: nenhuma.');
+        } else {
+            lines.push(`Ferramentas executadas com sucesso neste turno (${bemSucedidas.length}): ${bemSucedidas.map(e => `${e.tool} [${e.state}]`).join(', ')}.`);
+        }
+
+        if (entries.length > 0) {
+            lines.push('Registro individual por chamada:');
+            entries.forEach((e, i) => {
+                lines.push(`  [${i + 1}] ferramenta=${e.tool} estado=${e.state}${e.detail ? ` detalhe="${e.detail}"` : ''}`);
+            });
+        }
+
+        if (toolFailureCount > 0 && !entries.some(e => e.state === 'falhou')) {
+            lines.push(`Chamadas de ferramenta que falharam neste turno: ${toolFailureCount}.`);
+        }
+
+        const entregasConfirmadas: string[] = [];
+        const entregasAdiadas: string[] = [];
+        const entregasNaoExecutadas: string[] = [];
+        for (const tool of DELIVERY_TOOLS) {
+            const confirmada = entries.some(e => e.tool === tool && e.state === 'entrega_confirmada')
+                || (tool === 'send_audio' && channelContext?.deliveryTracking?.isAudioAlreadySent?.() === true);
+            const adiada = entries.some(e => e.tool === tool && e.state === 'adiada');
+            if (confirmada) entregasConfirmadas.push(tool);
+            else if (adiada) entregasAdiadas.push(tool);
+            else entregasNaoExecutadas.push(tool);
+        }
+
+        if (entregasConfirmadas.length > 0) {
+            lines.push(`Entregas de mídia confirmadas neste turno: ${entregasConfirmadas.join(', ')}.`);
+        }
+        if (entregasAdiadas.length > 0) {
+            lines.push(`Entregas de mídia adiadas (aguardando validação final, ainda NÃO entregues): ${entregasAdiadas.join(', ')}.`);
+        }
+        if (entregasNaoExecutadas.length > 0) {
+            lines.push(`Entregas de mídia NÃO executadas neste turno: ${entregasNaoExecutadas.join(', ')}.`);
+        }
+        return lines.join('\n');
+    }
+
     private async verificarAcaoAfirmada(
         response: string,
         userText: string,
@@ -1163,25 +1361,39 @@ export class AgentLoop {
         toolFailureCount: number,
         signal?: AbortSignal,
         channelContext?: ChannelContext,
+        trace?: ExecutionTrace,
+        forcarPorContexto = false,
     ): Promise<string> {
-        if (!this.getTurnState(conversationId).exigeFerramenta) return response;
         if (process.env.VALIDACAO_ACAO_AFIRMADA === 'off' || !response.trim()) return response;
         if ((channelContext?.priorStepEvidence?.length ?? 0) > 0) return response;
+        const exige = this.getTurnState(conversationId).exigeFerramenta === true;
+        const conferenciaLigada = AgentLoop.conferenciaDaConversaLigada(process.env.CONFERENCIA_DA_CONVERSA);
+        const teveFalhaDeFerramenta = toolFailureCount > 0;
+        const teveChamadaNoTrace = (trace?.steps ?? []).some(s => s.type === 'tool_call' || s.type === 'tool_result');
+        if (!forcarPorContexto && !exige && !conferenciaLigada && !teveFalhaDeFerramenta && !teveChamadaNoTrace) {
+            return response;
+        }
         try {
-            const ferramentas = 'Ferramentas executadas com sucesso neste turno: nenhuma.'
-                + (toolFailureCount > 0 ? ` Chamadas de ferramenta que falharam neste turno: ${toolFailureCount}.` : '');
+            const ferramentas = AgentLoop.montarRegistroDeExecucaoDoTurno(trace, channelContext, toolFailureCount);
+            // ADR-059: as preferências vão fixas no contexto do agente; o juiz precisa saber que a resposta pode citá-las sem ferramenta.
+            let contexto_do_agente = '';
+            try {
+                contexto_do_agente = ContextBuilder.blocoDePreferencias(
+                    this.memory.getPreferences().map(p => ({ nome: p.name, texto: p.content })), Number.POSITIVE_INFINITY, 'entrada do juiz de ação afirmada');
+            } catch { /* sem preferências legíveis: o juiz decide com o resto */ }
             const { veredito } = await this.motorDeValidacao.validar('qualidade_da_resposta',
-                { pedido: userText, resposta: response, ferramentas }, { conversationId, phase: 'commit-sem-ferramenta', signal });
+                { pedido: userText, resposta: response, ferramentas, ...(contexto_do_agente ? { contexto_do_agente } : {}) },
+                { conversationId, phase: 'commit-acao-afirmada', signal });
             const bloquear = veredito.estado === 'reprovado' && veredito.extras?.tipo_de_falha === 'claimed_without_execution';
             log.info(`[${this.ts()}] [ACAO-AFIRMADA] estado=${veredito.estado} falha=${veredito.extras?.tipo_de_falha ?? '-'} bloquear=${bloquear}${veredito.naoAvaliavelPorque ? ` (sem veredito: ${veredito.naoAvaliavelPorque.slice(0, 80)})` : ''}`);
             gravarEfeito({
                 avaliacaoId: veredito.avaliacaoId, avaliador: 'validacao_qualidade_da_resposta',
-                efeito: bloquear ? 'resposta_bloqueada' : 'resposta_liberada', detalhe: { portao: 'sem_ferramenta', falha: veredito.extras?.tipo_de_falha },
+                efeito: bloquear ? 'resposta_bloqueada' : 'resposta_liberada', detalhe: { portao: 'acao_afirmada', falha: veredito.extras?.tipo_de_falha },
                 contexto: { conversationId },
             });
             if (!bloquear) return response;
             return veredito.extras?.mensagem_ao_usuario?.trim()
-                || 'Eu disse que tinha feito a ação, mas nenhuma ferramenta foi executada — nada foi feito. Pode pedir de novo?';
+                || 'Eu disse que tinha feito a ação, mas nenhuma ferramenta correspondente foi confirmada — nada foi feito para essa ação. Pode pedir de novo?';
         } catch (err) {
             log.warn(`[${this.ts()}] [ACAO-AFIRMADA] falhou — entrega sem bloquear: ${errorMessage(err)}`);
             return response;
@@ -1257,7 +1469,7 @@ export class AgentLoop {
 
         // Sem tool executada o risco de alucinação de AÇÃO não some: "Salvo!" sem memory_write (09/10/2026). Quem julga é o
         // motor (a pergunta é semântica); aqui só o portão estrutural — ver verificarAcaoAfirmada.
-        if (!last) return await this.verificarAcaoAfirmada(response, userText, conversationId, toolFailureCount, signal, channelContext);
+        if (!last) return await this.verificarAcaoAfirmada(response, userText, conversationId, toolFailureCount, signal, channelContext, trace);
 
         try {
             // S3c — Opção B (conexão conservadora, com escopo limitado e documentado):
@@ -1284,6 +1496,7 @@ export class AgentLoop {
                 signal,
                 // Sprint V6: o julgamento de qualidade vê todas as ferramentas do turno, não só a última.
                 AgentLoop.evidencesFromTrace(trace).map(e => ({ tool: e.tool, input: descreverArgumentos(e.input), output: e.output })),
+                { semJuizDeQualidade: AgentLoop.pulaJuizDeQualidade(channelContext, response) },
             );
 
             log.info(`[${this.ts()}] [COMMIT] Q4 tool=${last.toolName} valid=${commit.valid} risk=${commit.hallucinationRisk.toFixed(2)} blocked=${commit.blocked} ms=${commit.validationMs}`);
@@ -1297,7 +1510,9 @@ export class AgentLoop {
             // ver relatório da S2). Mapear blockReason para um BlockerKind por conveniência
             // seria inventar classificação sem base real — reason (texto livre, já rico)
             // e pattern legado continuam preservando essa informação sem distorção.
-            this.reflectionMemory.record({
+            // E4: sem julgamento não há veredito a registrar — gravar o "aprovado" fixo do pulo como sucesso inflaria a
+            // taxa de acerto da ferramenta que o planejador lê. As falhas do passo continuam registradas pelo goal.
+            if (!commit.juizDeQualidade) this.reflectionMemory.record({
                 traceId: trace.id,
                 conversationId,
                 userInput: userText,
@@ -1333,6 +1548,19 @@ export class AgentLoop {
             if (!commit.valid && (AgentLoop.looksLikePendingActionPromise(response) || AgentLoop.looksLikeUnfulfilledFuturePromise(response))) {
                 log.warn(`[${this.ts()}] [COMMIT] Pending-action promise apesar de "${last.toolName}" já ter sucesso — bloqueando resposta`);
                 return `Já executei "${last.toolName}" e tenho os resultados, mas minha resposta anterior não os apresentou — só repetiu que ia buscar. Pode perguntar de novo? Desta vez uso os dados já coletados.`;
+            }
+
+            // Bug A v2: quando validateResponseCommit usou atalho determinístico (KNOWN_GOOD_TOOLS) sem rodar
+            // o juiz semântico, só aciona verificarAcaoAfirmada quando houver sinal objetivo no contexto
+            // (conferência da conversa ligada ou falha/adiamento no turno), preservando latência zero nos atalhos limpos.
+            if (!commit.verificacaoSemanticaExecutada && !commit.juizDeQualidade && (channelContext?.priorStepEvidence?.length ?? 0) === 0) {
+                const conferenciaLigada = AgentLoop.conferenciaDaConversaLigada(process.env.CONFERENCIA_DA_CONVERSA);
+                const houveExecucaoIncompletaOuFalha = toolFailureCount > 0
+                    || (trace?.steps ?? []).some(s => s.type === 'tool_result' && ((s.data as { success?: boolean; deferred?: boolean }).success === false || (s.data as { deferred?: boolean }).deferred === true));
+                if (conferenciaLigada || houveExecucaoIncompletaOuFalha) {
+                    const verificado = await this.verificarAcaoAfirmada(response, userText, conversationId, toolFailureCount, signal, channelContext, trace, true);
+                    if (verificado !== response) return verificado;
+                }
             }
 
             // ADR-010 (C1) — barreira de groundedness: `ResponseCommit` acima valida alucinação
@@ -1419,7 +1647,7 @@ export class AgentLoop {
                         efeitoDoJuiz('resposta_entregue_com_aviso_nao_confirmada', { estado: g.state, sustentadas: supportedClaims.length, total: g.claims.length, naoConfirmadas: naoConfirmadas.length, tentouParcial: false });
                         log.warn(`[${this.ts()}] [GROUNDING] NOT_EVALUABLE sem contradição apontada — entregando COM AVISO, sem parcial (${naoConfirmadas.length} ponto(s) não confirmado(s))`);
                         // A mesma linha de decisão dos outros caminhos: sem ela, a medição do juiz (03–16/11) não contava este.
-                        log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: 'delivered_with_notice', unconfirmed: naoConfirmadas.length, evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 } })}`);
+                        log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: 'delivered_with_notice', unconfirmed: naoConfirmadas.length, naoSustentadas: AgentLoop.afirmacoesNaoSustentadasParaOLog(g.claims), evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 } })}`);
                         return AgentLoop.comAvisoNaoConfirmado(response, naoConfirmadas);
                     }
 
@@ -1462,7 +1690,7 @@ export class AgentLoop {
                         return AgentLoop.comAvisoSemVeredito(response);
                     }
 
-                    log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: supportedClaims.length > 0 ? 'blocked_partial_rejected' : 'blocked_no_supported_claims', evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 } })}`);
+                    log.info(`[GROUNDING-TRACE] ${JSON.stringify({ v: 1, phase: 'decision', traceId: trace.id, conversationId, ...channelContext?.goalTrace, state: g.state, claimsTotal: g.claims.length, supported: supportedClaims.length, path: supportedClaims.length > 0 ? 'blocked_partial_rejected' : 'blocked_no_supported_claims', evidenceSources: { turn: evidences.length - (channelContext?.priorStepEvidence?.length ?? 0), priorSteps: channelContext?.priorStepEvidence?.length ?? 0 }, naoSustentadas: AgentLoop.afirmacoesNaoSustentadasParaOLog(g.claims) })}`);
                     efeitoDoJuiz('resposta_bloqueada', { estado: g.state, sustentadas: supportedClaims.length, total: g.claims.length, tentouParcial: supportedClaims.length > 0 });
                     turnState.groundingBlock = {
                         state: g.state,
@@ -1631,20 +1859,36 @@ export class AgentLoop {
         return this.run(conversationId, userText, conversationId, context, options);
     }
 
+    /** ADR-059, incremento 4: o SkillLoader deste agente (pasta `SKILLS_DIR`), para o planejador escolher na mesma pasta. */
+    public getSkillLoader(): SkillLoader | undefined {
+        return this.skillLoader;
+    }
+
     /**
-     * Returns the skill context relevant to the given query text.
-     * Used by GoalOrchestrator to inject skill instructions into GoalPlanner.
-     * ADR-040: a mesma regra do turno do agente — gatilho em frase (`discoverSkills`). O casamento por palavra de etiqueta
-     * (Sprint 3.7A) saiu; o planejador já recebe o catálogo de todas as skills e escolhe por ele.
+     * ADR-059, incremento 4: o texto das skills que o planejador escolheu para o plano vigente (`ChannelContext.skillsDoObjetivo`),
+     * para o passo do goal. Substitui o gatilho casado no pedido (`getSkillContextForQuery`, que saiu). Nome que deixou de valer
+     * neste sistema (removida, de outro sistema) fica de fora e o log diz qual.
      */
-    public getSkillContextForQuery(query: string): string {
-        const { discoverSkills } = require('../skills/SkillDiscovery') as typeof import('../skills/SkillDiscovery');
-        const casadas = discoverSkills(this.skillLoader.loadAll(), query);
-        for (const s of casadas) log.info(`[SKILL-MATCH] query="${query.slice(0, 60)}" skill=${s.name} matched_by=trigger`);
-        if (casadas.length === 0) return '';
-        return casadas
-            .map(s => `### SKILL: ${s.name}\n${s.globalContent || s.content}`)
-            .join('\n\n');
+    private blocoDasSkillsDoObjetivo(channelContext?: ChannelContext, toolDefs: ToolDefinition[] = []): string {
+        const nomes = channelContext?.skillsDoObjetivo ?? [];
+        if (nomes.length === 0) return '';
+        const corpos: string[] = [];
+        const ausentes: string[] = [];
+        for (const nome of nomes) {
+            const skill = this.skillLoader?.getSkillParaCarregar(nome);
+            if (!skill) { ausentes.push(nome); continue; }
+            // O mesmo aviso do `carregar_ferramenta`: ferramenta citada pela skill que existe mas não está na lista deste turno.
+            const naLista = new Set(toolDefs.map(d => d.name));
+            const registro = this.registroDoTurno(channelContext);
+            const citadas = (skill.tools ?? []).filter(f => registro.has(f) && !naLista.has(f));
+            corpos.push(`### SKILL: ${skill.name}\n${skill.content}` +
+                (citadas.length ? `\n[Ferramentas citadas por esta skill que não estão na lista: ${citadas.join(', ')} — carregue com ${AgentLoop.CARREGAR_FERRAMENTA} as que for usar.]` : ''));
+        }
+        const chars = corpos.reduce((n, c) => n + c.length, 0);
+        log.info(`[SKILLS-DO-OBJETIVO] goal=${channelContext?.goalTrace?.goalId ?? '-'} step=${channelContext?.goalTrace?.stepId ?? '-'} ` +
+            `skills=${nomes.filter(n => !ausentes.includes(n)).join(',') || '-'} chars=${chars}` + (ausentes.length ? ` ausentes=${ausentes.join(',')}` : ''));
+        if (corpos.length === 0) return '';
+        return `[SKILLS DESTE OBJETIVO — escolhidas no plano, já carregadas: siga o texto delas; não precisa carregar de novo]\n${corpos.join('\n\n')}`;
     }
 
     /**
@@ -1920,7 +2164,7 @@ export class AgentLoop {
         const completa = (t: ToolExecutor): ToolDefinition => ({ name: t.name, description: t.description, parameters: t.parameters });
         const comCatalogo = (escolhidas: ToolExecutor[]): ToolDefinition[] => {
             const defs = escolhidas.map(completa);
-            const catalogo = AgentLoop.definicaoDoCatalogo(this.tools, new Set(defs.map(d => d.name)));
+            const catalogo = AgentLoop.definicaoDoCatalogo(this.tools, new Set(defs.map(d => d.name)), AgentLoop.temSkillsParaCarregar(this.skillLoader));
             return catalogo ? [...defs, catalogo] : defs;
         };
         // Preferred tools from skill + category tools (never exclude domain-appropriate tools).
@@ -1951,6 +2195,49 @@ export class AgentLoop {
         return comCatalogo(filtered);
     }
 
+    /**
+     * ADR-056, RD-4 (seção 10, itens 3 e 4): o registro que ESTE turno enxerga. Sem `ferramentasPermitidas`, o registro inteiro
+     * (todo turno do dono, como antes). Com a lista, só as ferramentas dela — o catálogo da ADR-021 e o `carregar_ferramenta`
+     * também só mostram e carregam essas.
+     */
+    private registroDoTurno(ctx?: ChannelContext): ReadonlyMap<string, ToolExecutor> {
+        const permitidas = ctx?.ferramentasPermitidas;
+        if (!permitidas) return this.tools;
+        const nomes = new Set(permitidas);
+        return new Map([...this.tools].filter(([nome]) => nomes.has(nome)));
+    }
+
+    /**
+     * ADR-056, RD-4: a ferramenta que este turno pode EXECUTAR. Todo caminho de execução (nativo, protocolo JSON, entrega,
+     * atalho do roteador, retentativa) passa por aqui: uma ferramenta fora da lista do turno não existe para ele, mesmo que o
+     * modelo a peça pelo nome (o conteúdo da fonte chega ao prompt e pode tentar isso).
+     */
+    private ferramentaDoTurno(nome: string, ctx?: ChannelContext): ToolExecutor | undefined {
+        const ferramenta = this.tools.get(nome);
+        const permitidas = ctx?.ferramentasPermitidas;
+        if (!ferramenta || !permitidas || permitidas.includes(nome)) return ferramenta;
+        log.warn(`[${this.ts()}] [TOOLS] "${nome}" recusada: fora das ferramentas permitidas deste turno (${permitidas.join(', ') || 'nenhuma'}; conversa ${ctx?.channel}:${ctx?.chatId})`);
+        return undefined;
+    }
+
+    /** ADR-056, RD-4: a lista do turno depois do filtro da origem. Sem filtro, a lista de sempre, sem cópia. */
+    private filtrarPelaOrigemDoTurno(defs: ToolDefinition[], ctx?: ChannelContext): ToolDefinition[] {
+        const permitidas = ctx?.ferramentasPermitidas;
+        if (!permitidas) return defs;
+        const registro = this.registroDoTurno(ctx);
+        const ficam = defs.filter(d => d.name !== AgentLoop.CARREGAR_FERRAMENTA && registro.has(d.name));
+        // ADR-059: com filtro e nenhuma permitida, nada a carregar — nem skill (a lista do turno fica vazia, como na RD-4).
+        const catalogo = AgentLoop.definicaoDoCatalogo(registro, new Set(ficam.map(d => d.name)), permitidas.length > 0 && AgentLoop.temSkillsParaCarregar(this.skillLoader));
+        const lista = catalogo ? [...ficam, catalogo] : ficam;
+        log.info(`[${this.ts()}] [TOOLS] filtro da origem do turno (${ctx?.channel}:${ctx?.chatId}): ${lista.length} ferramenta(s) na lista${lista.length ? ` (${lista.map(d => d.name).join(', ')})` : ''}; permitidas: ${permitidas.join(', ') || 'nenhuma'}`);
+        return lista;
+    }
+
+    /** ADR-059: há skill na lista deste sistema — `carregar_ferramenta` precisa existir para o agente pedir o corpo. */
+    private static temSkillsParaCarregar(loader: SkillLoader | undefined): boolean {
+        try { return !!loader && indiceDeSkills(loader.getAllSkills()).listadas > 0; } catch { return false; }
+    }
+
     /** ADR-021: nome da meta-ferramenta. Não é um ToolExecutor registrado — o AgentLoop a monta e a intercepta. */
     static readonly CARREGAR_FERRAMENTA = 'carregar_ferramenta';
 
@@ -1958,9 +2245,9 @@ export class AgentLoop {
      * ADR-021: a meta-ferramenta com o catálogo das ferramentas registradas que NÃO estão na lista do turno — uma linha cada, gerada
      * da própria descrição da ferramenta (resumo declarado; a definição completa vem ao carregar). undefined: nada fora da lista.
      */
-    static definicaoDoCatalogo(registro: ReadonlyMap<string, ToolExecutor>, naLista: ReadonlySet<string>): ToolDefinition | undefined {
+    static definicaoDoCatalogo(registro: ReadonlyMap<string, ToolExecutor>, naLista: ReadonlySet<string>, carregaSkills = false): ToolDefinition | undefined {
         const fora = Array.from(registro.values()).filter(t => !naLista.has(t.name));
-        if (!fora.length) return undefined;
+        if (!fora.length && !carregaSkills) return undefined;
         const primeiraFrase = (d: string) => {
             const linha = d.split(/\n/)[0].trim();
             const fim = linha.search(/[.;:](\s|$)/);
@@ -1972,8 +2259,12 @@ export class AgentLoop {
             description:
                 'Carrega ferramentas que EXISTEM mas não vieram completas neste turno — use quando precisar de uma delas. ' +
                 'Ficam disponíveis a partir da sua próxima resposta (e nos próximos passos do mesmo objetivo). ' +
-                'Disponíveis para carregar (resumo de uma linha; a definição completa vem ao carregar):\n' +
-                fora.map(t => `- ${t.name}: ${primeiraFrase(t.description)}`).join('\n'),
+                // ADR-059: o mesmo carregamento entrega o texto de uma skill da lista [HABILIDADES DISPONÍVEIS], pelo nome.
+                (carregaSkills ? 'Também carrega o texto de uma skill pelo nome da lista de habilidades (o texto vem na resposta). ' : '') +
+                (fora.length
+                    ? 'Disponíveis para carregar (resumo de uma linha; a definição completa vem ao carregar):\n' +
+                      fora.map(t => `- ${t.name}: ${primeiraFrase(t.description)}`).join('\n')
+                    : 'Nenhuma ferramenta ficou de fora deste turno.'),
             parameters: {
                 type: 'object',
                 properties: { nomes: { type: 'array', items: { type: 'string' }, description: 'Nomes das ferramentas a carregar, exatamente como no catálogo.' } },
@@ -1992,8 +2283,24 @@ export class AgentLoop {
         const carregadas: string[] = [];
         const jaTinha: string[] = [];
         const inexistentes: string[] = [];
+        // ADR-056, RD-4: com filtro da origem do turno, só se carrega o que o turno pode ver; o resto conta como inexistente.
+        const registro = this.registroDoTurno(channelContext);
+        const skills: string[] = [];
         for (const nome of nomes) {
-            const t = this.tools.get(nome);
+            const t = registro.get(nome);
+            if (!t && nome !== AgentLoop.CARREGAR_FERRAMENTA) {
+                // ADR-059: nome de skill da lista → o corpo inteiro vai na resposta (fim do contexto; o começo não muda).
+                const skill = this.skillLoader?.getSkillParaCarregar(nome);
+                // ADR-059, incremento 4: a skill que o plano já escolheu está no contexto do passo — o texto não vem de novo.
+                if (skill && channelContext?.skillsDoObjetivo?.includes(skill.name)) { jaTinha.push(nome); continue; }
+                if (skill) {
+                    const citadas = (skill.tools ?? []).filter(f => registro.has(f) && !naLista.has(f));
+                    skills.push(`### SKILL: ${skill.name}\n${skill.content}` +
+                        (citadas.length ? `\n[Ferramentas citadas por esta skill que não estão na lista: ${citadas.join(', ')} — carregue com ${AgentLoop.CARREGAR_FERRAMENTA} as que for usar.]` : ''));
+                    log.info(`[SKILL] carregada pelo agente: ${skill.name} (${skill.content.length} chars)`);
+                    continue;
+                }
+            }
             if (!t || nome === AgentLoop.CARREGAR_FERRAMENTA) { inexistentes.push(nome); continue; }
             if (naLista.has(nome)) { jaTinha.push(nome); continue; }
             toolDefs.push({ name: t.name, description: t.description, parameters: t.parameters });
@@ -2004,15 +2311,17 @@ export class AgentLoop {
         const i = toolDefs.findIndex(d => d.name === AgentLoop.CARREGAR_FERRAMENTA);
         if (i >= 0) {
             naLista.delete(AgentLoop.CARREGAR_FERRAMENTA);
-            const novo = AgentLoop.definicaoDoCatalogo(this.tools, naLista);
+            const novo = AgentLoop.definicaoDoCatalogo(registro, naLista, AgentLoop.temSkillsParaCarregar(this.skillLoader));
             if (novo) toolDefs[i] = novo; else toolDefs.splice(i, 1);
         }
-        log.info(`[${this.ts()}] [TOOLS] carregar_ferramenta pedidas=${nomes.join(',') || '-'} carregadas=${carregadas.join(',') || '-'} ja_tinha=${jaTinha.join(',') || '-'} inexistentes=${inexistentes.join(',') || '-'}`);
+        log.info(`[${this.ts()}] [TOOLS] carregar_ferramenta pedidas=${nomes.join(',') || '-'} carregadas=${carregadas.join(',') || '-'} ja_tinha=${jaTinha.join(',') || '-'} skills=${skills.length} inexistentes=${inexistentes.join(',') || '-'}`);
         const partes: string[] = [];
         if (carregadas.length) partes.push(`Carregadas: ${carregadas.join(', ')} — disponíveis a partir da sua próxima resposta.`);
         if (jaTinha.length) partes.push(`Já estavam disponíveis: ${jaTinha.join(', ')}.`);
-        if (inexistentes.length) partes.push(`Não existem: ${inexistentes.join(', ')} — use os nomes do catálogo.`);
-        return partes.join(' ') || 'Nenhum nome de ferramenta informado.';
+        if (inexistentes.length) partes.push(`Não existem: ${inexistentes.join(', ')} — use os nomes do catálogo ou da lista de habilidades.`);
+        const texto = partes.join(' ');
+        if (skills.length) return `${texto ? `${texto}\n\n` : ''}${skills.join('\n\n')}`;
+        return texto || 'Nenhum nome de ferramenta informado.';
     }
 
     // ── LLM call with fallback ─────────────────────────────────────────────────
@@ -2201,7 +2510,7 @@ export class AgentLoop {
             return null;
         }
 
-        const tool = this.tools.get(toolName);
+        const tool = this.ferramentaDoTurno(toolName, channelContext);
 
         if (!tool) {
             log.warn(`[FAST-PATH] Tool "${toolName}" not registered — falling back`);
@@ -2379,7 +2688,7 @@ export class AgentLoop {
         const externalCallCount = cycleHistory.filter(h => externalSearchTools.has(h.tool)).length;
         const memoryCallCount   = cycleHistory.filter(h => h.tool === 'memory_search').length;
         const knowledgeDecisionGap =
-            decisionCtx.memoryConfidence !== 'none' &&
+            (decisionCtx.memoryConfidence !== 'none' || decisionCtx.requiresMemoryFirst) &&
             externalCallCount > 2 &&
             memoryCallCount === 0;
 
@@ -2559,13 +2868,13 @@ export class AgentLoop {
 
                 if (deliveryResponse.toolCalls && deliveryResponse.toolCalls.length > 0) {
                     for (const toolCall of deliveryResponse.toolCalls) {
-                        const tool = this.tools.get(toolCall.name);
+                        const tool = this.ferramentaDoTurno(toolCall.name, channelContext);
                         if (!tool) continue;
                         if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
                             (tool as unknown as ContextAwareTool).setContext(channelContext.chatId || '', channelContext.channel, channelContext.userId);
                         }
                         move('TOOL_REQUESTED', { step: stepCount, tool: toolCall.name, mode: 'delivery' });
-                        const result = await this.proactiveRecovery.execute(toolCall.name, toolCall.arguments, (n) => this.tools.get(n) as import('./ProactiveRecovery').ToolExecutorLike | undefined, usedToolInputs, turnSignal);
+                        const result = await this.proactiveRecovery.execute(toolCall.name, toolCall.arguments, (n) => this.ferramentaDoTurno(n, channelContext) as import('./ProactiveRecovery').ToolExecutorLike | undefined, usedToolInputs, turnSignal);
                         if (result.recovered && result.recoveryNote) {
                             const kind = result.mutationKind ?? 'arg_mutation';
                             log.info(`[MUTATION] tool_mutation:\n  tool: ${result.originalToolName ?? toolCall.name}\n  kind: ${kind}\n  original: ${JSON.stringify(result.originalArgs ?? {})}\n  modified: ${JSON.stringify(result.finalArgs)}`);
@@ -2637,6 +2946,7 @@ export class AgentLoop {
         toolFailureCount: number,
         move: (event: AgentFSMEvent, meta?: Record<string, unknown>) => void,
         requiresReasoning: boolean,
+        lastBestContentAntesDaAcao = false,
     ): Promise<string | ProcessedResult> {
         // Post-loop synthesis
         const executedToolsInLastStep = cycleHistory.length > 0;
@@ -2644,7 +2954,10 @@ export class AgentLoop {
         // construção, a narração de uma ação que NÃO chegou a continuar — nunca uma conclusão.
         // Sem este `!dedupAbort`, a síntese honesta de interrupção (dedupSynthesisBody, abaixo) era
         // pulada sempre que essa narração tinha mais de 100 caracteres.
-        const hasGoodContent = !dedupAbort && lastBestContent && lastBestContent.length > 100;
+        // Achado B (18/12/2026): mesma regra para o texto que acompanhou uma chamada de ferramenta — narração de antes
+        // da ação. Sem o `!lastBestContentAntesDaAcao`, "…Adicionarei as 6 novas músicas:" (208 caracteres) pulava a
+        // síntese e saiu como resposta final, mesmo com o juiz de qualidade reprovando.
+        const hasGoodContent = !dedupAbort && !lastBestContentAntesDaAcao && lastBestContent && lastBestContent.length > 100;
 
         if (executedToolsInLastStep && !hasGoodContent) {
             // Direct delivery bypass for single evidence provider tools (weather, crypto_analysis).
@@ -2824,7 +3137,9 @@ export class AgentLoop {
             log.warn(`[${this.ts()}] [SYNTHESIS] Failed to extract useful text (raw=${rawSynthesis.length}, extracted=${synthesisText?.length || 0})`);
         }
 
-        if (lastBestContent && !dedupAbort) {
+        // Síntese depois da ação falhou: a narração de antes da ação ainda não é a resposta — tenta a síntese de
+        // finalização abaixo; se ela também vier vazia, sai o estado factual (buildNoSynthesisNotice), nunca a narração.
+        if (lastBestContent && !dedupAbort && !lastBestContentAntesDaAcao) {
             move('FINAL_READY', { step: stepCount, reason: 'last_best_content' });
             traceManager.completeTrace(trace, 'completed', lastBestContent);
             this.persistTrace(trace, stepCount, 'completed', lastBestContent, channelContext);
@@ -2871,6 +3186,9 @@ export class AgentLoop {
         if (dedupAbort && (!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?')) {
             log.warn(`[${this.ts()}] [FALLBACK] Turno interrompido por trava (${dedupAbortTool}) e a síntese falhou — relatando só o estado factual`);
             text = buildInterruptionNotice(cycleHistory, dedupAbortTool);
+        } else if ((!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?') && lastBestContentAntesDaAcao && cycleHistory.length > 0) {
+            log.warn(`[${this.ts()}] [FALLBACK] Síntese vazia e o único texto é a narração de antes da ação — relatando só o estado factual`);
+            text = buildNoSynthesisNotice(cycleHistory);
         } else if ((!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?') && lastBestContent) {
             log.warn(`[${this.ts()}] [FALLBACK] Final synthesis empty — using lastBestContent (${lastBestContent.length} chars)`);
             text = lastBestContent;
@@ -2964,7 +3282,7 @@ export class AgentLoop {
                 return { action: 'continueLoop', dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount };
             }
 
-            const tool = this.tools.get(toolName);
+            const tool = this.ferramentaDoTurno(toolName, channelContext);
             if (tool) {
                 move('TOOL_REQUESTED', { step: stepCount, tool: toolName, mode: 'json_action' });
                 if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
@@ -3008,6 +3326,25 @@ export class AgentLoop {
                     return { action: 'continueLoop', dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount };
                 }
 
+                if (toolName === 'send_audio' && channelContext?.deliveryTracking?.deferSendAudio) {
+                    const audioArgs = atomicData.action.input || {};
+                    log.info(`[${this.ts()}] [AGENTLOOP-SEND] tool=send_audio deferred=true reason=goal_execution_policy path=json_action`);
+                    channelContext.deliveryTracking.deferSendAudio(audioArgs);
+                    this.recordDeferredDeliveryInTrace(
+                        trace,
+                        'send_audio',
+                        audioArgs,
+                        'Envio de áudio registrado: o áudio será entregue ao usuário logo após a validação do objetivo (ainda não enviado).',
+                    );
+                    loopMessages.push({
+                        role: 'tool',
+                        content: MENSAGEM_DO_AUDIO_ADIADO,
+                    });
+                    cycleHistory.push({ step: stepCount, tool: 'send_audio', input: JSON.stringify(audioArgs), status: 'deferred' });
+                    usedToolInputs.add(inputKey);
+                    return { action: 'continueLoop', dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount };
+                }
+
                 // ADR-005/ADR-028: mesmo portão do tool-calling nativo — pede autorização com botões, em vez de deixar a
                 // chamada cair na recusa do ProactiveRecovery.
                 if (ToolRegistry.requiresAuthorization(toolName, atomicData.action.input || {})) {
@@ -3017,7 +3354,7 @@ export class AgentLoop {
                 const toolStartTime = Date.now();
                 const atomicRecovery = await this.proactiveRecovery.execute(
                     toolName, atomicData.action.input || {},
-                    (n) => this.tools.get(n) as import('./ProactiveRecovery').ToolExecutorLike | undefined,
+                    (n) => this.ferramentaDoTurno(n, channelContext) as import('./ProactiveRecovery').ToolExecutorLike | undefined,
                     usedToolInputs,
                     turnSignal,
                 );
@@ -3053,7 +3390,7 @@ export class AgentLoop {
                 // (as tools retornam `{ success: false, output: '', error }`), então gravar só
                 // `output` registrava QUE falhou e perdia o PORQUÊ — e o GoalExecutionLoop, sem o
                 // motivo, acabava reusando a resposta ao usuário como se fosse erro.
-                traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}) });
+                traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
                 this.registrarAlteracao(conversationId, result);
                 this.decisionMemory.recordFromLoop(resolvedToolName, result.success, toolDuration, userText);
                 this.skillLearner.recordPattern(resolvedToolName, result.success, toolDuration, intentDecision.topicSlug);
@@ -3378,7 +3715,7 @@ export class AgentLoop {
         const toolStartTime = Date.now();
         const recovery = await this.proactiveRecovery.execute(
             toolName, toolCall.arguments,
-            (n) => this.tools.get(n) as import('./ProactiveRecovery').ToolExecutorLike | undefined,
+            (n) => this.ferramentaDoTurno(n, channelContext) as import('./ProactiveRecovery').ToolExecutorLike | undefined,
             usedToolInputs,
             turnSignal,
         );
@@ -3418,7 +3755,7 @@ export class AgentLoop {
         traceManager.addStep(trace, 'tool_call', { tool: resolvedToolName, input: resolvedArgs });
         // ADR-011 — mesma razão do caminho json_action acima: sem `error`, o trace registra a
         // falha e perde o motivo, que só existe em `ToolResult.error`.
-        traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}) });
+        traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
         this.registrarAlteracao(conversationId, result);
         this.decisionMemory.recordFromLoop(resolvedToolName, result.success, toolDuration, userText);
         this.skillLearner.recordPattern(resolvedToolName, result.success, toolDuration, intentDecision.topicSlug);
@@ -3800,11 +4137,12 @@ export class AgentLoop {
                 : `[DIFERIDO] Documento "${filePath}" registrado para entrega após validação. Não reenvie este artefato. ${comoDizer} Continue apenas se ainda existirem tarefas pendentes não relacionadas à entrega deste arquivo.`;
             // O registro do envio é um FATO desta execução — entra no rastro como resultado de ferramenta, e por ele chega ao
             // juiz de grounding como evidência (evidencesFromTrace). Antes, só o agente sabia: o juiz não via envio nenhum.
-            traceManager.addStep(trace, 'tool_call', { tool: 'send_document', input: toolCall.arguments ?? {} });
-            traceManager.addStep(trace, 'tool_result', {
-                tool: 'send_document', success: true,
-                output: `Envio de "${filePath}" registrado: o arquivo será entregue ao usuário logo após a validação do objetivo (ainda não enviado).`,
-            });
+            this.recordDeferredDeliveryInTrace(
+                trace,
+                'send_document',
+                toolCall.arguments ?? {},
+                `Envio de "${filePath}" registrado: o arquivo será entregue ao usuário logo após a validação do objetivo (ainda não enviado).`,
+            );
             loopMessages.push({
                 role: 'tool',
                 content: deferMsg,
@@ -3843,7 +4181,28 @@ export class AgentLoop {
             return passthrough();
         }
 
-        const tool = this.tools.get(toolName);
+        // ADR-056, RD-4: o adiamento do áudio também respeita as ferramentas permitidas do turno.
+        if (toolName === 'send_audio' && channelContext?.deliveryTracking?.deferSendAudio && this.ferramentaDoTurno(toolName, channelContext)) {
+            const audioArgs = toolCall.arguments ?? {};
+            log.info(`[${this.ts()}] [AGENTLOOP-SEND] tool=send_audio deferred=true reason=goal_execution_policy`);
+            channelContext.deliveryTracking.deferSendAudio(audioArgs);
+            this.recordDeferredDeliveryInTrace(
+                trace,
+                'send_audio',
+                audioArgs,
+                'Envio de áudio registrado: o áudio será entregue ao usuário logo após a validação do objetivo (ainda não enviado).',
+            );
+            loopMessages.push({
+                role: 'tool',
+                content: MENSAGEM_DO_AUDIO_ADIADO,
+                tool_call_id: toolCall.id,
+            });
+            cycleHistory.push({ step: stepCount, tool: 'send_audio', input: JSON.stringify(audioArgs), status: 'deferred' });
+            usedToolInputs.add(inputKey);
+            return passthrough();
+        }
+
+        const tool = this.ferramentaDoTurno(toolName, channelContext);
         if (!tool) {
             return passthrough();
         }
@@ -3949,7 +4308,7 @@ export class AgentLoop {
                     const wfResult = await this.workflowEngine.resume(
                         pending.txnId,
                         decision,
-                        (name) => this.tools.get(name)
+                        (name) => this.ferramentaDoTurno(name, channelContext)
                     );
                     if (wfResult) {
                         move('FINAL_READY', { decision, txnId: pending.txnId });
@@ -4031,51 +4390,35 @@ export class AgentLoop {
         if (reflectionHint) {
             skillContext = skillContext ? `${skillContext}\n\n${reflectionHint}` : reflectionHint;
         }
-
-        const manualSkills = this.skillLoader.loadAll();
-        // S149: matching por trigger unificado com SkillDiscovery.matchSkillByTrigger() (mesma
-        // lógica que estava duplicada inline aqui). ADR-040: gatilho em frase; é a única regra (o
-        // casamento por capacidade/tag, que este call site nunca usou, saiu do SkillDiscovery).
-        const { discoverSkills } = require('../skills/SkillDiscovery') as typeof import('../skills/SkillDiscovery');
-        const matchedManual = discoverSkills(manualSkills, userText);
-        if (matchedManual.length > 0) {
-            // Usa conteúdo completo (com seções TASK_ONLY) apenas quando a skill é a
-            // tarefa primária do turno — alta confiança e intent diretamente relacionada.
-            // Em correspondências parciais (trigger presente mas não é o objetivo principal),
-            // injeta globalContent, que omite restrições de escopo de tarefa.
-            const isPrimary = (skillName: string): boolean =>
-                intentDecision.confidence >= 0.75 &&
-                matchedManual.length === 1 &&
-                (intentDecision.intent?.toLowerCase().includes(skillName.toLowerCase()) ||
-                 intentDecision.skillContext?.toLowerCase().includes(skillName.toLowerCase()) ||
-                 false);
-
-            const manualBlock = matchedManual.map(s => {
-                const content = isPrimary(s.name) ? s.content : s.globalContent;
-                const scope = isPrimary(s.name) ? 'primary' : 'context';
-                log.info(`[SKILL] ${s.name} injetado como "${scope}" (confidence=${intentDecision.confidence})`);
-                return `### SKILL MANUAL: ${s.name}\n${content}`;
-            }).join('\n\n');
-
-            skillContext = skillContext ? `${skillContext}\n\n${manualBlock}` : manualBlock;
-            log.info(`[SKILL] Injetando ${matchedManual.length} skill(s) manual(ais): ${matchedManual.map(s => s.name).join(', ')}`);
+        const diretivaDeInformacao = AgentLoop.diretivaDoPedidoDeInformacao(intentDecision, channelContext);
+        // No começo: o bloco [HABILIDADES] é cortado pelo fim quando passa do teto (blocoDeSkillsNoLimite).
+        if (diretivaDeInformacao) {
+            skillContext = skillContext ? `${diretivaDeInformacao}\n\n${skillContext}` : diretivaDeInformacao;
         }
 
-        const toolDefs: ToolDefinition[] = this.buildToolDefs(intentDecision, channelContext?.ferramentasCarregadas);
+        // ADR-059 (decisão da operadora, 17/12/2026): nenhuma skill entra mais por palavra casada no texto do turno. O agente
+        // recebe a lista de títulos (nome + para que serve, descrição cortada e declarada), fixa no começo do contexto, e
+        // carrega o corpo da que servir com `carregar_ferramenta` — o corpo chega como resultado de ferramenta, no fim.
+        // Antes (`discoverSkills(manualSkills, userText)`): no passo de health-check do Navidrome entravam 6 corpos, 4 fora do
+        // assunto (duas de PowerPoint, instalação no Windows, "Pedido de Áudio"), em toda volta do laço.
+        const indice = indiceDeSkills(this.skillLoader.loadAll());
+
+        const toolDefs: ToolDefinition[] = this.filtrarPelaOrigemDoTurno(this.buildToolDefs(intentDecision, channelContext?.ferramentasCarregadas), channelContext);
         // ADR-021: a lista do turno, para `carregar_ferramenta` poder acrescentar ferramentas no meio do turno.
         this.ferramentasDoTurno.set(conversationId, toolDefs);
-
-        // ADR-040 (D4): as ferramentas do `tools:` das skills casadas NÃO entram mais completas (antes viravam preferredTools e
-        // levavam o turno de 7 para ~14 definições, em toda volta do laço). Ficam no catálogo da ADR-021; o fato vai no topo do
-        // bloco de skills (o topo nunca é cortado), para o agente saber que existem e carregar as que usar.
-        const naLista = new Set(toolDefs.map(d => d.name));
-        const ferramentasDasSkills = [...new Set(matchedManual.flatMap(s => s.tools ?? []))].filter(t => this.tools.has(t) && !naLista.has(t));
-        if (ferramentasDasSkills.length > 0) {
-            const aviso = `[Ferramentas citadas pelas skills deste turno que não vieram completas: ${ferramentasDasSkills.join(', ')} — ` +
-                `carregue com ${AgentLoop.CARREGAR_FERRAMENTA} as que for usar.]`;
-            skillContext = skillContext ? `${aviso}\n\n${skillContext}` : aviso;
-            log.info(`[SKILL] ferramentas das skills no catálogo (ADR-040): ${ferramentasDasSkills.join(', ')}`);
-        }
+        // Sem `carregar_ferramenta` na lista (turno de responsabilidade sem ferramenta permitida, ADR-056 RD-4), a lista de
+        // títulos não serve: não haveria como carregar.
+        const podeCarregar = toolDefs.some(d => d.name === AgentLoop.CARREGAR_FERRAMENTA);
+        const listaDeTitulos = indice.texto && podeCarregar
+            ? `[HABILIDADES DISPONÍVEIS — só os títulos]\nSe uma skill desta lista serve para a tarefa, carregue o texto dela com ` +
+              `${AgentLoop.CARREGAR_FERRAMENTA} (nomes: ["nome-da-skill"]) ANTES de seguir; na dúvida, carregue. Sem skill que sirva, siga sem.\n${indice.texto}`
+            : '';
+        log.info(`[SKILLS-INDICE] listadas=${indice.listadas} chars=${listaDeTitulos.length} fora_outro_sistema=${indice.fora.length}` +
+            (indice.fora.length ? ` (${indice.fora.join(', ')})` : '') + (indice.texto && !podeCarregar ? ' (fora deste turno: sem carregar_ferramenta)' : ''));
+        // ADR-059, incremento 4: no passo de um goal, o texto das skills que o planejador escolheu, logo depois da lista — fixo
+        // durante o plano inteiro (cacheável). Sem corte: quem escolheu foi o planejador (o teto de 500 do [HABILIDADES] não vale).
+        const skillsDoObjetivo = this.blocoDasSkillsDoObjetivo(channelContext, toolDefs);
+        const indiceDeSkillsDoTurno = [listaDeTitulos, skillsDoObjetivo].filter(Boolean).join('\n\n');
 
         // O override do roteador vale só para ESTE turno. Antes, `resolveProfile()` devolvia a
         // referência do perfil guardado no registry e estas linhas escreviam nele: quando o perfil
@@ -4140,6 +4483,7 @@ export class AgentLoop {
             contextTier,
             channelContext?.metadata,
             janela,
+            indiceDeSkillsDoTurno,
         );
         const loopMessages = sessionMessages;
         // Context growth guard helpers — defined here so loopMessages is in scope.
@@ -4173,7 +4517,9 @@ export class AgentLoop {
         const decisionCtx: DecisionContext = {
             memoryConfidence:           memConf,
             hasHighRelevancePreference: ctxMetadata?.hasHighRelevancePreference ?? false,
-            requiresMemoryFirst:        intentDecision.requiresMemory && (memConf === 'high' || memConf === 'medium'),
+            // ADR-059: sem bloco de memória automático, a confiança é sempre 'none'; o pedido que depende da memória recebe a dica de
+            // buscar (memory_search), não o conteúdo.
+            requiresMemoryFirst:        intentDecision.requiresMemory === true,
             extendedStepBudget:         null, // resolved after maxSteps is computed
             toolSuccessRates,
         };
@@ -4210,7 +4556,9 @@ export class AgentLoop {
             const isHighConf = decisionCtx.memoryConfidence === 'high';
             loopMessages.push({
                 role: 'system',
-                content: isHighConf
+                content: decisionCtx.memoryConfidence === 'none'
+                    ? '[COGNIÇÃO] Este pedido pode depender do que já está guardado na memória. Busque com memory_search ANTES de ferramentas externas: ela devolve títulos e o começo de cada item; abra (abrir: [ids]) só os que servirem.'
+                    : isHighConf
                     ? '[COGNIÇÃO] Memória pessoal com alta confiança disponível. Avalie o bloco de memória ANTES de usar ferramentas externas. Ferramentas externas devem ser usadas apenas se a memória não tiver resposta completa.'
                     : '[COGNIÇÃO] Memória pessoal disponível, mas pode estar desatualizada para este domínio. Consulte a memória primeiro e valide com fontes externas se necessário.',
             });
@@ -4395,6 +4743,10 @@ export class AgentLoop {
         // já tratado para o DELIVERY-GUARD, ~linha 2564, mas nunca como um envio confirmado).
         const cycleHistory: Array<{ step: number; tool: string; input: string; status: string }> = [];
         let lastBestContent = '';
+        // Achado B (medição de 18/12/2026): o texto que veio na MESMA resposta de uma chamada de ferramenta é narração
+        // de antes da ação ("…Adicionarei as 6 novas músicas à playlist:"), nunca conclusão. É fato de forma (havia
+        // chamada de ferramenta), não de semântica — a síntese depois da ação decide o que dizer.
+        let lastBestContentAntesDaAcao = false;
         let toolFailureCount = 0;
         const usedToolInputs = new Set<string>();
         const usedToolOutputs = new Map<string, string>(); // stores output of first successful call per inputKey
@@ -4543,7 +4895,8 @@ export class AgentLoop {
             if (stepCount > 1) {
                 for (const [toolName, rate] of Object.entries(decisionCtx.toolSuccessRates)) {
                     const callsThisTurn = cycleHistory.filter(h => h.tool === toolName).length;
-                    if (rate < 0.4 && callsThisTurn >= 2 && decisionCtx.memoryConfidence !== 'none') {
+                    // ADR-059: sem bloco automático a confiança é sempre 'none'; vale o pedido que depende da memória.
+                    if (rate < 0.4 && callsThisTurn >= 2 && (decisionCtx.memoryConfidence !== 'none' || decisionCtx.requiresMemoryFirst)) {
                         loopMessages.push({
                             role: 'system',
                             content: `[COGNIÇÃO] "${toolName}" tem taxa de sucesso histórica de ${(rate * 100).toFixed(0)}% e já foi chamado ${callsThisTurn}x neste turno. Considere usar dados de memória ou uma abordagem diferente.`,
@@ -4629,11 +4982,17 @@ export class AgentLoop {
             // Protocol violations (planning/protocolViolation) contain raw protocol
             // artifacts that must not be delivered to the user if the loop exits early.
             const isProtocolViolation = structured?.metadata?.protocolViolation === true;
-            if (finalText.length > 0 && !isProtocolViolation) {
+            const isDegenerated = structured?.metadata?.degenerated === true;
+            if (finalText.length > 0 && !isProtocolViolation && !isDegenerated) {
                 lastBestContent = finalText;
+                lastBestContentAntesDaAcao = AgentLoop.respostaVeioComAcao(hasNativeToolCalls, structured?.type, atomicData);
             }
 
-            loopMessages.push({ role: 'assistant', content: response.content, toolCalls: response.toolCalls });
+            if (isDegenerated) {
+                log.warn(`[${this.ts()}] [DEGENERATION-GUARD] Resposta degenerada descartada (reason=${String(structured?.metadata?.degenerationReason ?? 'unknown')}, len=${response.content?.length ?? 0})`);
+            } else {
+                loopMessages.push({ role: 'assistant', content: response.content, toolCalls: response.toolCalls });
+            }
 
             const wantsTool = structured?.type === 'tool_call' || (atomicData?.action?.type === 'tool' && atomicData?.action?.name);
 
@@ -4661,15 +5020,36 @@ export class AgentLoop {
 
                 // Generic signal 2: model received 2 recovery prompts and still didn't produce JSON.
                 // Accept best available content rather than spinning indefinitely.
-                if (consecutiveNonProgressSteps >= 2 && lastBestContent.length > 0) {
+                if (consecutiveNonProgressSteps >= 2 && lastBestContent.length > 0 && !lastBestContentAntesDaAcao) {
                     log.info(`[${this.ts()}] [PROTOCOL-EXIT] ${consecutiveNonProgressSteps} non-progress steps → using best content (len=${lastBestContent.length})`);
                     move('FINAL_READY', { step: stepCount, reason: 'non_progress_limit' });
                     traceManager.completeTrace(trace, 'completed', lastBestContent);
                     this.persistTrace(trace, stepCount, 'completed', lastBestContent, channelContext);
                     return { text: lastBestContent };
                 }
+                // Achado B, code-review (18/12/2026): o único texto é a narração de antes da ação. Sem esta saída, as respostas
+                // vazias seguintes não trocam a flag e o laço gastava os passos restantes só com o prompt de recuperação. A
+                // síntese depois do laço (runSynthesisAndFallbackPhase) já trata esse caso.
+                if (consecutiveNonProgressSteps >= 2 && lastBestContentAntesDaAcao) {
+                    log.info(`[${this.ts()}] [PROTOCOL-EXIT] ${consecutiveNonProgressSteps} non-progress steps e só há narração de antes da ação → síntese`);
+                    break;
+                }
 
-                loopMessages.push({ role: 'system', content: this.protocolParser.getRecoveryPrompt() });
+                if (consecutiveNonProgressSteps >= 2 && isDegenerated) {
+                    const fallbackDegenerado = 'Não consegui gerar uma resposta válida nesta tentativa porque o modelo produziu uma saída corrompida. Pode tentar novamente?';
+                    log.warn(`[${this.ts()}] [DEGENERATION-EXIT] ${consecutiveNonProgressSteps} passos sem progresso após saída degenerada — encerrando com aviso limpo`);
+                    move('FINAL_READY', { step: stepCount, reason: 'degenerated_output_abort' });
+                    traceManager.completeTrace(trace, 'error', fallbackDegenerado);
+                    this.persistTrace(trace, stepCount, 'error', fallbackDegenerado, channelContext);
+                    return { text: fallbackDegenerado };
+                }
+
+                loopMessages.push({
+                    role: 'system',
+                    content: isDegenerated
+                        ? 'Sua resposta anterior ficou corrompida/repetitiva e foi descartada. Responda agora de forma curta, direta e objetiva ao usuário, sem repetir textos anteriores.'
+                        : this.protocolParser.getRecoveryPrompt(),
+                });
                 continue;
             }
 
@@ -4761,7 +5141,7 @@ export class AgentLoop {
         return await this.runSynthesisAndFallbackPhase(
             conversationId, userText, cycleHistory, loopMessages, lastBestContent, dedupAbort,
             dedupAbortTool, chatProfile, turnSignal, trace, channelContext, stepCount, maxSteps,
-            toolFailureCount, move, intentDecision.requiresReasoning,
+            toolFailureCount, move, intentDecision.requiresReasoning, lastBestContentAntesDaAcao,
         );
 
         } catch (fsmError) {

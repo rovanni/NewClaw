@@ -140,12 +140,12 @@ async function main(): Promise<void> {
             ));
             try {
                 const r = await tool.execute({ query: 'Google compra Harness plataforma DevOps notícia', read_pages: false });
-                const erro = r.error || '';
-                assert(r.success === false, 'sem resultado continua sendo success=false', r);
-                assert(erro.includes('Bing News: HTTP 202'), 'o erro nomeia a falha do Bing News com o status observado', erro);
-                assert(erro.includes('nas fontes que responderam (Wikipedia)'), '"nenhum resultado" fica restrito às fontes que responderam', erro);
-                assert(!erro.includes('Nenhum resultado encontrado para'), 'não volta a mensagem antiga, que escondia a falha', erro);
-                assert(!/Tente simplificar/.test(erro), 'não sugere reescrever a busca quando a fonte principal nem buscou', erro);
+                const texto = r.output || '';
+                assert(r.success === true, 'ao menos uma fonte respondeu validamente (Wikipedia vazia) → success=true (Bug C)', r);
+                assert(texto.includes('Bing News: HTTP 202'), 'a saída nomeia a falha do Bing News com o status observado', texto);
+                assert(texto.includes('nas fontes que responderam (Wikipedia)'), '"nenhum resultado" fica restrito às fontes que responderam', texto);
+                assert(!texto.includes('Nenhum resultado encontrado para'), 'não volta a mensagem antiga, que escondia a falha', texto);
+                assert(!/Tente simplificar/.test(texto), 'não sugere reescrever a busca quando a fonte principal nem buscou', texto);
             } finally { restaurar(); }
         }
 
@@ -173,10 +173,11 @@ async function main(): Promise<void> {
             ));
             try {
                 const r = await tool.execute({ query: 'termo inexistente', read_pages: false });
-                const erro = r.error || '';
-                assert(erro.includes('Nenhum resultado para "termo inexistente" nas fontes que responderam (Bing News, Wikipedia).'),
-                    'lista exatamente as fontes consultadas — Google e SearXNG não configurados ficam de fora', erro);
-                assert(!/falhou|falharam|indisponível/i.test(erro), 'nenhuma falha inventada', erro);
+                const texto = r.output || '';
+                assert(r.success === true, 'todas respondem 200 e vazias → success=true (ausência de resultado não é falha)', r);
+                assert(texto.includes('Nenhum resultado para "termo inexistente" nas fontes que responderam (Bing News, Wikipedia).'),
+                    'lista exatamente as fontes consultadas — Google e SearXNG não configurados ficam de fora', texto);
+                assert(!/falhou|falharam|indisponível/i.test(texto), 'nenhuma falha inventada', texto);
             } finally { restaurar(); }
         }
 

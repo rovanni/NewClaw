@@ -29,7 +29,8 @@ a segunda agiu 77 vezes.
 
 - **Um modelo que gera para sempre.** Não é travamento: é trabalho que não termina. Quem o limita é o tamanho, não o
   tempo: o limite de tokens que o provedor já recebe dos juízes (`num_predict`, ADR-024) e a janela de contexto do modelo.
-  O "Parar" e o `/cancelar` continuam valendo.
+  O "Parar" e o `/cancelar` continuam valendo. **Revisto em 18/12/2026 (Revisão 2, abaixo):** os juízes não mandam mais
+  limite de tokens; sobra a janela de contexto.
 - **Um comando que trabalha para sempre** (`tail -f`, servidor em primeiro plano): também não é travamento. Sem o teto de
   30 min, só o usuário o encerra, ou o agente (`acompanhar` / `encerrar`). Por isso o relato de progresso (abaixo) faz
   parte desta decisão: quem espera precisa ver o que está acontecendo.
@@ -58,7 +59,8 @@ a segunda agiu 77 vezes.
    que não tem sinal de progresso, segue com o prazo de quem chamou.
 2. **Juízes** (`ValidationEngine`): no fim da fatia, o juiz só é interrompido se estiver em silêncio. Orçamento de tokens e
    teto do objetivo não interrompem mais; o limite de tokens continua indo ao provedor. O segundo modo de raciocínio é
-   tentado quando o primeiro falha, sem depender do relógio.
+   tentado quando o primeiro falha, sem depender do relógio. **Revisto em 18/12/2026 (Revisão 2, abaixo):** o limite de
+   tokens deixou de ir ao provedor.
 3. **Objetivo:** sem relógio. Ele termina quando conclui, quando o usuário para, ou por travamento: 12 ciclos sem avanço,
    replanejamentos esgotados, ou silêncio nas chamadas e nos comandos. Saem o `executarComPrazo(expiresAt)`, as duas
    checagens de expiração e o modo aviso (`LIMITE_DO_OBJETIVO_COMO_AVISO`, `LIMITE_DURO_DO_OBJETIVO_MIN`). O
@@ -151,3 +153,44 @@ os servidores falsos ganharam o `content-type` que um `fetch` real sempre tem. M
 `vigiaSilencio`, elo do sinal desligado depois dos cabeçalhos, argumentos do Gemini perdidos) — o `S483` reprova todas.
 O próprio `S483` achou um defeito na primeira versão: o elo sinal → `fetch` era desligado depois dos cabeçalhos, e o corte do
 vigia não chegava à leitura do corpo.
+
+## Revisão 2 — chamada que trabalha não tem teto de saída (18/12/2026)
+
+**Caso real** (VPS, 18/12/2026, objetivo de uma simulação de aportes mensais por 40 anos à Selic). A conta
+ficou pronta em 9 s, mas o objetivo levou ~15 min e passou por três gerações de plano. Entre 23:09 e 23:12 o juiz final
+(`conclusao_do_objetivo`, glm-5.3:cloud) foi cortado duas vezes pelo teto de saída: `done_reason="length"`, 22.511 tokens
+gerados, nenhum de conteúdo (20.638 de raciocínio), e 43.297 caracteres de raciocínio descartados. A refação sem streaming,
+com o mesmo teto, também não deu veredito. Sem veredito, o objetivo ficou "não verificado", replanejou e refez o trabalho.
+
+**Causa.** A Fase 4, item 2, manteve o limite de tokens indo ao provedor: o `ValidationEngine` mandava o orçamento medido
+(`orcamentoPeloTrabalho`: p95 × 1,5 das saídas que concluíram) como `num_predict` (Ollama) ou `max_tokens` (OpenAI-compatível).
+O orçamento mede o que costuma bastar, não o que esta chamada precisa: um juiz que raciocina mais que o p95 perde o veredito
+inteiro. É a mesma falha que a operadora já tinha visto num cliente de outro projeto (14/11/2026: `max_tokens` de 16 mil,
+o glm-5.3:cloud gastou tudo raciocinando e as 12 chamadas voltaram vazias), e a regra dela vale para todo cliente de modelo:
+sem teto de saída e sem prazo total; só para por silêncio ou pelo primeiro pedaço que não chega.
+
+**Decisão.**
+1. O `ValidationEngine` não manda mais `limiteDeSaidaTokens`. O orçamento medido continua dando o prazo da fatia (quanto
+   esperar antes de olhar se o modelo ainda gera) e a escolha do modo pelo custo; nunca vira teto. O limite de tamanho que
+   sobra é a janela de contexto do modelo (`num_ctx`), além do "Parar" e do `/cancelar`.
+2. Fica um único teto: a sonda de velocidade (`ProviderFactory.medirVelocidadeDosModelos`, 128 tokens). Ela não trabalha para
+   ninguém — a resposta é descartada e o produto é a velocidade (tokens ÷ tempo do servidor), que 128 tokens já medem. Sem o
+   teto, um modelo que raciocina gastaria a cota da nuvem pensando sobre "ok" a cada modelo novo.
+3. O `CORTE_PELO_LIMITE_SEM_REPETIR` (S452) continua desligado. A sombra mediu na VPS (04/11–18/12/2026): de 27 pedidos
+   cortados pelo limite, a repetição deu resposta em 16 e a refação sem streaming em 6; só 5 ficaram sem nada. A regra nova
+   perderia 22 respostas. Com os juízes sem teto, o corte só pode vir da sonda ou da janela de contexto. A sombra fica, para
+   medir se esses cortes ainda acontecem; remover o mecanismo é decisão da operadora.
+
+**Risco que fica (não conferido).** Sem `max_tokens` no pedido, um servidor compatível com OpenAI (OpenRouter, Groq,
+DeepSeek, servidor cadastrado) aplica o padrão dele, que não foi conferido provedor por provedor. Se algum padrão for menor
+que o orçamento que o juiz mandava antes, o teto continua existindo, só que invisível ao código. No caso real (VPS), os juízes
+rodavam no Ollama. Antes de pôr um juiz em outro provedor, conferir o padrão dele na documentação oficial. Se for baixo,
+mandar o teto do próprio modelo, como o `AnthropicProvider` já faz (`tetoDeSaidaDoModelo`, informado pela API).
+
+**Fora do escopo, registrado.** O classificador legado do `ModelProfileRegistry` (`llmClassify`, só sem `ProviderFactory`)
+chama o Ollama direto com `num_predict: 10` e prazo de 60 s. É caminho anterior ao `ProviderFactory`, de resposta de uma
+palavra; fica como está até ser revisto à parte.
+
+Testes: `S541` (novo: o juiz não manda teto, mesmo com orçamento medido; recenseamento — em `src/`, fora de testes, só a sonda
+passa `limiteDeSaidaTokens`). Reescritos para a regra nova: `S423-2` (o orçamento dá o prazo, não o teto) e `S431-3`.
+Reverter: reverter o commit.

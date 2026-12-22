@@ -118,8 +118,13 @@ console.log('\n=== S39-5 — sanitizePlanSteps converte send_audio.text com o me
     ];
     const result = await sanitizePlanSteps(rawSteps, fakeToolRegistry, '[TEST]', fakeDetectMissingRequiredArgs, mockClassifyContentStub);
     const audioStep = result.steps.find(s => s.id === 'step_2')!;
-    assert(audioStep.toolName === undefined, 'step de send_audio com o meta-placeholder real do incidente é convertido para AgentLoop', audioStep);
-    assert(result.mutations.some(m => m.stepId === 'step_2' && m.reason === 'premature_content'), 'mutation registrada com reason=premature_content (detecção estrutural: memory_search antes de send_audio)', result.mutations);
+    // S529 (D1 da operadora, 16/12/2026): o send_audio do planejador não é mais convertido — uma etapa do agente é inserida
+    // antes dele para escrever o conteúdo (validado pelo juiz) e o envio fica no plano apontando para ela. A garantia
+    // deste teste continua: o texto do planejador nunca chega cru ao send_audio.
+    const etapa = result.steps[result.steps.indexOf(audioStep) - 1];
+    assert(etapa?.toolName === undefined && audioStep.toolName === 'send_audio' && audioStep.toolArgs?.text === `{{${etapa?.id}.output}}`,
+        'o meta-placeholder real do incidente não chega ao send_audio: uma etapa do agente escreve o conteúdo antes do envio', { etapa, audioStep });
+    assert(!JSON.stringify(audioStep.toolArgs).includes('conteúdo será gerado'), 'o meta-placeholder não está nos argumentos do áudio', audioStep.toolArgs);
 }
 
 console.log(`\n${'─'.repeat(60)}`);
