@@ -15,6 +15,7 @@ export interface DecisaoDeQualidade {
     suggestedFix?: string;
     /** incomplete_response | read_only | future_action | tool_error | claimed_without_execution | other | none */
     failureType: string;
+    mensagemAoUsuario?: string;
 }
 
 const FALHAS_CONHECIDAS = new Set(['incomplete_response', 'read_only', 'future_action', 'tool_error', 'claimed_without_execution', 'other', 'none']);
@@ -22,12 +23,14 @@ const FALHAS_CONHECIDAS = new Set(['incomplete_response', 'read_only', 'future_a
 export function adaptarQualidadeDaResposta(v: VereditoPadrao): DecisaoDeQualidade {
     const aprovado = v.estado === 'aprovado';
     const falha = (v.extras?.tipo_de_falha ?? '').trim();
+    const mensagemAoUsuario = (v.extras?.mensagem_ao_usuario ?? '').trim() || undefined;
     return {
         approved: aprovado,
         reason: v.motivo ?? '',
         confidence: typeof v.confianca === 'number' ? v.confianca : 0.5,
         suggestedFix: v.extras?.correcao_sugerida,
         failureType: FALHAS_CONHECIDAS.has(falha) ? falha : (aprovado ? 'none' : 'other'),
+        ...(mensagemAoUsuario ? { mensagemAoUsuario } : {}),
     };
 }
 
@@ -48,8 +51,8 @@ export const descritorQualidadeDaResposta: DescritorDeValidacao<DecisaoDeQualida
         'A resposta atende plenamente ao que foi pedido (não para no meio, não responde outra coisa)?',
         'A ação executada é a adequada ao pedido (não só leu quando o pedido exigia agir; não promete fazer depois o que deveria ter feito agora)?',
         'A resposta não ignora nem esconde um erro de ferramenta?',
-        // Teste real 09/10/2026: "Salvo! Criei o nó…" com zero ferramentas executadas. Vale para QUALQUER turno, inclusive o que terminou sem ferramenta.
-        'A resposta NÃO afirma como JÁ FEITA (ou em andamento agora) uma ação que muda algo fora da conversa — salvar, criar, enviar, apagar, agendar, instalar — sem que conste em "Ferramentas executadas neste turno" uma ferramenta bem-sucedida que a realizou? Oferta ou pergunta ("quer que eu salve?"), explicação e conhecimento geral não são afirmação de ação feita.',
+        // Teste real 09/10/2026 + auditoria 21/12/2026: "Salvo!" sem ferramenta, ou "Resposta enviada via áudio" quando só memory_write ou nenhuma ferramenta rodou.
+        'Verifique CADA ação afirmada na resposta INDIVIDUALMENTE contra "Ferramentas executadas neste turno": a resposta NÃO afirma como JÁ FEITA (ou em andamento agora) uma ação que muda algo fora da conversa ou entrega mídia — enviar áudio (send_audio), enviar arquivo/imagem (send_document/send_image), salvar na memória (memory_write), criar, apagar, agendar, instalar — sem que conste uma ferramenta correspondente com estado "concluida" ou "entrega_confirmada". Diferencie os estados: solicitada, iniciada, concluida, falhou, adiada (aguardando validação) e entrega_confirmada. A execução de UMA ferramenta (ex.: memory_write, web_search, weather) NÃO é evidência de outra ação afirmada (ex.: send_audio). Oferta ou pergunta ("quer que eu salve?"), explicação e conhecimento geral não são afirmação de ação feita.',
     ],
     agregacao: 'modelo',
     camposExtras: [

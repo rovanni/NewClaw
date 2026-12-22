@@ -1259,6 +1259,101 @@ export class AgentLoop {
      *   validadores do goal (conclusão, evidência) são quem as confere.
      * Desliga com `VALIDACAO_ACAO_AFIRMADA=off`.
      */
+    /**
+     * Monta o registro factual e determinístico das ações executadas neste turno,
+     * distinguindo: iniciada, concluida, falhou, adiada e entrega_confirmada.
+     * Pareamento estritamente FIFO por ferramenta e tratamento uniforme para as
+     * ferramentas de entrega (send_audio, send_document, send_image, send_video).
+     */
+    static montarRegistroDeExecucaoDoTurno(
+        trace?: ExecutionTrace,
+        channelContext?: ChannelContext,
+        toolFailureCount = 0,
+    ): string {
+        const DELIVERY_TOOLS = ['send_audio', 'send_document', 'send_image', 'send_video'] as const;
+        const DELIVERY_TOOL_SET = new Set<string>(DELIVERY_TOOLS);
+        const steps = trace?.steps ?? [];
+        const entries: Array<{ tool: string; state: 'iniciada' | 'concluida' | 'falhou' | 'adiada' | 'entrega_confirmada'; detail?: string }> = [];
+        const pendingCalls = new Map<string, number[]>();
+
+        for (const step of steps) {
+            if (step.type === 'tool_call') {
+                const tool = String((step.data as { tool?: string }).tool ?? '').trim();
+                if (!tool) continue;
+                const idx = entries.push({ tool, state: 'iniciada' }) - 1;
+                const queue = pendingCalls.get(tool);
+                if (queue) queue.push(idx);
+                else pendingCalls.set(tool, [idx]);
+            } else if (step.type === 'tool_result') {
+                const d = step.data as { tool?: string; success?: boolean; output?: string; error?: string; deferred?: boolean };
+                const tool = String(d.tool ?? '').trim();
+                if (!tool) continue;
+                let state: 'concluida' | 'falhou' | 'adiada' | 'entrega_confirmada';
+                let detail: string | undefined;
+                if (d.success === false) {
+                    state = 'falhou';
+                    detail = String(d.error ?? d.output ?? '').slice(0, 120);
+                } else if (d.deferred === true) {
+                    state = 'adiada';
+                } else if (DELIVERY_TOOL_SET.has(tool)) {
+                    state = 'entrega_confirmada';
+                } else {
+                    state = 'concluida';
+                }
+                const queue = pendingCalls.get(tool);
+                const existingIdx = queue?.shift();
+                if (queue && queue.length === 0) pendingCalls.delete(tool);
+                if (existingIdx !== undefined) {
+                    entries[existingIdx] = { tool, state, detail };
+                } else {
+                    entries.push({ tool, state, detail });
+                }
+            }
+        }
+
+        const bemSucedidas = entries.filter(e => e.state === 'concluida' || e.state === 'entrega_confirmada');
+        const lines: string[] = [];
+        if (bemSucedidas.length === 0) {
+            lines.push('Ferramentas executadas com sucesso neste turno: nenhuma.');
+        } else {
+            lines.push(`Ferramentas executadas com sucesso neste turno (${bemSucedidas.length}): ${bemSucedidas.map(e => `${e.tool} [${e.state}]`).join(', ')}.`);
+        }
+
+        if (entries.length > 0) {
+            lines.push('Registro individual por chamada:');
+            entries.forEach((e, i) => {
+                lines.push(`  [${i + 1}] ferramenta=${e.tool} estado=${e.state}${e.detail ? ` detalhe="${e.detail}"` : ''}`);
+            });
+        }
+
+        if (toolFailureCount > 0 && !entries.some(e => e.state === 'falhou')) {
+            lines.push(`Chamadas de ferramenta que falharam neste turno: ${toolFailureCount}.`);
+        }
+
+        const entregasConfirmadas: string[] = [];
+        const entregasAdiadas: string[] = [];
+        const entregasNaoExecutadas: string[] = [];
+        for (const tool of DELIVERY_TOOLS) {
+            const confirmada = entries.some(e => e.tool === tool && e.state === 'entrega_confirmada')
+                || (tool === 'send_audio' && channelContext?.deliveryTracking?.isAudioAlreadySent?.() === true);
+            const adiada = entries.some(e => e.tool === tool && e.state === 'adiada');
+            if (confirmada) entregasConfirmadas.push(tool);
+            else if (adiada) entregasAdiadas.push(tool);
+            else entregasNaoExecutadas.push(tool);
+        }
+
+        if (entregasConfirmadas.length > 0) {
+            lines.push(`Entregas de mídia confirmadas neste turno: ${entregasConfirmadas.join(', ')}.`);
+        }
+        if (entregasAdiadas.length > 0) {
+            lines.push(`Entregas de mídia adiadas (aguardando validação final, ainda NÃO entregues): ${entregasAdiadas.join(', ')}.`);
+        }
+        if (entregasNaoExecutadas.length > 0) {
+            lines.push(`Entregas de mídia NÃO executadas neste turno: ${entregasNaoExecutadas.join(', ')}.`);
+        }
+        return lines.join('\n');
+    }
+
     private async verificarAcaoAfirmada(
         response: string,
         userText: string,
@@ -1266,13 +1361,20 @@ export class AgentLoop {
         toolFailureCount: number,
         signal?: AbortSignal,
         channelContext?: ChannelContext,
+        trace?: ExecutionTrace,
+        forcarPorContexto = false,
     ): Promise<string> {
-        if (!this.getTurnState(conversationId).exigeFerramenta) return response;
         if (process.env.VALIDACAO_ACAO_AFIRMADA === 'off' || !response.trim()) return response;
         if ((channelContext?.priorStepEvidence?.length ?? 0) > 0) return response;
+        const exige = this.getTurnState(conversationId).exigeFerramenta === true;
+        const conferenciaLigada = AgentLoop.conferenciaDaConversaLigada(process.env.CONFERENCIA_DA_CONVERSA);
+        const teveFalhaDeFerramenta = toolFailureCount > 0;
+        const teveChamadaNoTrace = (trace?.steps ?? []).some(s => s.type === 'tool_call' || s.type === 'tool_result');
+        if (!forcarPorContexto && !exige && !conferenciaLigada && !teveFalhaDeFerramenta && !teveChamadaNoTrace) {
+            return response;
+        }
         try {
-            const ferramentas = 'Ferramentas executadas com sucesso neste turno: nenhuma.'
-                + (toolFailureCount > 0 ? ` Chamadas de ferramenta que falharam neste turno: ${toolFailureCount}.` : '');
+            const ferramentas = AgentLoop.montarRegistroDeExecucaoDoTurno(trace, channelContext, toolFailureCount);
             // ADR-059: as preferências vão fixas no contexto do agente; o juiz precisa saber que a resposta pode citá-las sem ferramenta.
             let contexto_do_agente = '';
             try {
@@ -1281,17 +1383,17 @@ export class AgentLoop {
             } catch { /* sem preferências legíveis: o juiz decide com o resto */ }
             const { veredito } = await this.motorDeValidacao.validar('qualidade_da_resposta',
                 { pedido: userText, resposta: response, ferramentas, ...(contexto_do_agente ? { contexto_do_agente } : {}) },
-                { conversationId, phase: 'commit-sem-ferramenta', signal });
+                { conversationId, phase: 'commit-acao-afirmada', signal });
             const bloquear = veredito.estado === 'reprovado' && veredito.extras?.tipo_de_falha === 'claimed_without_execution';
             log.info(`[${this.ts()}] [ACAO-AFIRMADA] estado=${veredito.estado} falha=${veredito.extras?.tipo_de_falha ?? '-'} bloquear=${bloquear}${veredito.naoAvaliavelPorque ? ` (sem veredito: ${veredito.naoAvaliavelPorque.slice(0, 80)})` : ''}`);
             gravarEfeito({
                 avaliacaoId: veredito.avaliacaoId, avaliador: 'validacao_qualidade_da_resposta',
-                efeito: bloquear ? 'resposta_bloqueada' : 'resposta_liberada', detalhe: { portao: 'sem_ferramenta', falha: veredito.extras?.tipo_de_falha },
+                efeito: bloquear ? 'resposta_bloqueada' : 'resposta_liberada', detalhe: { portao: 'acao_afirmada', falha: veredito.extras?.tipo_de_falha },
                 contexto: { conversationId },
             });
             if (!bloquear) return response;
             return veredito.extras?.mensagem_ao_usuario?.trim()
-                || 'Eu disse que tinha feito a ação, mas nenhuma ferramenta foi executada — nada foi feito. Pode pedir de novo?';
+                || 'Eu disse que tinha feito a ação, mas nenhuma ferramenta correspondente foi confirmada — nada foi feito para essa ação. Pode pedir de novo?';
         } catch (err) {
             log.warn(`[${this.ts()}] [ACAO-AFIRMADA] falhou — entrega sem bloquear: ${errorMessage(err)}`);
             return response;
@@ -1367,7 +1469,7 @@ export class AgentLoop {
 
         // Sem tool executada o risco de alucinação de AÇÃO não some: "Salvo!" sem memory_write (09/10/2026). Quem julga é o
         // motor (a pergunta é semântica); aqui só o portão estrutural — ver verificarAcaoAfirmada.
-        if (!last) return await this.verificarAcaoAfirmada(response, userText, conversationId, toolFailureCount, signal, channelContext);
+        if (!last) return await this.verificarAcaoAfirmada(response, userText, conversationId, toolFailureCount, signal, channelContext, trace);
 
         try {
             // S3c — Opção B (conexão conservadora, com escopo limitado e documentado):
@@ -1446,6 +1548,19 @@ export class AgentLoop {
             if (!commit.valid && (AgentLoop.looksLikePendingActionPromise(response) || AgentLoop.looksLikeUnfulfilledFuturePromise(response))) {
                 log.warn(`[${this.ts()}] [COMMIT] Pending-action promise apesar de "${last.toolName}" já ter sucesso — bloqueando resposta`);
                 return `Já executei "${last.toolName}" e tenho os resultados, mas minha resposta anterior não os apresentou — só repetiu que ia buscar. Pode perguntar de novo? Desta vez uso os dados já coletados.`;
+            }
+
+            // Bug A v2: quando validateResponseCommit usou atalho determinístico (KNOWN_GOOD_TOOLS) sem rodar
+            // o juiz semântico, só aciona verificarAcaoAfirmada quando houver sinal objetivo no contexto
+            // (conferência da conversa ligada ou falha/adiamento no turno), preservando latência zero nos atalhos limpos.
+            if (!commit.verificacaoSemanticaExecutada && !commit.juizDeQualidade && (channelContext?.priorStepEvidence?.length ?? 0) === 0) {
+                const conferenciaLigada = AgentLoop.conferenciaDaConversaLigada(process.env.CONFERENCIA_DA_CONVERSA);
+                const houveExecucaoIncompletaOuFalha = toolFailureCount > 0
+                    || (trace?.steps ?? []).some(s => s.type === 'tool_result' && ((s.data as { success?: boolean; deferred?: boolean }).success === false || (s.data as { deferred?: boolean }).deferred === true));
+                if (conferenciaLigada || houveExecucaoIncompletaOuFalha) {
+                    const verificado = await this.verificarAcaoAfirmada(response, userText, conversationId, toolFailureCount, signal, channelContext, trace, true);
+                    if (verificado !== response) return verificado;
+                }
             }
 
             // ADR-010 (C1) — barreira de groundedness: `ResponseCommit` acima valida alucinação
