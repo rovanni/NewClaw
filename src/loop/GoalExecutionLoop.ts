@@ -57,7 +57,8 @@ import { GracefulDeliveryOrchestrator } from './GracefulDeliveryOrchestrator';
 import { StrategyDiversityGuard } from '../shared/StrategyDiversityGuard';
 import { resolvePath, commandExists } from '../utils/crossPlatform';
 import { ensureDeliverySuccessCriteria, ensureResponseContractCriterion, AUTO_DELIVERY_CRITERION_IDS, trackPromisedDeliveryTools, detectAbandonedDeliveryTools, ensureDeliveryNotAbandonedCriterion, findResponseContractGap } from './planning/ensureDeliverySuccessCriteria';
-import type { IntentCategory } from '../shared/domainTypes';
+import type { IntentCategory, SubToolExecution } from '../shared/domainTypes';
+import { computeToolInputKey } from '../shared/computeToolInputKey';
 import { resolveInstallCommand } from './planning/resolveInstallCommand';
 import { inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
 import { MIN_DELIVERABLE_SIZE, resolveArtifactPathFromEvidence } from './planning/artifactContract';
@@ -212,6 +213,55 @@ export function writesFromTrace(steps: Array<{ type: string; data?: Record<strin
         const p = input.path ?? input.file_path;
         if (typeof p === 'string' && p.trim()) out.push(p.trim());
     }
+    return out;
+}
+
+/**
+ * Extrai a sequência cronológica das subchamadas de ferramenta de um trace de sub-turno
+ * `agentloop`, pareando cada `tool_call` com seu `tool_result` via fila FIFO por ferramenta.
+ * Chamadas sem `tool_result` correspondente permanecem `status: 'incomplete'`.
+ */
+export function subToolHistoryFromTrace(
+    steps: Array<{ type: string; data?: Record<string, any> }>,
+): SubToolExecution[] {
+    const out: SubToolExecution[] = [];
+    const pendingByTool = new Map<string, SubToolExecution[]>();
+    let seq = 0;
+
+    for (const s of steps) {
+        if (s.type === 'tool_call') {
+            const tool = String(s.data?.tool ?? '').trim();
+            if (!tool) continue;
+            seq++;
+            const entry: SubToolExecution = {
+                seq,
+                tool,
+                inputKey: computeToolInputKey(tool, s.data?.input ?? {}),
+                status: 'incomplete',
+            };
+            out.push(entry);
+            const queue = pendingByTool.get(tool) ?? [];
+            queue.push(entry);
+            pendingByTool.set(tool, queue);
+            continue;
+        }
+        if (s.type === 'tool_result') {
+            const tool = String(s.data?.tool ?? '').trim();
+            if (!tool) continue;
+            const queue = pendingByTool.get(tool);
+            const entry = queue?.shift();
+            if (!entry) continue;
+            entry.status = s.data?.success === true ? 'ok' : 'error';
+            const raw = s.data?.error;
+            if (typeof raw === 'string' && raw.trim()) {
+                entry.error = raw.slice(0, SUB_TOOL_ERROR_LIMIT);
+            }
+            if (s.data?.argumentosRecusados === true) {
+                entry.argumentosRecusados = true;
+            }
+        }
+    }
+
     return out;
 }
 
@@ -2818,6 +2868,7 @@ export class GoalExecutionLoop {
                 stepSuccessConfident: agentloopResult.stepSuccessConfident,
                 agentloopTraceId: agentloopResult.agentloopTraceId,
                 agentloopSubToolCalls: agentloopResult.agentloopSubToolCalls,
+                agentloopSubToolHistory: agentloopResult.agentloopSubToolHistory,
                 agentloopSubToolFailures: agentloopResult.agentloopSubToolFailures,
                 agentloopSubToolWrites: agentloopResult.agentloopSubToolWrites,
                 agentloopAlteracoes: agentloopResult.agentloopAlteracoes,
@@ -3126,6 +3177,7 @@ export class GoalExecutionLoop {
             stepSuccessConfident: boolean;
             agentloopTraceId?: string;
             agentloopSubToolCalls?: string[];
+            agentloopSubToolHistory?: SubToolExecution[];
             agentloopSubToolFailures?: Array<{ tool: string; error?: string }>;
             agentloopSubToolWrites?: string[];
             agentloopAlteracoes?: string[];
@@ -3362,6 +3414,7 @@ export class GoalExecutionLoop {
         const relatedTrace = traceManager.getRecentTraces(10).find(t => t.sessionId === goal.conversationId);
         let agentloopTraceId: string | undefined;
         let agentloopSubToolCalls: string[] | undefined;
+        let agentloopSubToolHistory: SubToolExecution[] | undefined;
         let agentloopSubToolFailures: Array<{ tool: string; error?: string }> | undefined;
         let agentloopSubToolWrites: string[] | undefined;
         if (relatedTrace) {
@@ -3392,6 +3445,7 @@ export class GoalExecutionLoop {
             // AgentLoop.evidencesFromTrace). Fato para o StepSemanticValidator — NÃO alimenta
             // producedArtifactPaths, que decide qual arquivo enviar (um script auxiliar competiria com a entrega).
             agentloopSubToolWrites = writesFromTrace(relatedTrace.steps);
+            agentloopSubToolHistory = subToolHistoryFromTrace(relatedTrace.steps);
         }
 
         // Guarda de saída: step-name usado como path de arquivo (CR#5)
@@ -3422,7 +3476,7 @@ export class GoalExecutionLoop {
         const stepEvalForAttempt = { confidence: stepEval.confidence, reason: stepEval.reason };
         const toolResult = { success: stepEval.success, output: text };
 
-        return { earlyReturn: false, toolResult, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolFailures, agentloopSubToolWrites, agentloopAlteracoes: alteracoesDoPasso };
+        return { earlyReturn: false, toolResult, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolHistory, agentloopSubToolFailures, agentloopSubToolWrites, agentloopAlteracoes: alteracoesDoPasso };
     }
 
     /**
@@ -3446,6 +3500,7 @@ export class GoalExecutionLoop {
             stepSuccessConfident: boolean;
             agentloopTraceId?: string;
             agentloopSubToolCalls?: string[];
+            agentloopSubToolHistory?: SubToolExecution[];
             agentloopSubToolFailures?: Array<{ tool: string; error?: string }>;
             agentloopSubToolWrites?: string[];
             agentloopAlteracoes?: string[];
@@ -3453,7 +3508,7 @@ export class GoalExecutionLoop {
             deferredAudioArgs?: Record<string, unknown>;
         },
     ): CycleResult {
-        const { stepMutations, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolFailures, agentloopSubToolWrites, deferredSendArgs } = opts;
+        const { stepMutations, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolHistory, agentloopSubToolFailures, agentloopSubToolWrites, deferredSendArgs } = opts;
         // ADR-028: passo de tool direta → a alteração do próprio resultado; passo do agente → as do sub-turno.
         const alteracoes = opts.agentloopAlteracoes ?? (toolResult.success && toolResult.alteracao ? [toolResult.alteracao] : []);
 
@@ -3479,6 +3534,7 @@ export class GoalExecutionLoop {
             evaluation: stepEvalForAttempt,
             traceId: agentloopTraceId,
             subToolCalls: agentloopSubToolCalls,
+            subToolHistory: agentloopSubToolHistory,
             subToolFailures: agentloopSubToolFailures,
             subToolWrites: agentloopSubToolWrites,
             producedArtifactPaths: toolResult.artifactPaths,
@@ -4547,11 +4603,12 @@ export class GoalExecutionLoop {
     }
 
     /**
-     * Assinatura estrutural objetiva de progresso (zero hash de saída textual livre).
+     * Assinatura estrutural objetiva de progresso (zero hash de saída textual livre e zero
+     * dependência de `step.id` mutável em `progressModel.components`).
      * Captura entregas, artefatos verificados, escritas em disco, mutações ADR-028,
-     * marcos, critérios satisfeitos e componentes concluídos do progressModel.
+     * marcos e critérios satisfeitos.
      */
-    static assinaturaDeProgresso(goal: Goal, state: GoalExecutionState, sentArtifacts: Set<string>): string {
+    static assinaturaDeProgresso(goal: Goal, _state: GoalExecutionState, sentArtifacts: Set<string>): string {
         const sent = sentArtifacts.size;
         const produced = new Set(GoalExecutionLoop.producedArtifactPaths(goal.attempts)).size;
         const writes = new Set(goal.attempts.flatMap(a => a.subToolWrites ?? [])).size;
@@ -4562,12 +4619,7 @@ export class GoalExecutionLoop {
             .map(c => c.id)
             .sort()
             .join(',');
-        const completedComponents = (state.progressModel?.components ?? [])
-            .filter(c => c.status === 'completed')
-            .map(c => c.id)
-            .sort()
-            .join(',');
-        return `${sent}|${produced}|${writes}|${alteracoes}|${milestone}|${criteriaMet}|${completedComponents}`;
+        return `${sent}|${produced}|${writes}|${alteracoes}|${milestone}|${criteriaMet}`;
     }
 
     private avaliarStallNoReplano(

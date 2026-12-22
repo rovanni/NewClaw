@@ -216,6 +216,17 @@ export interface ToolMutation {
  */
 export type AttemptOutcome = 'success' | 'failure' | 'partial';
 
+export type SubToolStatus = 'ok' | 'error' | 'incomplete';
+
+export interface SubToolExecution {
+    seq: number;
+    tool: string;
+    inputKey: string;
+    status: SubToolStatus;
+    error?: string;
+    argumentosRecusados?: true;
+}
+
 export interface GoalAttempt {
     id: string;
     planStepId: string;
@@ -264,6 +275,12 @@ export interface GoalAttempt {
      * diretamente no histórico do goal, sem custo de armazenamento relevante.
      */
     subToolCalls?: string[];
+    /**
+     * Histórico cronológico das subchamadas de ferramenta dentro do sub-turno `agentloop`,
+     * com `seq` monotônico, `inputKey` canônico e 3 estados (`ok`, `error`, `incomplete`).
+     * Chamadas sem `tool_result` no trace permanecem `incomplete`.
+     */
+    subToolHistory?: SubToolExecution[];
     /**
      * `ADR-011`: as invocações de ferramenta do sub-turno que FALHARAM, com o erro que cada uma
      * reportou (`ToolResult.error`, sem reescrita). Fato estrutural observado, nunca veredito.
