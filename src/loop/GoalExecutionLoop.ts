@@ -1982,34 +1982,22 @@ export class GoalExecutionLoop {
                 : failedSends === totalDeliveries
                     ? 'Objetivo validado, mas nenhum arquivo pôde ser entregue ao usuário. Verifique o workspace.'
                     : `Objetivo validado, mas ${failedSends} de ${totalDeliveries} entrega(s) não foram concluídas.`;
-            // O goal já foi validado (achieved=true — é POR ISSO que chegamos aqui) ANTES de
-            // qualquer send_document ser tentado. Uma falha de entrega de arquivo é um fato sobre
-            // o ANEXO, não sobre a resposta — descartar o conteúdo já validado e substituí-lo pela
-            // mensagem técnica de falha faz o usuário perder a resposta real por causa de um
-            // arquivo que, em muitos casos, ele nem pediu.
-            //
-            // `pickBestAvailableContent()` — mesma precedência de `buildResult()`: prefere o
-            // texto REAL de um step 'agentloop' (já sintetizado pelo LLM) sobre `validation.summary`
-            // quando ambos existem, porque o resumo do validador é uma DESCRIÇÃO do que foi
-            // produzido, não o produzido em si.
-            //
-            // Duas evidências reais do mesmo dia (15/08/2026), duas causas diferentes da mesma
-            // classe de bug:
-            //  1. goal_1786766665070_ju0ms ("e minha posição no river atual?"): não havia
-            //     nenhum step 'agentloop' com conteúdo melhor — usar só validation.summary (fix
-            //     original) já resolvia, porque o resumo ERA a explicação completa.
-            //  2. goal_1786792794722_2qxyj ("compensa investir na baixa?"): havia um step
-            //     'agentloop' com a análise real completa (o `write` do markdown virou agentloop
-            //     por SanitizePlanSteps, como sempre) — mas o fix original usava só
-            //     validation.summary, que aqui era só uma META-DESCRIÇÃO ("Foi elaborada uma
-            //     resposta detalhada... O relatório incluiu..."), não a análise em si. O usuário
-            //     via a meta-descrição + nota técnica, nunca a resposta real que já existia.
             const bestContent = this.pickBestAvailableContent(goal, validation.summary, state.saidasCompletas);
             const sendErr = bestContent ? `${bestContent}\n\n(${deliveryNote})` : deliveryNote;
             return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, sendErr, state.saidasCompletas) };
         }
+        // Sprint 4: após aprovação semântica pelo juiz e conclusão de entregas, persiste como 'met'
+        // exclusivamente os critérios semânticos avaliados e aprovados nesta validação.
+        if (validation.semanticallyMetCriteria && validation.semanticallyMetCriteria.length > 0) {
+            const updatedCriteria = GoalExecutionLoop.aplicarCriteriosSemanticosAprovados(
+                goal.successCriteria,
+                validation.semanticallyMetCriteria,
+            );
+            this.goalStore.update(goal.id, { successCriteria: updatedCriteria });
+        }
         // FIX E: encerra imediatamente — sem replan, sem novos ciclos
         this.goalStore.setStatus(goal.id, 'completed');
+        goal = this.goalStore.getById(goal.id) ?? goal;
         log.info(`[GoalLoop] goal=${goal.id} validated as complete`);
         // Caso (S5), conhecimento operacional (M2) e skill (ADR-017) — goal já validado como concluído de verdade.
         this.registrarAprendizados(goal.id);
@@ -5061,6 +5049,33 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
             doPlano.map(c => `${c.description} [${checagem(c)}: ${estado(c)}]`).join('; ') + '.';
     }
 
+    /**
+     * Atualiza de forma idempotente exclusivamente os critérios semânticos (`response_produced` e
+     * `delivery_not_silently_abandoned`) efetivamente avaliados e aprovados pelo juiz de conclusão.
+     * Critérios determinísticos ou não avaliados permanecem intactos.
+     */
+    static aplicarCriteriosSemanticosAprovados(
+        criteria: SuccessCriterion[],
+        approved: ReadonlyArray<{ id: string; evidence: string }>,
+        now = Date.now(),
+    ): SuccessCriterion[] {
+        if (!approved.length || !criteria.length) return criteria;
+        const byId = new Map(approved.map(a => [a.id, a.evidence]));
+        const SEMANTIC_GATE_CHECKS = new Set<SuccessCriterion['check']>(['response_produced', 'delivery_not_silently_abandoned']);
+        return criteria.map(c => {
+            if (!SEMANTIC_GATE_CHECKS.has(c.check)) return c;
+            const evidence = byId.get(c.id);
+            if (!evidence) return c;
+            if (c.status === 'met') return c;
+            return {
+                ...c,
+                status: 'met',
+                metAt: now,
+                evidence,
+            };
+        });
+    }
+
     private async validateGoalCompletion(goal: Goal, activeMilestone: string | undefined, state: GoalExecutionState): Promise<{
         achieved: boolean;
         summary?: string;
@@ -5069,14 +5084,9 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         /** ADR-057: o juiz decidiu que o que falta só o usuário pode dar. */
         faltaDoUsuario?: string;
         perguntaAoUsuario?: string;
-        /**
-         * Caminhos (formato bruto, igual a toolArgs.file_path/sentArtifacts) de artefatos que
-         * esta validação confirmou existir em disco AGORA — evidência real, não o que o plano
-         * pretendia. Usado pelo caller para corrigir um send_document diferido cujo file_path
-         * ficou desatualizado após um pivô de estratégia (ex.: plano previa .html, execução
-         * pivotou para .pptx no meio do caminho) — ver achado replan/pivot 2026-07-12.
-         */
         artifactPaths?: string[];
+        /** Critérios semânticos efetivamente avaliados e aprovados pelo juiz nesta validação. */
+        semanticallyMetCriteria?: Array<{ id: string; evidence: string }>;
     }> {
         // ── 1. Verificação determinística via checklist (sem LLM) ─────────────────
         const criteriaEval = this.evaluateCriteria(goal);
@@ -5360,12 +5370,35 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                 }
             }
 
+            const semanticallyMetCriteria: Array<{ id: string; evidence: string }> = [];
+            if (parsed.achieved) {
+                if (hasResponseContract) {
+                    const respostaEvidencia = (this.pickBestAvailableContent(goal, parsed.summary, state.saidasCompletas) || parsed.summary || '').trim();
+                    if (respostaEvidencia.length > 0) {
+                        for (const c of goal.successCriteria ?? []) {
+                            if (c.check === 'response_produced' && c.status !== 'met') {
+                                semanticallyMetCriteria.push({ id: c.id, evidence: respostaEvidencia.slice(0, 200) });
+                            }
+                        }
+                    }
+                }
+                if (hasAbandonedDeliveryContract) {
+                    const abandonedEvidencia = (parsed.reason || parsed.summary || 'Validação semântica aprovou a conclusão sem entrega abandonada indevidamente.').trim();
+                    for (const c of goal.successCriteria ?? []) {
+                        if (c.check === 'delivery_not_silently_abandoned' && c.status !== 'met') {
+                            semanticallyMetCriteria.push({ id: c.id, evidence: abandonedEvidencia.slice(0, 200) });
+                        }
+                    }
+                }
+            }
+
             return {
                 achieved: Boolean(parsed.achieved),
                 summary: parsed.summary,
                 reason: parsed.reason,
                 suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions : undefined,
                 artifactPaths: existingArtifactPaths,
+                ...(semanticallyMetCriteria.length > 0 ? { semanticallyMetCriteria } : {}),
                 ...(!parsed.achieved && parsed.faltaDoUsuario
                     ? { faltaDoUsuario: parsed.faltaDoUsuario, perguntaAoUsuario: parsed.perguntaAoUsuario } : {}),
             };
