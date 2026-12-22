@@ -117,19 +117,107 @@ export class StrategyDiversityGuard {
     }
 
     /**
-     * Identifica tools que falharam em ≥2 tentativas para este goal.
+     * Identifica tools que falharam em ≥2 tentativas para este goal
+     * (inclui subToolFailures de steps agentloop, exceto recusas ADR-047).
      */
     static extractExhaustedTools(goal: Goal): string[] {
         const failCounts = new Map<string, number>();
         for (const attempt of goal.attempts) {
             // ADR-047: recusa de argumento não é falha da ferramenta.
-            if (attempt.result === 'failure' && rodou(attempt)) {
+            if (!rodou(attempt)) continue;
+            if (attempt.result === 'failure' && attempt.toolName && attempt.toolName !== 'agentloop') {
                 failCounts.set(attempt.toolName, (failCounts.get(attempt.toolName) ?? 0) + 1);
+            }
+            if (attempt.subToolFailures && attempt.subToolFailures.length > 0) {
+                const seenInAttempt = new Set<string>();
+                for (const sub of attempt.subToolFailures) {
+                    if (!sub.tool || sub.tool === 'agentloop' || seenInAttempt.has(sub.tool)) continue;
+                    seenInAttempt.add(sub.tool);
+                    failCounts.set(sub.tool, (failCounts.get(sub.tool) ?? 0) + 1);
+                }
             }
         }
         return Array.from(failCounts.entries())
             .filter(([, count]) => count >= 2)
             .map(([tool]) => tool);
+    }
+
+    /**
+     * Resume ferramentas com falhas consecutivas >= threshold sem sucesso intermediário.
+     * Regras de segurança (ADR-047 e NUNCA_ADIVINHAR):
+     * - Ignora tentativas com argumentosRecusados (nada executou).
+     * - Em sub-turnos agentloop, só reseta se a ferramenta foi chamada e NÃO falhou na tentativa;
+     *   só incrementa se todas as chamadas da ferramenta nessa tentativa falharam (caso misto
+     *   intra-tentativa não adivinha ordem).
+     * - Cada tentativa conta no máximo 1 episódio por ferramenta (sem dupla contabilização).
+     */
+    static summarizeRepeatedToolFailures(
+        goal: Goal,
+        threshold = 2,
+    ): Array<{ tool: string; consecutiveFailures: number; lastError?: string }> {
+        const streaks = new Map<string, { consecutiveFailures: number; lastError?: string }>();
+        const inc = (tool: string, err?: string) => {
+            if (!tool || tool === 'agentloop') return;
+            const prev = streaks.get(tool) ?? { consecutiveFailures: 0 };
+            streaks.set(tool, {
+                consecutiveFailures: prev.consecutiveFailures + 1,
+                lastError: err ?? prev.lastError,
+            });
+        };
+
+        for (const attempt of goal.attempts) {
+            if (!rodou(attempt)) continue;
+
+            if (attempt.toolName && attempt.toolName !== 'agentloop') {
+                if (attempt.result === 'success') {
+                    streaks.delete(attempt.toolName);
+                } else if (attempt.result === 'failure') {
+                    inc(attempt.toolName, attempt.error);
+                }
+                continue;
+            }
+
+            // Sub-turno agentloop: analisa subToolCalls x subToolFailures sem adivinhar ordem mista.
+            if (attempt.subToolFailures !== undefined) {
+                const callCounts = new Map<string, number>();
+                for (const called of attempt.subToolCalls ?? []) {
+                    if (!called || called === 'agentloop') continue;
+                    callCounts.set(called, (callCounts.get(called) ?? 0) + 1);
+                }
+
+                const failCounts = new Map<string, { count: number; lastError?: string }>();
+                for (const sub of attempt.subToolFailures) {
+                    if (!sub.tool || sub.tool === 'agentloop') continue;
+                    const prev = failCounts.get(sub.tool) ?? { count: 0 };
+                    failCounts.set(sub.tool, {
+                        count: prev.count + 1,
+                        lastError: sub.error ?? prev.lastError,
+                    });
+                }
+
+                for (const [tool] of callCounts) {
+                    if (!failCounts.has(tool)) {
+                        streaks.delete(tool);
+                    }
+                }
+
+                for (const [tool, failInfo] of failCounts) {
+                    const calls = callCounts.get(tool) ?? 0;
+                    if (calls === 0 || failInfo.count >= calls) {
+                        inc(tool, failInfo.lastError);
+                    }
+                }
+            }
+        }
+
+        return Array.from(streaks.entries())
+            .filter(([, info]) => info.consecutiveFailures >= threshold)
+            .map(([tool, info]) => ({
+                tool,
+                consecutiveFailures: info.consecutiveFailures,
+                lastError: info.lastError,
+            }))
+            .sort((a, b) => b.consecutiveFailures - a.consecutiveFailures);
     }
 
     /**
@@ -212,9 +300,18 @@ export class StrategyDiversityGuard {
         }
 
         if (exhaustedTools.length > 0) {
+            const repeatedByTool = new Map(
+                StrategyDiversityGuard.summarizeRepeatedToolFailures(goal, 2).map(r => [r.tool, r]),
+            );
             lines.push('');
             lines.push('TOOLS QUE FALHARAM AO RODAR ≥2x NESTE GOAL:');
-            lines.push(`  ${exhaustedTools.join(', ')}`);
+            const formatted = exhaustedTools.map(tool => {
+                const rep = repeatedByTool.get(tool);
+                if (!rep) return tool;
+                const errPart = rep.lastError ? ` — último erro: ${rep.lastError.slice(0, 100)}` : '';
+                return `${tool} (${rep.consecutiveFailures}x seguidas${errPart})`;
+            });
+            lines.push(`  ${formatted.join('; ')}`);
         }
 
         lines.push('');

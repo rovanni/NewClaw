@@ -3275,7 +3275,7 @@ export class AgentLoop {
                 // (as tools retornam `{ success: false, output: '', error }`), então gravar só
                 // `output` registrava QUE falhou e perdia o PORQUÊ — e o GoalExecutionLoop, sem o
                 // motivo, acabava reusando a resposta ao usuário como se fosse erro.
-                traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}) });
+                traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
                 this.registrarAlteracao(conversationId, result);
                 this.decisionMemory.recordFromLoop(resolvedToolName, result.success, toolDuration, userText);
                 this.skillLearner.recordPattern(resolvedToolName, result.success, toolDuration, intentDecision.topicSlug);
@@ -3640,7 +3640,7 @@ export class AgentLoop {
         traceManager.addStep(trace, 'tool_call', { tool: resolvedToolName, input: resolvedArgs });
         // ADR-011 — mesma razão do caminho json_action acima: sem `error`, o trace registra a
         // falha e perde o motivo, que só existe em `ToolResult.error`.
-        traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}) });
+        traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
         this.registrarAlteracao(conversationId, result);
         this.decisionMemory.recordFromLoop(resolvedToolName, result.success, toolDuration, userText);
         this.skillLearner.recordPattern(resolvedToolName, result.success, toolDuration, intentDecision.topicSlug);

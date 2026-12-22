@@ -408,11 +408,15 @@ export function buildAttemptFactsBlock(
     for (let i = attempts.length - 1; i >= 0 && chosen.length < limites.maxPassos; i--) {
         const a = attempts[i];
         const body = a.result === 'failure' ? (a.error ?? '') : (a.output ?? '');
-        if (!body.trim()) continue;
+        const subFailures = (a.subToolFailures ?? [])
+            .filter(f => f.tool)
+            .map(f => `${f.tool}${f.error ? ` (${headAndTail(f.error, 80)})` : ''}`);
+        const subPart = subFailures.length > 0 ? ` [sub-falhas: ${subFailures.join('; ')}]` : '';
+        if (!body.trim() && !subPart) continue;
         const target = a.args?.['command'] ?? a.args?.['path'] ?? a.args?.['file_path'];
         const targetPart = typeof target === 'string' ? ` — ${headAndTail(target, 100)}` : '';
-        const label = `Passo ${i + 1} — ${a.toolName} — ${a.result}${targetPart}\n  saída: `;
-        const line = label + headAndTail(body, limites.maxPorPasso);
+        const label = `Passo ${i + 1} — ${a.toolName} — ${a.result}${targetPart}${subPart}\n  saída: `;
+        const line = label + (body.trim() ? headAndTail(body, limites.maxPorPasso) : '(sem saída textual)');
         if (used + line.length + 1 > budget) break;
         chosen.push(line);
         used += line.length + 1;
