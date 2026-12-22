@@ -209,7 +209,12 @@ async function main(): Promise<void> {
             store.setStatus(gPrev.id, 'executing');
             store.update(gPrev.id, { status: 'completed' });
 
-            const goal = baseGoal({ sessionKey: 'telegram:prec-test' });
+            const goal = baseGoal({
+                sessionKey: 'telegram:prec-test',
+                createdAt: gPrev.createdAt + 10_000,
+                updatedAt: gPrev.createdAt + 10_000,
+                expiresAt: gPrev.createdAt + 70_000,
+            });
 
             currentAcao = 'executar';
             const r1 = await gate.avaliarGoal(goal, store);
