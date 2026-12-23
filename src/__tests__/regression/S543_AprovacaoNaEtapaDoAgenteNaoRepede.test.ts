@@ -241,7 +241,7 @@ async function main(): Promise<void> {
         assert(/esta etapa já tinha feito \(não repita\)[\s\S]*criado o nó "plano_de_investimento"[\s\S]*arquivo gravado: notas_selic\.md/.test(daEtapa),
             'a etapa vê a memória criada e o arquivo gravado antes do pedido', daEtapa.slice(daEtapa.indexOf('[AÇÃO'), daEtapa.indexOf('[AÇÃO') + 700));
         const gel = ler('src', 'loop', 'GoalExecutionLoop.ts');
-        assert(/recordFailedAttempt\(goal, step, cycle, startMs, \{ output: text\.slice\(0, 300\), alteracoes: alteracoesDoPasso, subToolWrites: agentloopSubToolWrites \}\);\s*return \{ earlyReturn: true, cycleResult: \{ outcome: 'needs_auth'/.test(gel),
+        assert(/recordFailedAttempt\(goal, step, cycle, startMs, \{ output: text\.slice\(0, 300\), alteracoes: alteracoesDoPasso, subToolWrites: agentloopSubToolWrites, subToolHistory: agentloopSubToolHistory \}\);\s*return \{ earlyReturn: true, cycleResult: \{ outcome: 'needs_auth'/.test(gel),
             'o turno que para na aprovação registra os arquivos que gravou');
     }
 

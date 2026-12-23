@@ -16,7 +16,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { StepSemanticValidator } from '../../loop/StepSemanticValidator';
-import type { PlanStep } from '../../loop/GoalTypes';
+import { GoalExecutionLoop } from '../../loop/GoalExecutionLoop';
+import type { Goal, GoalAttempt, PlanStep } from '../../loop/GoalTypes';
 import { vereditoPasso, tipoDaPerguntaDoMotor } from './_fixtures/veredito';
 
 let passed = 0;
@@ -100,7 +101,11 @@ console.log('\n=== S331-4 — estrutural: o GoalExecutionLoop passa os fatos da 
     const idx = src.indexOf('this.semanticValidator.validate(');
     const before = src.slice(idx - 1200, idx + 200);
     assert(/a\.planStepId === pendingStep\.id/.test(before), 'lê a última tentativa DESTE step');
-    assert(/subToolCalls/.test(before) && /subToolFailures/.test(before) && /producedArtifactPaths/.test(before), 'usa subToolCalls, subToolFailures e producedArtifactPaths');
+    assert(/GoalExecutionLoop\.fatosDaEtapa\(goal, lastAttempt\)/.test(before), 'os fatos vêm de fatosDaEtapa');
+    const tentativa = { id: 'a', planStepId: 's', toolName: 'agentloop', args: {}, result: 'success', durationMs: 1, executedAt: 1,
+        subToolCalls: ['read', 'write'], subToolFailures: [{ tool: 'read', error: 'x' }], producedArtifactPaths: ['a.md'] } as unknown as GoalAttempt;
+    const fatos = GoalExecutionLoop.fatosDaEtapa({ attempts: [tentativa] } as unknown as Goal, tentativa);
+    assert(JSON.stringify(fatos) === JSON.stringify({ toolsCalled: ['read', 'write'], toolsFailed: ['read'], artifacts: ['a.md'] }), 'usa subToolCalls, subToolFailures e producedArtifactPaths', fatos);
     assert(/stepFacts,\s*\)/.test(before), 'os fatos são passados ao validate');
     const validator = fs.readFileSync(path.join(__dirname, '../../loop/StepSemanticValidator.ts'), 'utf-8');
     assert(!/facts\.artifacts\.length\s*[>=]=?\s*\d+\s*\)?\s*\{?\s*return\s*\{\s*result/.test(validator), 'nenhum atalho determinístico decide pelos fatos');

@@ -182,6 +182,30 @@ export interface DeliveryTrackingContext {
     isAudioAlreadySent?: () => boolean;
 }
 
+/** ADR-005 §9: uma chamada que a pessoa já aprovou nesta etapa do objetivo, que deu certo e cujo resultado ainda vale. */
+export interface AcaoJaExecutada {
+    /** `computeToolInputKey` da chamada: a mesma identidade do TOOL-DEDUP do turno. */
+    inputKey: string;
+    tool: string;
+    output: string;
+    /** O registro do objetivo guardou só o começo da saída. */
+    soTrecho: boolean;
+    executadaEm: number;
+    pedidoId?: string;
+    /**
+     * Já foi aprovada de novo e devolveu a mesma saída. Daí em diante, só arquivo gravado a invalida: outro comando que
+     * "pode ter mudado" algo já se mostrou insuficiente, e aceitá-lo de novo deixaria dois comandos se alternarem sem fim.
+     */
+    repetiuIgual: boolean;
+}
+
+/** O que o modelo recebe no lugar de um novo pedido: o resultado que ele já tem, com a hora em que foi obtido. */
+export function textoDaAcaoJaExecutada(a: AcaoJaExecutada): string {
+    const d = new Date(a.executadaEm);
+    return `[JÁ EXECUTADO NESTE OBJETIVO] Esta mesma chamada de "${a.tool}" já foi aprovada e executada com sucesso ${a.repetiuIgual ? 'mais de uma vez, com a mesma saída, a última ' : ''}em ${d.toLocaleDateString('pt-BR')} às ${d.toLocaleTimeString('pt-BR', { hour12: false })}${a.repetiuIgual ? '. Nenhum arquivo foi gravado desde então' : ', e nada registrado depois dela pode ter mudado o resultado'}. Ela não rodou de novo e a pessoa não foi consultada outra vez. Use este resultado para terminar a tarefa.`
+        + `${a.soTrecho ? ` Ficaram guardados só os primeiros ${a.output.length} caracteres.` : ''}\n\nResultado:\n${a.output || '(sem saída)'}`;
+}
+
 export interface ChannelContext {
     channel: string;
     chatId: string;
@@ -223,6 +247,12 @@ export interface ChannelContext {
      * `file_path` de entregas diferidas (planning/artifactContract.ts).
      */
     priorStepEvidence?: EvidenceItem[];
+    /**
+     * ADR-005 §9: a pausa para aprovação encerra o turno, e a etapa recomeça sem a memória das chamadas que já fez
+     * (`usedToolInputs`). Esta lista devolve essa memória para as chamadas aprovadas: repetir uma delas recebe o resultado
+     * guardado, não vira novo pedido. Montada por `GoalExecutionLoop.dispatchAgentloopStep`. Ausente = fora de objetivo.
+     */
+    acoesJaAprovadas?: AcaoJaExecutada[];
     /**
      * ADR-021: ferramentas que o agente já carregou (meta-ferramenta `carregar_ferramenta`) neste goal — continuam na lista dos
      * passos seguintes ("carregada fica carregada"). O GoalExecutionLoop mantém o mesmo Set em todos os passos do goal.

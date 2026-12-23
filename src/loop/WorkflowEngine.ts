@@ -212,7 +212,7 @@ export class WorkflowEngine {
                 ...('argumentosRecusados' in result && result.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
                 artifactPaths: result.artifactPaths,
                 ...(result.alteracao ? { alteracao: result.alteracao } : {}),
-                acao: { tool: txn.tool, args: txn.params as Record<string, unknown> },
+                acao: { tool: txn.tool, args: txn.params as Record<string, unknown>, pedidoId: txnId },
                 continuationCtx: {
                     ...txn.continuationCtx,
                     metadata: {

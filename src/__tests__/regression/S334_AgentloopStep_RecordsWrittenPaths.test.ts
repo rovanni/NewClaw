@@ -11,7 +11,8 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { writesFromTrace } from '../../loop/GoalExecutionLoop';
+import { GoalExecutionLoop, writesFromTrace } from '../../loop/GoalExecutionLoop';
+import type { Goal, GoalAttempt } from '../../loop/GoalTypes';
 
 let passed = 0;
 let failed = 0;
@@ -44,7 +45,13 @@ console.log('\n=== S334-2 — estrutural: gravado no attempt, separado de produc
     assert(/agentloopSubToolWrites = writesFromTrace\(relatedTrace\.steps\)/.test(src), 'extraído do trace do sub-turno');
     assert(/subToolWrites: agentloopSubToolWrites,/.test(src), 'gravado no attempt como subToolWrites');
     assert(!/producedArtifactPaths: agentloopSubToolWrites/.test(src) && !/producedArtifactPaths:.*subToolWrites/.test(src), 'NÃO alimenta producedArtifactPaths (decisão de envio intocada)');
-    assert(/artifacts: lastAttempt\.producedArtifactPaths \?\? lastAttempt\.subToolWrites/.test(src), 'os fatos do validador usam subToolWrites quando não há producedArtifactPaths');
+    const artefatos = (extra: Partial<GoalAttempt>) => {
+        const t = { id: 'a', planStepId: 's', toolName: 'agentloop', args: {}, result: 'success', durationMs: 1, executedAt: 1, ...extra } as unknown as GoalAttempt;
+        return GoalExecutionLoop.fatosDaEtapa({ attempts: [t] } as unknown as Goal, t).artifacts;
+    };
+    assert(artefatos({ subToolWrites: ['b.md'] })?.join() === 'b.md', 'os fatos do validador usam subToolWrites quando não há producedArtifactPaths');
+    assert(artefatos({ subToolWrites: ['b.md'], producedArtifactPaths: ['a.md'] })?.join() === 'a.md', 'producedArtifactPaths tem precedência');
+    assert(artefatos({}) === undefined, 'sem registro de arquivos continua "não registrado", não "nenhum"');
 }
 
 console.log(`\n${'─'.repeat(60)}`);
