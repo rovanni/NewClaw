@@ -219,6 +219,7 @@ async function main(): Promise<void> {
         assert(escolher([c, e, l], juntas) === juntas, 'consulta + comando + consulta: sai a resposta que junta tudo', escolher([c, e, l], juntas));
         assert(escolher([c, l], juntas) === `${CURITIBA}\n\n${LONDRINA}`, 'só textos prontos: saem os dois, na ordem', escolher([c, l], juntas));
         assert(escolher([c, e, l], generico) === `${CURITIBA}\n\n${LONDRINA}`, 'sem resposta escrita: os textos prontos, todos', escolher([c, e, l], generico));
+        assert(escolher([c, { ...l, result: 'partial' }], juntas) === juntas, 'uma consulta não confirmada: não sai só a outra, calada', escolher([c, { ...l, result: 'partial' }], juntas));
         assert(escolher([e], generico) === undefined, 'saída crua de comando nunca vira resposta', escolher([e], generico));
         const memoria = tentativa('m', 0, 'step_4', 'memory_write', {}, 'Nó atualizado.');
         const agendado = tentativa('g', 0, 'step_5', 'schedule', {}, 'Agendado.', { alteracoes: ['agendamento criado'] });

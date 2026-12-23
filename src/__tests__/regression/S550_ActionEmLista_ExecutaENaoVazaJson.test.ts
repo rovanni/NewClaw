@@ -293,6 +293,32 @@ async function main(): Promise<void> {
         await grande.loop.resumeFromWorkflow('conv-s550', feito);
         const pedido = grande.chamadas.filter(c => c.fase === 'workflow-synthesis').pop()?.mensagens.map(m => m.content).join('\n') ?? '';
         assert(pedido.length > 40_000 && pedido.length <= 60_000 && /cortado para caber: mostrando \d+ de 200000 caracteres/.test(pedido), 'resultado enorme: cabe no teto do modelo, com o corte declarado', pedido.length);
+
+        const pausado = async (ferramentas: Record<string, any>, decisao: string, saida: any) => {
+            const t = await turno([msg([A, perigosa])], { ferramentas });
+            const f = await t.loop.workflowEngine.resume(String(t.resposta?.options?.[0]?.value).split(':')[2], decisao, () => ({ execute: async () => saida }));
+            const visto = async () => { const texto = await t.loop.resumeFromWorkflow('conv-s550', f); return { texto, pedido: t.chamadas.filter(c => c.fase === 'workflow-synthesis').pop()?.mensagens.map(m => m.content).join('\n') ?? '' }; };
+            return { t, visto };
+        };
+        const okA = { success: true, output: 'ok' };
+        const cheio = await (await pausado({ consultar_faixas: { execute: async () => ({ success: true, output: '"\n'.repeat(60_000) }) } }, 'approved', okA)).visto();
+        assert(cheio.pedido.length > 30_000 && cheio.pedido.length <= 60_000 && /cortado para caber/.test(cheio.pedido), 'aspas e quebras de linha crescem no JSON: o teto vale para o texto que sai', cheio.pedido.length);
+        const erro = await (await pausado({ consultar_faixas: { execute: async () => ({ success: false, output: '', error: 'faixa inexistente' }) } }, 'approved', okA)).visto();
+        assert(/"falhou": true/.test(erro.pedido) && /é um erro, não um dado/.test(erro.pedido), 'consulta anterior que falhou vai marcada como falha', erro.pedido.slice(0, 900));
+        const longa = Array.from({ length: 900 }, (_, i) => `arquivo_${i}.txt`).join('\n');
+        const inteira = await (await pausado({}, 'approved', { success: true, output: longa })).visto();
+        assert(inteira.pedido.includes('arquivo_899.txt') && !/cortado para caber/.test(inteira.pedido), 'saída do comando aprovado que cabe vai inteira');
+        const enorme = await (await pausado({}, 'approved', { success: true, output: 'y'.repeat(150_000) })).visto();
+        assert(enorme.pedido.length <= 60_000 && /mostrando \d+ de 150000 caracteres/.test(enorme.pedido), 'a que não cabe vai cortada, com o corte declarado', enorme.pedido.length);
+        for (const [decisao, saida, fato] of [['approved', okA, '✅ Ação executada'], ['approved', { success: false, output: '', error: 'disco cheio' }, '⚠️ A ação falhou: disco cheio'], ['rejected', okA, '❌ Ação cancelada']] as Array<[string, any, string]>) {
+            const semPerfil = await pausado({}, decisao, saida);
+            semPerfil.t.loop.profileRegistry = { getProfileByCategory: () => undefined };
+            const a = await semPerfil.visto();
+            const semModelo = await pausado({}, decisao, saida);
+            semModelo.t.loop.callLLMWithFallback = async () => { throw new Error('sem modelo'); };
+            const b = await semModelo.visto();
+            assert(a.texto.startsWith(fato) && b.texto.startsWith(fato) && /Erro ao gerar resposta/.test(b.texto), `sem quem escreva a resposta, o fato chega: ${fato}`, { a: a.texto, b: b.texto });
+        }
     }
 
     console.log('\n=== S550-8 — ferramenta que não existe neste turno: o modelo é avisado ===');

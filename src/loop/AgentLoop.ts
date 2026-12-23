@@ -748,6 +748,9 @@ export class AgentLoop {
                 : `O passo "${ctx.step}" falhou no workflow "${ctx.workflow}".`
             : `O usuário recusou a ferramenta "${ctx.step}" no workflow "${ctx.workflow}".`;
 
+        // O fato, para quando não há modelo que escreva a resposta: quem decidiu precisa saber se a ação rodou.
+        const desfecho = !isApproved ? '❌ Ação cancelada.' : result.success ? '✅ Ação executada com sucesso.' : `⚠️ A ação falhou: ${result.error ?? 'Erro desconhecido'}`;
+
         const contextPayload: Record<string, unknown> = {
             workflow: ctx.workflow,
             step: ctx.step,
@@ -759,7 +762,7 @@ export class AgentLoop {
         };
 
         if (isApproved && result.success) {
-            contextPayload.toolResult = result.output.slice(0, 4000);
+            contextPayload.toolResult = result.output;
         } else if (isApproved && !result.success) {
             contextPayload.error = result.error ?? 'Erro desconhecido';
             if (ctx.alternativeTools?.length) contextPayload.alternativeTools = ctx.alternativeTools;
@@ -794,7 +797,7 @@ export class AgentLoop {
                   : '');
         const tarefa = [
             task,
-            ctx.resultadosAntes?.length ? 'O que está em "obtidoAntesDoPedidoDeAutorizacao" também responde ao pedido do usuário: apresente esses dados junto.' : '',
+            ctx.resultadosAntes?.length ? 'O que está em "obtidoAntesDoPedidoDeAutorizacao" também responde ao pedido do usuário: apresente esses dados junto. Um item com "falhou" é um erro, não um dado: diga que essa parte não foi obtida.' : '',
             ctx.naoExecutadas?.length ? 'As ações em "pedidasJuntoENaoExecutadas" NÃO foram executadas: diga que elas ainda faltam, não as dê como feitas.' : '',
         ].filter(Boolean).join(' ');
 
@@ -807,15 +810,18 @@ export class AgentLoop {
         }
         if (!profile) {
             log.error('[WF] [PROFILE-FALLBACK] requested=chat fallback=none — no model profile available');
-            const status = contextPayload.decision === 'rejected' ? 'Ação cancelada.' : 'Ação executada com sucesso.';
-            return comRecibo(`✅ ${status}`);
+            return comRecibo(desfecho);
         }
 
-        if (ctx.resultadosAntes?.length) {
+        if (ctx.resultadosAntes?.length || isApproved) {
             const teto = typeof this.providerFactory.tetoDeEntrada === 'function'
                 ? await this.providerFactory.tetoDeEntrada(profile.model).then(t => t.chars, () => DECISION_PROMPT_MAX_CHARS) : DECISION_PROMPT_MAX_CHARS;
-            const usados = systemInstruction.length + tarefa.length + JSON.stringify(contextPayload).length + 1000;
-            contextPayload.obtidoAntesDoPedidoDeAutorizacao = AgentLoop.resultadosQueCabem(ctx.resultadosAntes, teto - usados);
+            const campo = result.success ? 'toolResult' : 'error';
+            const daAcao = isApproved ? [{ ferramenta: ctx.step, resultado: String(contextPayload[campo] ?? '') }] : [];
+            const usados = systemInstruction.length + tarefa.length + JSON.stringify({ ...contextPayload, [campo]: '' }, null, 2).length + 200;
+            const cabem = AgentLoop.resultadosQueCabem([...daAcao, ...(ctx.resultadosAntes ?? [])], teto - usados);
+            if (isApproved) contextPayload[campo] = cabem.shift()?.resultado;
+            if (cabem.length > 0) contextPayload.obtidoAntesDoPedidoDeAutorizacao = cabem;
         }
 
         // Merge into a single system message — some Ollama models discard all but the first
@@ -834,18 +840,27 @@ export class AgentLoop {
             );
             const text = extractFinalText(response, null);
             log.info(`[WF] synthesis done conv=${conversationId} chars=${text.length}`);
-            return comRecibo(text || '⚠️ Sem resposta do modelo.');
+            return comRecibo(text || `${desfecho}\n\n⚠️ Sem resposta do modelo.`);
         } catch (err) {
             log.error('[WF] resumeFromWorkflow LLM error:', err);
-            return comRecibo('⚠️ Erro ao gerar resposta.');
+            return comRecibo(`${desfecho}\n\n⚠️ Erro ao gerar resposta.`);
         }
     }
 
     /** Os resultados inteiros quando cabem; senão, cada um até o limite comum, com o corte declarado (Informação Completa). */
     private static resultadosQueCabem(resultados: NonNullable<ContinuationContext['resultadosAntes']>, disponivel: number): NonNullable<ContinuationContext['resultadosAntes']> {
-        const limite = limiteComum(resultados.flatMap(r => [r.resultado.length, r.argumentos?.length ?? 0]), disponivel);
-        const cortar = (t: string) => (t.length > limite ? `${t.slice(0, limite)} [cortado para caber: mostrando ${limite} de ${t.length} caracteres]` : t);
-        return resultados.map(r => ({ ...r, ...(r.argumentos ? { argumentos: cortar(r.argumentos) } : {}), resultado: cortar(r.resultado) }));
+        const comLimite = (limite: number): typeof resultados => {
+            const cortar = (t: string) => (t.length > limite ? `${t.slice(0, limite)} [cortado para caber: mostrando ${limite} de ${t.length} caracteres]` : t);
+            return resultados.map(r => ({ ...r, ...(r.argumentos ? { argumentos: cortar(r.argumentos) } : {}), resultado: cortar(r.resultado) }));
+        };
+        // Vão dentro de um JSON: aspas, barras e quebras de linha crescem ao serializar. Vale o tamanho serializado.
+        let limite = limiteComum(resultados.flatMap(r => [r.resultado.length, r.argumentos?.length ?? 0]), disponivel);
+        let escolhidos = comLimite(limite);
+        while (limite > 0 && JSON.stringify(escolhidos, null, 2).length > disponivel) {
+            limite = Math.floor(Math.min(limite, Math.max(...resultados.map(r => Math.max(r.resultado.length, r.argumentos?.length ?? 0)))) * 0.8);
+            escolhidos = comLimite(limite);
+        }
+        return escolhidos;
     }
 
     private async tryValidateTool(
@@ -1014,7 +1029,7 @@ export class AgentLoop {
                 break;
             }
 
-            evidences.push({ id: `E${evidences.length + 1}`, tool: d.tool, input, output });
+            evidences.push({ id: `E${evidences.length + 1}`, tool: d.tool, input, output, ...(d.success === false ? { falhou: true as const } : {}) });
         }
         return evidences;
     }
@@ -3825,7 +3840,7 @@ export class AgentLoop {
             // Canais com workflowCallback (Telegram, WhatsApp, Discord, Signal) rotearão o callback
             // diretamente ao WorkflowEngine — sem passar pelo LLM pipeline.
             const alteracoesAntes = this.getTurnState(conversationId).alteracoes;
-            const resultadosAntes = AgentLoop.evidencesFromTrace(trace).map(e => ({ ferramenta: e.tool, ...(e.input ? { argumentos: e.input } : {}), resultado: e.output }));
+            const resultadosAntes = AgentLoop.evidencesFromTrace(trace).map(e => ({ ferramenta: e.tool, ...(e.input ? { argumentos: e.input } : {}), resultado: e.output, ...(e.falhou ? { falhou: e.falhou } : {}) }));
             const ctx: ContinuationContext = {
                 workflow: this.inferWorkflowName(intentDecision.intent, toolName),
                 step: toolName,

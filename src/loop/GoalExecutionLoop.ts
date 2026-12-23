@@ -1948,7 +1948,8 @@ export class GoalExecutionLoop {
             // do texto e o áudio, outro texto, saiu inteiro). Sem resposta de etapa, fica o texto do próprio passo de áudio,
             // que também vira a mensagem escrita (S462). Voz e conversão para fala não mudam (send_audio, ADR-044).
             const textoAnterior = typeof latestAudioStep.toolArgs?.text === 'string' ? latestAudioStep.toolArgs.text : '';
-            const resposta = GoalExecutionLoop.respostaDoObjetivo(goal, GoalExecutionLoop.etapaDoAudio(latestAudioStep), state.saidasCompletas);
+            const resposta = GoalExecutionLoop.respostaDoObjetivo(goal, GoalExecutionLoop.etapaDoAudio(latestAudioStep), state.saidasCompletas)
+                ?? GoalExecutionLoop.respostaDasConsultas(goal, validation.summary, state.saidasCompletas);
             log.info(`[RESPOSTA-UNICA] goal=${goal.id} step=${latestAudioStep.id} origem=${resposta ? 'resposta_validada' : 'texto_do_passo_de_audio'}` +
                 ` chars=${(resposta ?? textoAnterior).length} texto_do_agente_chars=${textoAnterior.length} substituido=${!!resposta && resposta !== textoAnterior}`);
             if (resposta && resposta !== textoAnterior) {
@@ -5904,7 +5905,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         const hasGenericSummary = fallbackText === GENERIC_CRITERIA_SUMMARY;
         // Por último, sem resposta escrita para o conjunto: os textos prontos que existem, todos, em vez de só o último passo.
         return (falado?.output || undefined) ?? ((!hasGenericSummary ? fallbackText : undefined) || undefined)
-            ?? GoalExecutionLoop.textosProntos(GoalExecutionLoop.dadosObtidos([...goal.attempts].reverse().filter(a => (a.planGeneration ?? 0) === currentGeneration)), saidasCompletas);
+            ?? GoalExecutionLoop.respostaDasConsultas(goal, fallbackText, saidasCompletas);
     }
 
     /**
@@ -5964,7 +5965,8 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         if (!aprovada) return undefined;
         if (aprovada.toolName === 'agentloop') return GoalExecutionLoop.textoInteiro(aprovada, saidasCompletas);
         const dados = GoalExecutionLoop.dadosObtidos(daGeracao);
-        return dados.every(a => producesUserReadableText(a.toolName)) ? GoalExecutionLoop.textosProntos(dados, saidasCompletas) : undefined;
+        // Um resultado não confirmado também impede: sairia só o texto dos outros, sem dizer que falta um.
+        return dados.every(a => a.result === 'success' && producesUserReadableText(a.toolName)) ? GoalExecutionLoop.textosProntos(dados, saidasCompletas) : undefined;
     }
 
     /**
@@ -5979,6 +5981,17 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
             const passo = a.planStepId ?? a.id;
             return !vistos.has(passo) && !!vistos.add(passo);
         }).reverse();
+    }
+
+    /**
+     * O plano consultou coisas de tipos diferentes e nenhuma etapa escreveu a resposta: a que o validador redigiu, ou os textos
+     * prontos que existem. Sem texto pronto nenhum, `undefined`: o áudio segue com o texto do próprio passo, como sempre.
+     */
+    static respostaDasConsultas(goal: Goal, redigida: string | undefined, saidasCompletas?: Map<string, string>): string | undefined {
+        const geracao = goal.planGeneration ?? 0;
+        const prontos = GoalExecutionLoop.textosProntos(
+            GoalExecutionLoop.dadosObtidos([...goal.attempts].reverse().filter(a => (a.planGeneration ?? 0) === geracao)), saidasCompletas);
+        return prontos === undefined ? undefined : (redigida !== GENERIC_CRITERIA_SUMMARY && redigida?.trim()) || prontos;
     }
 
     private static textosProntos(dados: readonly GoalAttempt[], saidasCompletas?: Map<string, string>): string | undefined {

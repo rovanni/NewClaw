@@ -86,6 +86,8 @@ export interface EvidenceItem {
     output: string;
     /** Obtida antes de o plano mudar: vai ao juiz só enquanto couber — a evidência do plano atual tem a vez. */
     deEstrategiaAnterior?: true;
+    /** A chamada falhou: `output` é o erro, não um resultado. */
+    falhou?: true;
 }
 
 /**

@@ -45,7 +45,7 @@ export interface ContinuationContext {
      * O que as ferramentas do turno já tinham devolvido quando ele parou para perguntar. A resposta da decisão é escrita sem o
      * turno: sem isto, um dado pedido junto (o tempo de uma cidade, antes do comando) nunca chegava ao usuário.
      */
-    resultadosAntes?: Array<{ ferramenta: string; argumentos?: string; resultado: string }>;
+    resultadosAntes?: Array<{ ferramenta: string; argumentos?: string; resultado: string; falhou?: true }>;
 }
 
 /**
