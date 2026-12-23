@@ -36,7 +36,7 @@ async function main(): Promise<void> {
         'com npm 12.2+, script não revisado falha a instalação; versão fora da faixa não bloqueia (sem engine-strict)');
     assert(manifest.allowScripts['better-sqlite3'] === true
         && manifest.allowScripts['@whiskeysockets/baileys@7.0.0-rc13'] === true
-        && manifest.allowScripts['protobufjs@7.6.5'] === true
+        && manifest.allowScripts['protobufjs@7.6.6'] === false
         && Object.keys(manifest.allowScripts).length === 3,
     'allowlist autoriza apenas addon nativo e versões revisadas dos scripts de dependência');
     const runtimePolicy = require(path.join(root, 'scripts', 'check-runtime.cjs')) as {

@@ -20,7 +20,7 @@
   },
   "allowScripts": {
     "@whiskeysockets/baileys@7.0.0-rc13": true,
-    "protobufjs@7.6.5": true,
+    "protobufjs@7.6.6": false,
     "better-sqlite3": true
   },
   "peerDependencies": {
