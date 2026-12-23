@@ -42,7 +42,7 @@ async function comRede<T>(corpo: string, f: () => Promise<T>, outras = 200): Pro
     const original = global.fetch;
     (global as any).fetch = async (input: unknown) => {
         const host = new URL(String(input)).hostname;
-        const [status, body] = host === 'searx.test' ? [200, corpo] : [outras, host.endsWith('bing.com') ? RSS_VAZIO : WIKI_VAZIA];
+        const [status, body] = host === 'searx.test' ? [200, corpo] : [outras, (host === 'bing.com' || host.endsWith('.bing.com')) ? RSS_VAZIO : WIKI_VAZIA];
         return { ok: status === 200, status, headers: { get: () => 'application/json' }, text: async () => body, json: async () => JSON.parse(body as string) };
     };
     try { return await f(); } finally { (global as any).fetch = original; }
