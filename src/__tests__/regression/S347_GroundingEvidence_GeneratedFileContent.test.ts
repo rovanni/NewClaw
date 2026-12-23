@@ -63,7 +63,11 @@ console.log('\n=== S347-3 — os dois consumidores usam a mesma fonte ===');
 {
     const src = fs.readFileSync(path.join(process.cwd(), 'src', 'loop', 'GoalExecutionLoop.ts'), 'utf-8');
     assert(/const writtenPaths = GoalExecutionLoop\.producedArtifactPaths\(goal\.attempts\);/.test(src), 'validador de conclusão (FIX D) usa producedArtifactPaths');
-    assert(/GoalExecutionLoop\.artifactContentEvidence\(GoalExecutionLoop\.producedArtifactPaths\(priorAttempts\)\)/.test(src), 'evidência do juiz inclui o conteúdo dos arquivos produzidos');
+    // 23/12/2026 (S551-8): os do plano atual entram sempre; os de antes do replano, marcados, enquanto couberem no teto do juiz.
+    assert(/const arquivosDoPlanoAtual = GoalExecutionLoop\.producedArtifactPaths\(doPlanoAtual\);/.test(src)
+        && /GoalExecutionLoop\.artifactContentEvidence\(arquivosDoPlanoAtual\)/.test(src)
+        && /GoalExecutionLoop\.artifactContentEvidence\(GoalExecutionLoop\.producedArtifactPaths\(priorAttempts\)\.filter\(p => !arquivosDoPlanoAtual\.includes\(p\)\)\)/.test(src),
+        'evidência do juiz inclui o conteúdo dos arquivos produzidos, do plano atual e dos anteriores');
 }
 
 console.log(`\n${'─'.repeat(60)}`);
