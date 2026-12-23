@@ -176,7 +176,7 @@ async function main(): Promise<void> {
         assert(lido.attempts.map(a => a.podeTerMudadoOAmbiente === true).join() === 'false,false,true,false', 'a gravação marca só a instalação que deu certo', lido.attempts);
         const auto = makeGoal(goalStore, []);
         for (const [id, command] of [['p1', 'pip install jinja2'], ['p2', 'ls']]) {
-            goalStore.addAttempt(auto.id, { ...tentativa(falhaAoRodar(), 0), planStepId: id, args: { command } } as any);
+            goalStore.addAttempt(auto.id, { ...tentativa(falhaAoRodar()), planStepId: id, args: { command } } as any);
             goalStore.finalizeLastAttemptAsSuccess(auto.id, id, 'ok');
         }
         const finais = goalStore.getById(auto.id)!.attempts;
