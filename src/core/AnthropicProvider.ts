@@ -1,4 +1,4 @@
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, ToolCall, AnthropicContentBlock, ModelInfo, corpoJsonDaChamada } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, ToolCall, AnthropicContentBlock, ModelInfo, corpoJsonDaChamada, resultadosOrfaosComoTexto } from './providerTypes';
 import { consumirStreamSSE, TelemetriaAoVivo, TRANSPORTE_SEM_PRAZO_PROPRIO } from './streamVigiado';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { createLogger } from '../shared/AppLogger';
@@ -137,7 +137,7 @@ export class AnthropicProvider implements ILLMProvider {
             const queueWaitMs = Date.now() - queueEntryTime;
             if (queueWaitMs > 500) log.info(`Queue wait: ${queueWaitMs}ms`);
 
-            const { system, anthropicMessages } = convertMessages(messages);
+            const { system, anthropicMessages } = convertMessages(resultadosOrfaosComoTexto(messages));
             const body: Record<string, unknown> = {
                 model: this.model,
                 max_tokens: await tetoDeSaidaDoModelo(this.apiKey, this.model),

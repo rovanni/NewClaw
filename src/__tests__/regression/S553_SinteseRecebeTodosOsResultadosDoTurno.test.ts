@@ -13,12 +13,15 @@
  *   3 — finalização (síntese vazia): a mesma regra.
  *   4 — fase de entrega: o que rodou ali entra no registro do turno.
  *   5 — texto junto da chamada nativa: contido e declarado; o normal passa igual; o repetitivo é descartado.
+ *   6 — provedores: resultado sem a chamada no histórico vai como texto; Anthropic e OpenAI recusavam a requisição (HTTP 400).
  *
  * Execução: npx ts-node src/__tests__/regression/S553_SinteseRecebeTodosOsResultadosDoTurno.test.ts
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import { AgentLoop } from '../../loop/AgentLoop';
+import { OpenAIProvider } from '../../core/OpenAIProvider';
+import { AnthropicProvider } from '../../core/AnthropicProvider';
 
 let passed = 0;
 let failed = 0;
@@ -136,6 +139,32 @@ async function main(): Promise<void> {
         assert(repetido.length < 200 && repetido.includes('descartado'), 'texto em repetição não volta ao modelo', repetido.slice(0, 80));
         const fonte = fs.readFileSync(path.join(__dirname, '../../loop/AgentLoop.ts'), 'utf-8');
         assert(/content: hasNativeToolCalls \? AgentLoop\.textoJuntoDaChamada\(/.test(fonte), 'o laço principal usa a contenção só com chamada nativa');
+    }
+
+    console.log('\n=== S553-6 — resultado sem a chamada no histórico, no corpo enviado a cada provedor ===');
+    {
+        const historico = [
+            { role: 'system', content: 's' }, { role: 'user', content: 'u' }, { role: 'tool', content: 'ORFAO' },
+            { role: 'assistant', content: '', toolCalls: [{ id: 'c9', name: 'read', arguments: {} }] }, { role: 'tool', content: 'PAREADO', tool_call_id: 'c9' },
+        ] as any[];
+        const real = globalThis.fetch;
+        const enviar = async (provedor: { chat: (m: any[]) => Promise<unknown> }): Promise<any[]> => {
+            let corpo: any = {};
+            (globalThis as any).fetch = async (_u: string, init?: { body?: string }) => {
+                // Anthropic consulta antes o limite de saída do modelo (sem corpo).
+                if (!init?.body) return new Response(JSON.stringify({ max_tokens: 1000 }), { status: 200 });
+                corpo = JSON.parse(init.body); return new Response('{}', { status: 400 });
+            };
+            try { await provedor.chat(historico); } catch { /* a resposta não importa: o que se confere é o corpo enviado */ } finally { globalThis.fetch = real; }
+            return corpo.messages ?? [];
+        };
+        const oa = await enviar(new OpenAIProvider('k', 'm', 'http://127.0.0.1:9/v1') as any);
+        assert(oa.some(m => m.role === 'user' && m.content === '[resultado de ferramenta]\nORFAO'), 'OpenAI: o sem chamada vai como texto', oa);
+        assert(oa.filter(m => m.role === 'tool').length === 1 && oa.some(m => m.role === 'tool' && m.content === 'PAREADO' && m.tool_call_id === 'c9'), 'OpenAI: o que tem chamada segue como resultado', oa);
+        const an = await enviar(new AnthropicProvider('k', 'm') as any);
+        const blocos = an.flatMap(m => (Array.isArray(m.content) ? m.content : []));
+        assert(an.some(m => m.role === 'user' && m.content === '[resultado de ferramenta]\nORFAO'), 'Anthropic: o sem chamada vai como texto', an);
+        assert(blocos.filter(b => b.type === 'tool_result').length === 1 && blocos.some(b => b.type === 'tool_result' && b.tool_use_id === 'c9'), 'Anthropic: o que tem chamada segue como resultado', an);
     }
 
     console.log(`\nS553: ${passed} passaram, ${failed} falharam`);

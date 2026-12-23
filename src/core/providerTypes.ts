@@ -84,6 +84,22 @@ export interface LLMMessage {
     tool_call_id?: string;
 }
 
+/**
+ * Resultado de ferramenta sem a chamada correspondente antes dele: vai como texto, declarado como resultado de ferramenta.
+ *
+ * As APIs da Anthropic e da OpenAI recusam (HTTP 400) um resultado cuja chamada não está no histórico. Isso acontece quando a
+ * resposta final leva só os resultados do turno, sem as idas e vindas, e quando o modelo pede a ferramenta em JSON no texto.
+ * É a regra que o GeminiProvider já aplica. O Ollama aceita e não passa por aqui.
+ */
+export function resultadosOrfaosComoTexto(messages: LLMMessage[]): LLMMessage[] {
+    const chamadas = new Set<string>();
+    return messages.map(m => {
+        for (const tc of m.toolCalls ?? []) chamadas.add(tc.id);
+        if (m.role !== 'tool' || (m.tool_call_id && chamadas.has(m.tool_call_id))) return m;
+        return { role: 'user', content: `[resultado de ferramenta]\n${m.content}` };
+    });
+}
+
 export interface LLMResponse {
     content: string;
     thinking?: string;
