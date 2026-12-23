@@ -39,6 +39,13 @@ export interface ContinuationContext {
      * com uma atualização feita minutos antes (teste real, 24/10/2026).
      */
     alteracoesAntes?: string[];
+    /** Ferramentas pedidas no mesmo passo, depois desta: o turno parou para perguntar e elas não rodaram. */
+    naoExecutadas?: string[];
+    /**
+     * O que as ferramentas do turno já tinham devolvido quando ele parou para perguntar. A resposta da decisão é escrita sem o
+     * turno: sem isto, um dado pedido junto (o tempo de uma cidade, antes do comando) nunca chegava ao usuário.
+     */
+    resultadosAntes?: Array<{ ferramenta: string; argumentos?: string; resultado: string; falhou?: true }>;
 }
 
 /**
@@ -78,6 +85,19 @@ export interface WorkflowStepResult {
     alteracao?: string;
     /** ADR-047: o despacho recusou os argumentos da ação aprovada; a ferramenta não rodou (ToolResult.argumentosRecusados). */
     argumentosRecusados?: true;
+    /**
+     * ADR-005 §8: a chamada aprovada que rodou — ferramenta e argumentos da transação. Presente quando a aprovação
+     * chegou ao despacho (a ferramenta rodou, falhou ou teve os argumentos recusados); ausente na recusa da pessoa e na
+     * exceção. A etapa do agente que pediu a aprovação precisa saber O QUE
+     * rodou, não só a saída: a transação é apagada logo depois da execução.
+     */
+    acao?: AcaoAprovada;
+}
+
+/** ADR-005 §8: a chamada que a pessoa aprovou e o WorkflowEngine executou. */
+export interface AcaoAprovada {
+    tool: string;
+    args: Record<string, unknown>;
 }
 
 /**

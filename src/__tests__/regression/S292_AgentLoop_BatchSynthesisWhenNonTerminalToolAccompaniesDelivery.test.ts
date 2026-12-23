@@ -104,22 +104,22 @@ console.log('\n=== S292.5 — auditoria estrutural: o código real usa esta chec
     const idx = src.indexOf('const otherToolCallsThisBatch = cycleHistory.some(');
     assert(idx > 0, 'AgentLoop.ts declara otherToolCallsThisBatch via cycleHistory.some(...)', idx);
 
-    const trecho = src.slice(idx, idx + 800);
+    const trecho = src.slice(idx, idx + 1200);
     assert(
         /h\.step === stepCount && !ToolRegistry\.isTerminalDelivery\(h\.tool\)/.test(trecho),
         'a expressão escopa por step === stepCount e usa ToolRegistry.isTerminalDelivery (mesma fonte única de S209)',
         trecho,
     );
     assert(
-        /if \(terminalBatchResult !== null && !otherToolCallsThisBatch\) \{/.test(trecho),
-        'o atalho (earlyReturn com terminalBatchResult) só dispara quando NÃO há outra tool não-terminal no batch',
+        /if \(otherToolCallsThisBatch\) \{[\s\S]*?issue 046[\s\S]*?return null;\s*\}[\s\S]*?move\('FINAL_READY'/.test(trecho),
+        'com outra tool não-terminal no batch, loga a decisão e segue para a síntese (null) ANTES de poder fechar o turno (issue 046)',
         trecho,
     );
-    assert(
-        /if \(terminalBatchResult !== null && otherToolCallsThisBatch\) \{/.test(trecho),
-        'quando há outra tool não-terminal, o código loga a decisão de síntese em vez de aplicar o atalho (issue 046)',
-        trecho,
-    );
+    // 23/12/2026: a regra virou um método só, usado pelo lote nativo e pela lista em JSON. O comportamento num turno real, pelos
+    // dois caminhos, é provado em S550-6.
+    const chamadas = src.match(/= this\.textoQueFechaOTurno\(entregasDoLote, (?:toolCalls|acoes)\.length,/g) ?? [];
+    assert(chamadas.length === 2 && src.split("traceManager.completeTrace(trace, 'completed', entregue)").length === 2,
+        'os dois caminhos (nativo e JSON) fecham o turno só por esse ponto', chamadas);
 }
 
 console.log(`\n${'─'.repeat(60)}`);

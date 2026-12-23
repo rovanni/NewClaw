@@ -150,6 +150,25 @@ async function main(): Promise<void> {
         assert(tentativaDoAudio?.output === longa, `a tentativa do send_audio guarda o texto entregue inteiro (${tentativaDoAudio?.output?.length})`);
     }
 
+    console.log('\n--- S529.2b — consultas de tipos diferentes e nenhuma etapa que responda: o áudio fala a resposta redigida (23/12/2026) ---');
+    {
+        const PROMESSA = 'Aqui está o resultado das consultas.';
+        const feito = (id: string, tool: string, output: string) => ({ passo: { id, description: id, toolName: tool, toolArgs: { q: id }, status: 'completed', fallbackSteps: [] } as any,
+            tentativa: { id: `a_${id}`, planStepId: id, planGeneration: 0, toolName: tool, args: { q: id }, result: 'success', output, timestamp: 1 } as any });
+        for (const [nome, feitos, esperado] of [
+            ['tempo, comando e tempo', [feito('s1', 'weather', 'Curitiba: 32 °C'), feito('s2', 'exec_command', '402'), feito('s3', 'weather', 'Londrina: 31 °C')], 'Objetivo concluído: status verificado e resposta entregue.'],
+            ['só um comando', [feito('s1', 'exec_command', '402')], PROMESSA],
+        ] as Array<[string, Array<ReturnType<typeof feito>>, string]>) {
+            const falados: string[] = [];
+            const res: any = await comSendAudioFalso(falados, async () => {
+                const { loop, goalStore } = montarLoop({ process: async () => 'não deveria ser chamado' });
+                const g = makeGoal(goalStore, [...feitos.map(f => f.passo), { id: 'sa', description: 'Enviar áudio', toolName: 'send_audio', toolArgs: { text: PROMESSA }, status: 'pending', fallbackSteps: [] } as any], { attempts: feitos.map(f => f.tentativa) } as any);
+                return (loop as any).runLoop(g, channelContext, undefined, 0, 0);
+            });
+            assert(falados[0] === esperado && (res.finalOutput ?? '').startsWith(esperado), `${nome}: áudio e texto`, { falados, texto: res.finalOutput });
+        }
+    }
+
     console.log('\n--- S529.3 — plano só com send_audio (S462): o texto falado é a resposta, inteiro ---');
     {
         const falado = 'Texto que o próprio passo de áudio traz, maior que trezentos caracteres. '.repeat(8).trim();

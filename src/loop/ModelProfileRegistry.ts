@@ -11,6 +11,7 @@
  */
 
 import { ProviderFactory, RESERVED_PROVIDER_NAMES } from '../core/ProviderFactory';
+import { corpoJsonDaChamada } from '../core/providerTypes';
 import { createLogger } from '../shared/AppLogger';
 import { keywordBoundaryMatches } from '../shared/keywordBoundary';
 import { isLocalModelFile } from '../shared/localModelFile';
@@ -253,7 +254,7 @@ Category:`;
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 signal: AbortSignal.timeout(60000),
-                body: JSON.stringify({
+                body: corpoJsonDaChamada({
                     model: this.config.classifierModel,
                     messages: [{ role: 'user', content: prompt }],
                     stream: false,

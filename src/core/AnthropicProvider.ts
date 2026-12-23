@@ -1,4 +1,4 @@
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, ToolCall, AnthropicContentBlock, ModelInfo } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, ToolCall, AnthropicContentBlock, ModelInfo, corpoJsonDaChamada } from './providerTypes';
 import { consumirStreamSSE, TelemetriaAoVivo, TRANSPORTE_SEM_PRAZO_PROPRIO } from './streamVigiado';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { createLogger } from '../shared/AppLogger';
@@ -148,7 +148,7 @@ export class AnthropicProvider implements ILLMProvider {
             if (tools && tools.length > 0) {
                 body.tools = tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters }));
             }
-            const corpo = JSON.stringify(body);
+            const corpo = corpoJsonDaChamada(body);
 
             const id = `an-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
             const tele = options?.telemetry;

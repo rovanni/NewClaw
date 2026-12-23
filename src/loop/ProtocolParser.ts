@@ -17,7 +17,7 @@
  */
 
 import { createLogger } from '../shared/AppLogger';
-import { parseProtocolJson, type ParsedLLMResponse } from './agentOutputParser';
+import { ehJsonInterno, parseProtocolJson, type ParsedLLMResponse } from '../shared/protocolJson';
 
 // ── Protocol Types (inlined from ProtocolTypes.ts) ────────────────────────────
 
@@ -142,13 +142,15 @@ const log = createLogger('ProtocolParser');
 // ── Recovery prompt for re-structuring ──
 
 const RECOVERY_PROMPT = `[ERRO DE PROTOCOLO]
-Sua resposta não foi um JSON válido. 
+Sua resposta não pôde ser lida como uma ação: nada desta resposta foi executado nem entregue ao usuário.
 CORRIJA IMEDIATAMENTE seguindo o formato:
 {
   "thought": "análise",
   "action": { "type": "tool" | "final_answer", "name": "...", "input": {}, "content": "..." },
   "evaluation": { "is_complete": bool, "confidence": "...", "reason": "..." }
 }
+"action" é UM objeto; para pedir várias ferramentas de uma vez, use uma lista só de objetos {"type":"tool","name":"...","input":{}}.
+Com "final_answer", "content" é o texto da resposta e é obrigatório.
 Responda APENAS o JSON. Sem texto adicional.`;
 
 const MAX_RECOVERY_ATTEMPTS = 2;
@@ -342,7 +344,9 @@ export class ProtocolParser {
         // in a JSON tool call and JSON.parse fails — the "content" key found belongs to the
         // tool input, not to a final_answer action.
         try {
-            if (!/"type"\s*:\s*"tool"/.test(content)) {
+            // Protocolo malformado (thought/action) também não: o trecho casado para na primeira aspa e o texto entregue vem de
+            // outra leitura — vai para a recuperação, que pede a resposta de novo.
+            if (!/"type"\s*:\s*"tool"/.test(content) && !ehJsonInterno(content)) {
                 const contentMatch = content.match(/"content"\s*:\s*"([^"]*(?:""[^"]*)*)"/);
                 if (contentMatch?.[1]) {
                     return {
@@ -384,7 +388,7 @@ export class ProtocolParser {
                 type: 'tool_call',
                 content: action.content || '',
                 thought,
-                toolCalls: [{ name: action.name, input: action.input || {} }],
+                toolCalls: (parsed.actions ?? [action]).map(a => ({ name: a.name ?? '', input: a.input || {} })),
                 isComplete: false, // Tool calls are NEVER complete — loop must continue
                 confidence: evaluation?.confidence || 'medium',
                 reasoningRequired: true,
@@ -412,19 +416,8 @@ export class ProtocolParser {
             };
         }
 
-        // ── Planning (model is reasoning, no action yet) ──
-        if (parsed.thought && !action.type && !action.content) {
-            return {
-                type: 'planning',
-                content: '',
-                thought: parsed.thought,
-                isComplete: false,
-                confidence: 'low',
-                reasoningRequired: true,
-                evaluation: { is_complete: false, confidence: 'low', reason: 'Planning — no action taken yet' },
-            };
-        }
-
+        // Só o pensamento, ou uma ação que não se entendeu: nada roda e nada é entregue. `null` leva à recuperação, que avisa o
+        // modelo — antes virava um "planning" registrado como sucesso e o laço gastava os passos em silêncio (VPS, 23/12/2026).
         return null;
     }
 
@@ -545,12 +538,7 @@ export class ProtocolParser {
 
         // Guard: se o conteúdo parece JSON interno do protocolo (thought/action vazado),
         // inclusive fora de code fences no meio/fim do texto, não enviar ao usuário.
-        const withoutFences = trimmed.replace(/```[\s\S]*?```/g, '');
-        const looksLikeInternalJson =
-            /^\s*\{[\s\S]*?"thought"\s*:/.test(trimmed) ||
-            /^\s*```json[\s\S]*?"thought"\s*:/.test(trimmed) ||
-            /"thought"\s*:\s*"[\s\S]{0,4000}?"action"\s*:\s*\{/.test(withoutFences) ||
-            /"action"\s*:\s*\{\s*"type"\s*:\s*"(?:tool|final_answer)"/.test(withoutFences);
+        const looksLikeInternalJson = ehJsonInterno(trimmed);
 
         // Guard: detecta raciocínio interno auto-referencial do LLM (chain-of-thought leak).
         // Esses padrões indicam que o LLM está pensando em voz alta sobre o que deve fazer,

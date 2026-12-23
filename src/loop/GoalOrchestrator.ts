@@ -44,7 +44,7 @@ import { MODALIDADE_FALA, pedidoFalado } from '../channels/ChannelAdapter';
 import type { SessionManager } from '../session/SessionManager';
 import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory';
 import type { WorkflowEngine } from './WorkflowEngine';
-import { falhaDaAcaoAprovada } from './WorkflowTypes';
+import { falhaDaAcaoAprovada, type AcaoAprovada } from './WorkflowTypes';
 
 const log = createLogger('GoalOrchestrator');
 
@@ -323,7 +323,7 @@ export class GoalOrchestrator {
                         if (decision === 'rejected') {
                             return this.abortGoalFromAuth(txnId);
                         }
-                        return this.resumeFromAuth(txnId, wfResult.output ?? '', wfResult.artifactPaths, wfResult.alteracao, falhaDaAcaoAprovada(wfResult));
+                        return this.resumeFromAuth(txnId, wfResult.output ?? '', wfResult.artifactPaths, wfResult.alteracao, falhaDaAcaoAprovada(wfResult), wfResult.acao);
                     }
                     log.warn(`[GoalOrchestrator] [AUTH-DETECTED] workflowEngine.resume=null txn=${txnId} — falling back to AgentLoop`);
                 } else {
@@ -901,14 +901,16 @@ export class GoalOrchestrator {
     }
 
     /**
-     * Retoma um goal bloqueado após auth aprovada via WorkflowEngine.
-     * Marca o step pendente como concluído com o output do workflow e continua
-     * o loop de execução a partir do próximo step, sem replanejar.
+     * Retoma um goal bloqueado após auth aprovada via WorkflowEngine, sem replanejar. Passo de ferramenta: a ação
+     * aprovada era o passo — fica concluído com o output do workflow. Etapa do agente: a ação era uma chamada dentro da
+     * etapa — ela vira fato da etapa, que roda de novo para terminar a própria tarefa (ADR-005 §8).
      */
     async resumeFromAuth(
         txnId: string, workflowOutput: string, workflowArtifactPaths?: string[], workflowAlteracao?: string,
         /** ADR-047: a ação aprovada falhou — o passo não está concluído; segue o caminho de falha do laço. */
         falhaDaAcaoAprovada?: { error: string; argumentosRecusados?: true },
+        /** ADR-005 §8: a chamada aprovada (ferramenta e argumentos) — a etapa do agente que a pediu precisa saber o que rodou. */
+        acaoAprovada?: AcaoAprovada,
     ): Promise<string> {
         const goal = this.goalStore.getByTxnId(txnId);
         if (!goal) {
@@ -938,6 +940,7 @@ export class GoalOrchestrator {
             workflowArtifactPaths,
             workflowAlteracao,
             falhaDaAcaoAprovada,
+            acaoAprovada,
         );
 
         log.info(`[GoalOrchestrator] goal=${goal.id} resumed success=${result.success} cycles=${result.totalCycles}`);
@@ -957,7 +960,9 @@ export class GoalOrchestrator {
         log.info(`[GoalOrchestrator] [AUTH-REJECTED] goal=${goal.id} txn=${txnId} — aborting goal`);
         // requiresAuth: false — Sprint 0.11, ver nota em GoalExecutionLoop.ts (branch 'needs_auth').
         this.goalStore.update(goal.id, { status: 'failed', pendingTxnId: undefined, requiresAuth: false });
-        return '❌ Ação cancelada. O objetivo foi encerrado sem executar o comando.';
+        // ADR-028: a lista do que foi alterado sai em qualquer mensagem final do objetivo — esta também encerra um.
+        return AgentLoop.comAlteracoes('❌ Ação cancelada. O objetivo foi encerrado sem executar essa ação.',
+            goal.attempts.flatMap(a => a.alteracoes ?? []), 'neste objetivo');
     }
 
     /**

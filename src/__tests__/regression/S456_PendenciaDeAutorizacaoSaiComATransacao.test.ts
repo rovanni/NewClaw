@@ -18,6 +18,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { AuthorizationManager } from '../../loop/AuthorizationManager';
+import { GoalOrchestrator } from '../../loop/GoalOrchestrator';
 
 let passed = 0;
 let failed = 0;
@@ -25,7 +26,7 @@ function assert(c: boolean, m: string, d?: unknown): void {
     if (c) { console.log(`  ✅ ${m}`); passed++; } else { console.error(`  ❌ FALHOU: ${m}`, d ?? ''); failed++; }
 }
 
-function main(): void {
+async function main(): Promise<void> {
     console.log('\n=== S456 — a pendência de autorização sai com a transação ===\n');
 
     console.log('AuthorizationManager: remove pela transação, em qualquer conversa');
@@ -53,8 +54,28 @@ function main(): void {
         assert(esquece < corpo.indexOf('if (!result)'), 'vale também para a transação expirada');
     }
 
+    // 23/12/2026, teste com modelo local: o cartão dizia "cancele para tentar outra abordagem", e cancelar um passo de
+    // objetivo encerra o objetivo. A mensagem do cancelamento também não trazia o que já tinha sido alterado (ADR-028).
+    console.log('\nCancelar um passo de objetivo: o cartão não promete outra tentativa e o fim conta o que já mudou');
+    {
+        const cartao = new AuthorizationManager().formatRequest('exec_command', { command: 'ls' }, 'txn-3').text;
+        assert(!/outra abordagem/.test(cartao) && /Se cancelar, esta ação não é feita/.test(cartao), 'o cartão diz só o que vale dentro e fora de objetivo', cartao);
+
+        const cancelar = async (attempts: unknown[]) => {
+            const gravado: Array<Record<string, unknown>> = [];
+            const orq = Object.create(GoalOrchestrator.prototype);
+            orq.goalStore = { getByTxnId: () => ({ id: 'g1', attempts }), update: (_id: string, u: Record<string, unknown>) => gravado.push(u) };
+            return { texto: await orq.abortGoalFromAuth('txn-3') as string, gravado };
+        };
+        const comMudanca = await cancelar([{ alteracoes: ['Atualizou "Nota de exemplo"'] }, {}, { alteracoes: ['Criou "Outra nota"'] }]);
+        assert(comMudanca.texto.startsWith('❌ Ação cancelada.') && comMudanca.gravado[0]?.status === 'failed', 'o objetivo é encerrado e o usuário é avisado', comMudanca);
+        assert(/O que foi alterado neste objetivo:[\s\S]*Nota de exemplo[\s\S]*Outra nota/.test(comMudanca.texto), 'o que já tinha sido alterado aparece', comMudanca.texto);
+        const semMudanca = await cancelar([{}]);
+        assert(!semMudanca.texto.includes('📝'), 'nada alterado: sem lista', semMudanca.texto);
+    }
+
     console.log(`\n${'─'.repeat(60)}`);
     console.log(`S456 RESULTADO: ✅ ${passed} passou | ❌ ${failed} falhou`);
     process.exit(failed > 0 ? 1 : 0);
 }
-main();
+main().catch(e => { console.error(e); process.exit(1); });

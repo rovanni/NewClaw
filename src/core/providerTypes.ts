@@ -441,3 +441,12 @@ export interface ChatOptions {
     /** Ver `ChatFallbackOptions.limiteDeSaidaTokens` (ADR-024). */
     limiteDeSaidaTokens?: number;
 }
+
+/**
+ * O corpo JSON de uma chamada ao modelo — a única serialização dos provedores. Um texto cortado por tamanho pode terminar no
+ * meio de um emoji, e a metade que sobra faz servidores estritos recusarem a chamada INTEIRA (llama.cpp, 23/12/2026: "400
+ * Failed to parse the request body as JSON: unexpected end of hex escape"). Aqui a metade vira U+FFFD; o resto não muda.
+ */
+export function corpoJsonDaChamada(corpo: unknown): string {
+    return JSON.stringify(corpo, (_chave, valor) => (typeof valor === 'string' ? valor.toWellFormed() : valor));
+}

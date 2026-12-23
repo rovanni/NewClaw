@@ -1,6 +1,6 @@
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, StreamChunk, OpenAIChatResponse, RawApiChunk, RawToolCall, ModelInfo, AttemptTelemetry, mensagemSemModeloEscolhido, silencioDoModeloMs } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, StreamChunk, OpenAIChatResponse, RawApiChunk, RawToolCall, ModelInfo, AttemptTelemetry, mensagemSemModeloEscolhido, silencioDoModeloMs, corpoJsonDaChamada } from './providerTypes';
 import { guessCapabilities, mapOllamaCapabilities } from './modelCapabilityHeuristics';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { assertNotSsrfTarget } from './ssrfGuard';
@@ -319,7 +319,7 @@ export class OllamaProvider implements ILLMProvider {
                 method: 'POST',
                 headers,
                 signal: controller.signal,
-                body: JSON.stringify(requestBody)
+                body: corpoJsonDaChamada(requestBody)
             });
         } catch (fetchErr) {
             vigia.encerrar();
@@ -579,7 +579,7 @@ export class OllamaProvider implements ILLMProvider {
                 method: 'POST',
                 headers,
                 signal: controller.signal,
-                body: JSON.stringify({
+                body: corpoJsonDaChamada({
                     model: this.model,
                     messages,
                     stream: false,

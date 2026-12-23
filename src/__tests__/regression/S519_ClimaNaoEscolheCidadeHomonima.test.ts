@@ -116,6 +116,10 @@ async function main(): Promise<void> {
         let lancou = false;
         try { escolherCidade('Vila Exemplo', [A as never, B as never]); } catch { lancou = true; }
         assert(lancou, 'dois estados sem qualificador → lança');
+        // 23/12/2026: dois modelos escreveram a sigla do estado e perderam uma rodada; a ferramenta não adivinha sigla, então o parâmetro avisa.
+        let siglaRecusada = false;
+        try { escolherCidade('Vila Exemplo, EA', [A as never, B as never]); } catch { siglaRecusada = true; }
+        assert(siglaRecusada && /estado por extenso/.test(new WeatherTool().parameters.properties.city.description), 'sigla do estado: recusada, e o parâmetro diz para escrever por extenso');
     } finally {
         globalThis.fetch = fetchOriginal;
     }

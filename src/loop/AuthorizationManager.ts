@@ -96,7 +96,7 @@ export class AuthorizationManager {
                 ? '⚠️ _Depois de apagado, só volta restaurando um backup. Confirme apenas se tiver certeza._'
                 : risk === 'high'
                 ? '⚠️ _Esta ação pode modificar o sistema. Confirme apenas se esperava isso._'
-                : '_Confirme para autorizar ou cancele para tentar outra abordagem._',
+                : '_Confirme para autorizar. Se cancelar, esta ação não é feita._',
         ];
 
         const text = lines.join('\n');

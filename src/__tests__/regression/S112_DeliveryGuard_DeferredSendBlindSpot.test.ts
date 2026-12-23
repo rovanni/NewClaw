@@ -68,7 +68,9 @@ async function main(): Promise<void> {
 console.log('\n=== S112-1 — AgentLoop.ts: branch de defer registra cycleHistory com status "deferred" ===');
 {
     assert(
-        /cycleHistory\.push\(\{ step: stepCount, tool: 'send_document', input: JSON\.stringify\(toolCall\.arguments \?\? \{\}\), status: 'deferred' \}\);/.test(agentLoopSource),
+        /cycleHistory\.push\(\{ step: stepCount, tool: 'send_document', input: JSON\.stringify\(args\), status: 'deferred' \}\);/.test(agentLoopSource)
+            // 23/12/2026: um método só (adiarDocumento), chamado pelo tool-calling nativo e pelo protocolo em JSON (S550-9).
+            && (agentLoopSource.match(/content: this\.adiarDocumento\(/g) ?? []).length === 2,
         'branch de defer (send_document) empurra entrada em cycleHistory com status "deferred"',
     );
 }

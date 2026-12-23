@@ -84,6 +84,10 @@ export interface EvidenceItem {
     tool: string;
     input?: string;
     output: string;
+    /** Obtida antes de o plano mudar: vai ao juiz só enquanto couber — a evidência do plano atual tem a vez. */
+    deEstrategiaAnterior?: true;
+    /** A chamada falhou: `output` é o erro, não um resultado. */
+    falhou?: true;
 }
 
 /**
@@ -508,7 +512,7 @@ export class ObserverValidator {
 
         // Fatos do julgamento para o log. A evidência vai INTEIRA (nada é cortado; se o conjunto não couber no teto do
         // motor, o resultado é UNVALIDATED — nunca um veredito sobre um pedaço).
-        const evidenceFacts: GroundingEvidenceFact[] = evidences.map(e => ({
+        let evidenceFacts: GroundingEvidenceFact[] = evidences.map(e => ({
             id: e.id, tool: e.tool, inputChars: (e.input ?? '').length, outputChars: e.output.length, sentChars: e.output.length, truncated: false,
         }));
         const emit = (outcome: string, extra: Partial<GroundingTraceRecord> = {}): void => {
@@ -533,9 +537,10 @@ export class ObserverValidator {
         // de cada veredito é CONFERIDA pelo código (o trecho tem de existir literalmente nas evidências). A resposta e as
         // evidências entram inteiras; sem veredito (modelo fora, prazo, saída inválida, acima do teto) vale UNVALIDATED,
         // que não autoriza entrega (ADR-010 §9).
-        const blocoEvidencias = evidences
-            .map(e => `[${e.id}] ferramenta=${e.tool}${e.input ? ` args=${e.input}` : ''}\n${e.output}`)
-            .join('\n\n');
+        const blocoEvidencias = (foraDaConferencia: ReadonlySet<EvidenceItem>): string => [
+            ...evidences.filter(e => !foraDaConferencia.has(e)).map(e => `[${e.id}] ferramenta=${e.tool}${e.input ? ` args=${e.input}` : ''}\n${e.output}`),
+            ...(foraDaConferencia.size ? [`[NÃO COUBERAM nesta conferência ${foraDaConferencia.size} resultado(s) obtidos antes de o plano mudar: ${[...foraDaConferencia].map(e => `${e.id} ${e.tool}`).join(', ')}]`] : []),
+        ].join('\n\n');
         // S3: o que cada ferramenta usada FAZ (uma vez por ferramenta), em seção própria — contexto para entender o resultado, nunca evidência.
         const blocoFerramentas = [...new Set(evidences.map(e => e.tool))]
             .map(nome => ({ nome, descricao: this.descreverFerramenta?.(nome)?.trim() }))
@@ -543,10 +548,24 @@ export class ObserverValidator {
             .map(f => `- ${f.nome}: ${f.descricao}`)
             .join('\n');
         try {
-            const r = await obterMotor(this.providerFactory).validar<DecisaoDeGrounding>(TIPO_SAIDA_CONTRA_EVIDENCIA, {
-                pedido: traceCtx?.userRequest?.trim() || undefined, resposta: response, evidencias: blocoEvidencias, ferramentas: blocoFerramentas || undefined,
+            const motor = obterMotor(this.providerFactory);
+            const entradas = (fora: ReadonlySet<EvidenceItem>): Record<string, string | undefined> => ({
+                pedido: traceCtx?.userRequest?.trim() || undefined, resposta: response, evidencias: blocoEvidencias(fora), ferramentas: blocoFerramentas || undefined,
                 conversa: ObserverValidator.conversaParaOJuiz(traceCtx?.recentMessages),
-            }, { traceId: traceCtx?.traceId, conversationId: traceCtx?.conversationId, goalId: traceCtx?.goalId, stepId: traceCtx?.stepId, phase: traceCtx?.phase ?? 'initial', signal });
+            });
+            // O que veio de antes de o plano mudar entra do mais novo para o mais antigo, enquanto couber; o que ficou fora é declarado.
+            const fora = new Set<EvidenceItem>();
+            const anteriores = evidences.filter(e => e.deEstrategiaAnterior);
+            if (anteriores.length > 0 && !(await motor.cabe(TIPO_SAIDA_CONTRA_EVIDENCIA, entradas(fora)))) {
+                for (const e of anteriores) fora.add(e);
+                for (const e of anteriores.toReversed()) {
+                    fora.delete(e);
+                    if (!(await motor.cabe(TIPO_SAIDA_CONTRA_EVIDENCIA, entradas(fora)))) fora.add(e);
+                }
+                evidenceFacts = evidenceFacts.map((f, i) => (fora.has(evidences[i]) ? { ...f, sentChars: 0, truncated: true } : f));
+                log.info(`[GROUNDING] ${fora.size} de ${anteriores.length} resultado(s) de antes de o plano mudar não couberam na conferência`);
+            }
+            const r = await motor.validar<DecisaoDeGrounding>(TIPO_SAIDA_CONTRA_EVIDENCIA, entradas(fora), { traceId: traceCtx?.traceId, conversationId: traceCtx?.conversationId, goalId: traceCtx?.goalId, stepId: traceCtx?.stepId, phase: traceCtx?.phase ?? 'initial', signal });
             if (r.orcamentoMs !== undefined) base = { ...base, budgetMs: r.orcamentoMs };
             if (r.semVeredito) {
                 const porque = r.veredito.naoAvaliavelPorque ?? 'n/d';

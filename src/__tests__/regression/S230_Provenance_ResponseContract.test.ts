@@ -376,7 +376,10 @@ console.log('\n=== S230-16 — Fix presente estruturalmente: GoalExecutionLoop.t
         // já aplicava (nunca vazar attempt de uma estratégia abandonada por um replan). Duas
         // ocorrências corretas do mesmo predicado, não duplicação acidental — a asserção de
         // não-regressão abaixo (semântica antiga "undefined = sempre elegível") continua de pé.
-        (source.match(/\(a\.planGeneration \?\? 0\) === currentGeneration/g) ?? []).length === 2,
+        // 23/12/2026 (S551): terceiro uso, também em dispatchAgentloopStep() — o resultado de outra geração passou a ser
+        // evidência, marcado como anterior; a mesma pergunta ("é da geração atual?") decide se leva a marca.
+        // Mesma data: o mesmo predicado também separa a evidência que vai primeiro ao juiz.
+        (source.match(/\(a\.planGeneration \?\? 0\) === currentGeneration/g) ?? []).length === 4,
         'belongsToCurrentGeneration (buildResult) E priorStepEvidence (dispatchAgentloopStep) usam a mesma semântica fechada (undefined = geração 0), não "sempre elegível"',
     );
     assert(

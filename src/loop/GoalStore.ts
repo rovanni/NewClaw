@@ -581,6 +581,9 @@ export class GoalStore {
             const realIdx = goal.attempts.findLastIndex(a =>
                 a.planStepId === planStepId &&
                 (a.planGeneration ?? 0) === currentGeneration &&
+                // ADR-005 §8: a ação aprovada é fato do WorkflowEngine, não o resultado da etapa — o juiz do passo
+                // julga a resposta da etapa (a tentativa do agente), nunca a regradua.
+                !a.acaoAprovada &&
                 predicate(a)
             );
             if (realIdx === -1) return;

@@ -1,4 +1,4 @@
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, GeminiChatResponse, ModelInfo } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, GeminiChatResponse, ModelInfo, corpoJsonDaChamada } from './providerTypes';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { createLogger } from '../shared/AppLogger';
 import { guessCapabilities } from './modelCapabilityHeuristics';
@@ -102,7 +102,7 @@ export class GeminiProvider implements ILLMProvider {
             const queueWaitMs = Date.now() - queueEntryTime;
             if (queueWaitMs > 500) log.info(`Queue wait: ${queueWaitMs}ms`);
             const { systemInstruction, contents } = converterParaGemini(messages);
-            const corpo = JSON.stringify({
+            const corpo = corpoJsonDaChamada({
                 ...(systemInstruction ? { systemInstruction } : {}),
                 contents,
                 tools: tools ? [{ functionDeclarations: tools.map(t => ({
