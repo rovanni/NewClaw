@@ -14,6 +14,7 @@ import { GracefulDeliveryOrchestrator } from '../../loop/GracefulDeliveryOrchest
 import { GoalOrchestrator } from '../../loop/GoalOrchestrator';
 import { MOTIVO_CANCELADO_PELO_USUARIO } from '../../shared/domainTypes';
 import { composeSessionKey } from '../../session/SessionKeyFactory';
+import { GOAL_LIMITS } from '../../loop/GoalLimits';
 import { makeLoop, makeGoal, emptyState, channelContext } from './_fixtures/goalLoopHarness';
 
 let passed = 0, failed = 0;
@@ -47,6 +48,23 @@ async function main(): Promise<void> {
         assert(r.finalOutput.includes('tmp/lista.txt'), 'o arquivo que ficou pronto e não foi enviado é dito', r.finalOutput);
         assert(replanos === 0 && fim.blockers.length === 0, 'não replaneja nem registra bloqueio falso', { replanos, b: fim.blockers });
         assert(r.success === false, 'o pedido cancelado não conta como concluído');
+    }
+
+    console.log('\n=== S554.1b — cancelar na conferência final, depois de esgotar os ciclos ===');
+    {
+        const { loop, goalStore } = makeLoop({ achieved: false });
+        const goal = makeGoal(goalStore, [{ id: 's1', description: 'conferir', toolName: 'agentloop', toolArgs: {}, status: 'completed', result: 'feito', fallbackSteps: [] } as any],
+            { sessionKey: composeSessionKey({ channel: 'test', userId: 'u2' }) });
+        let entregas = 0;
+        (loop as any).entregarProntosAntesDaFalha = async (g: unknown) => { entregas++; return g; };
+        (loop as any).validateGoalCompletion = async () => {
+            GoalOrchestrator.prototype.cancelActiveGoal.call({ goalStore } as any, 'test', 'u2');
+            return { achieved: false, reason: 'sem veredito' };
+        };
+        // `initialCycles` no limite: o laço não roda nenhum ciclo e vai direto à conferência final.
+        const r: any = await (loop as any).runLoopInternal(goal, channelContext, undefined, GOAL_LIMITS.MAX_CYCLES, 0, undefined, emptyState(goal.id));
+        assert(r.finalOutput.startsWith('Parei, como você pediu:') && !TEXTO_DE_FALHA.test(r.finalOutput) && !/limite de/.test(r.finalOutput), 'a mensagem diz que parou a pedido', r.finalOutput);
+        assert(entregas === 0, 'nenhum arquivo é enviado depois do cancelamento', entregas);
     }
 
     const gd = new GracefulDeliveryOrchestrator();
