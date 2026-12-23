@@ -2972,6 +2972,7 @@ export class AgentLoop {
                         // No registro do turno, como os outros caminhos: sem isto o juiz e a resposta final não viam o que rodou aqui.
                         traceManager.addStep(trace, 'tool_call', { tool: result.finalToolName, input: result.finalArgs ?? toolCall.arguments });
                         traceManager.addStep(trace, 'tool_result', { tool: result.finalToolName, success: result.result.success, output: result.result.output, error: result.result.error, ...(result.result.deliveryFacts?.length ? { deliveryFacts: result.result.deliveryFacts } : {}), ...(result.result.alteracao ? { alteracao: result.result.alteracao } : {}), ...(result.result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
+                        this.registrarAlteracao(conversationId, result.result);
                         // Mesmo fix dos caminhos nativo/json_action acima — este é justamente o
                         // caminho que despacha send_audio/send_document/send_image/send_video
                         // (terminalTools abaixo), então é o mais relevante dos três para o gap

@@ -67,12 +67,14 @@ async function sintetizar(teto: number, respostas: string[], steps: Passo[] = ST
 const ferramentas = (m: Msg[]): string[] => m.filter(x => x.role === 'tool').map(x => x.content ?? '');
 const tamanho = (m: Msg[]): number => m.reduce((n, x) => n + (x.content?.length ?? 0), 0);
 
-async function entregar(resultado: Record<string, unknown>): Promise<{ trace: { steps: Passo[] }; mensagens: Msg[] }> {
+async function entregar(resultado: Record<string, unknown>): Promise<{ trace: { steps: Passo[] }; mensagens: Msg[]; turno: { alteracoes?: string[] } }> {
     const trace = { id: 't', steps: [] as Passo[], startTime: Date.now(), status: 'running' };
     const mensagens: Msg[] = [{ role: 'system', content: 's' }, { role: 'user', content: 'u' }];
     let n = 0;
     const fake: any = Object.create((AgentLoop as any).prototype);
     fake.ts = () => 'T';
+    const turno: { alteracoes?: string[] } = {};
+    fake.getTurnState = () => turno;
     fake.ferramentaDoTurno = () => ({ name: 'exec_command' });
     fake.callLLMWithFallback = async () => (n++ === 0
         ? { status: 'success', content: 'x'.repeat(50_000), toolCalls: [{ id: 'c1', name: 'exec_command', arguments: { command: 'python gera.py' } }] }
@@ -81,10 +83,18 @@ async function entregar(resultado: Record<string, unknown>): Promise<{ trace: { 
     await (AgentLoop as any).prototype.runDeliveryGuardPhase.call(fake, 'conv',
         [{ step: 1, tool: 'write', input: '{"path":"gera.py"}', status: 'success' }], mensagens, [], { category: 'chat', model: 'm' },
         new AbortController().signal, trace, undefined, new Set<string>(), 15, 15, () => undefined);
-    return { trace, mensagens };
+    return { trace, mensagens, turno };
 }
 
 async function main(): Promise<void> {
+    console.log('\n=== S553-0 — o que a fase de entrega muda entra no recibo do turno (S448) ===');
+    {
+        const ok = await entregar({ success: true, output: 'feito', alteracao: 'Guardou: "lista"' });
+        assert(JSON.stringify(ok.turno.alteracoes) === JSON.stringify(['Guardou: "lista"']), 'mudança feita na entrega vai para o recibo', ok.turno);
+        const ruim = await entregar({ success: false, output: '', error: 'x', alteracao: 'Guardou: "lista"' });
+        assert(!ruim.turno.alteracoes?.length, 'chamada que falhou não entra no recibo', ruim.turno);
+    }
+
     console.log('\n=== S553-1 — REPRODUÇÃO: o resultado está no meio do turno ===');
     {
         const [m] = await sintetizar(200_000, ['As 73 músicas que faltam estão listadas aqui, na ordem da playlist.']);

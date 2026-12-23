@@ -65,8 +65,8 @@ async function main(): Promise<void> {
     console.log('\n=== S283.1 [estrutural] — abandono chama a autoridade com o motivo; expiração não existe mais (ADR-027) ===');
     {
         const calls = loopSrc.match(/this\.gracefulDelivery\.buildFailureMessage\(/g) ?? [];
-        // 7 = 5 (issue 020) + 1 (issue 028, abandono) + 1 (S375: cancelamento no início do ciclo). Os 2 da expiração saíram.
-        assert(calls.length === 7, 'total de chamadas à autoridade = 5 (issue 020) + 1 (abandono) + 1 (cancelamento no início do ciclo)', calls.length);
+        // 8 = 5 (issue 020) + 1 (issue 028, abandono) + 1 (S375: cancelamento no início do ciclo) + 1 (S554: durante a validação). Os 2 da expiração saíram.
+        assert(calls.length === 8, 'total de chamadas à autoridade = 5 (issue 020) + 1 (abandono) + 1 (cancelamento no início do ciclo) + 1 (cancelamento durante a validação, S554)', calls.length);
         assert(!/Objetivo expirou por tempo limite/.test(loopSrc), 'nenhum ponto do laço encerra o objetivo por expiração');
         assert(/buildFailureMessage\(goal, state\.cognitiveContext, abandonReason\)/.test(loopSrc),
             'abandono/interrupção chama a autoridade com o motivo real (abandonReason)');
@@ -128,9 +128,10 @@ async function main(): Promise<void> {
 
             assert(handled.action === 'earlyReturn', 'o handler encerra o goal (earlyReturn)', handled);
             const out: string = handled.result.finalOutput;
-            assert(out.startsWith('Consegui gerar e enviar: tmp/ja-entregue.docx.'),
+            // Atualizado DE PROPÓSITO em 23/12/2026 (S554): parar a pedido não é mais contado como falha; os fatos continuam.
+            assert(out.includes('já tinha enviado: tmp/ja-entregue.docx.'),
                 'REGRESSÃO CORRIGIDA: artefato já entregue não se perde no abandono/interrupção', out);
-            assert(out.includes('cancelado explicitamente pelo usuário'), 'o motivo real do abandono continua presente', out);
+            assert(out.startsWith('Parei, como você pediu:'), 'o motivo real do abandono continua presente', out);
             assert(spy.calls === 1 && out.includes(spy.last), 'PROVA: a autoridade foi chamada exatamente 1 vez', spy);
         }
     } finally {

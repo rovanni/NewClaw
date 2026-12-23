@@ -2087,6 +2087,15 @@ export class GoalExecutionLoop {
         audioDeliveredKey: string,
         semProgressoNoUltimoReplano = false,
     ): Promise<ValidationPhaseResult> {
+        // Cancelado durante a validação: a chamada abortada volta como "sem veredito", e isso não é um julgamento do objetivo.
+        // Sai antes de registrar um bloqueio falso e de replanejar um pedido que o usuário mandou parar (VPS, 23/12/2026).
+        const atual = this.goalStore.getById(goal.id);
+        if (atual?.status === 'abandoned') {
+            const motivo = this.goalStore.consumeAbandonReason(atual.id) ?? 'Goal interrompido: cancelado durante a validação.';
+            log.info(`[GoalLoop] goal=${atual.id} foi abandonado durante a validação — saindo do loop (${motivo})`);
+            const explicacao = this.gracefulDelivery.buildFailureMessage(atual, state.cognitiveContext, motivo);
+            return { action: 'earlyReturn', result: this.buildResult(atual, false, totalCycles, totalReplans, explicacao, state.saidasCompletas) };
+        }
         // LLM diz que o objetivo ainda não foi atingido
         log.info(`[GoalLoop] goal=${goal.id} not yet complete: ${validation.reason}`);
         // ADR-057: com falta do usuário o goal não replaneja — o ciclo de vida dele ("blocked") é registrado em pararEPerguntar.

@@ -19,7 +19,7 @@ import { AgentLoop, ProcessedResult } from './AgentLoop';
 import { GoalStore } from './GoalStore';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import type { Goal, GoalResult } from './GoalTypes';
-import type { IntentCategory } from '../shared/domainTypes';
+import { MOTIVO_CANCELADO_PELO_USUARIO, type IntentCategory } from '../shared/domainTypes';
 import { GoalExtractor } from './GoalExtractor';
 import { GoalPlanner } from './GoalPlanner';
 import { GoalExecutionLoop } from './GoalExecutionLoop';
@@ -1051,7 +1051,7 @@ export class GoalOrchestrator {
         const sessionKey = composeSessionKey({ channel, userId });
         const goal = this.goalStore.getActiveBySession(sessionKey);
         if (!goal || ['completed', 'failed', 'abandoned'].includes(goal.status)) return null;
-        this.goalStore.markAbandonReason(goal.id, 'Goal interrompido: cancelado explicitamente pelo usuário.');
+        this.goalStore.markAbandonReason(goal.id, MOTIVO_CANCELADO_PELO_USUARIO);
         this.goalStore.setStatus(goal.id, 'abandoned');
         log.info(`[GoalOrchestrator] goal=${goal.id} cancelado explicitamente pelo usuário (trigger=user_cancel)`);
         return goal;
