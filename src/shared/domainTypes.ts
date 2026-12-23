@@ -367,6 +367,11 @@ export interface GoalAttempt {
      */
     acaoAprovada?: true;
     /**
+     * ADR-005 §9: o pedido de aprovação que autorizou esta tentativa (`AuthTransaction.id`). A transação é apagada depois da
+     * execução; o vínculo entre o pedido e o que rodou fica aqui. Ausente = tentativa comum ou anterior a 23/12/2026.
+     */
+    pedidoId?: string;
+    /**
      * Esta tentativa é a de uma etapa que escreve a RESPOSTA ao usuário (`etapaEscreveARespostaFinal`). Depois de um replano, ela
      * é um rascunho que não concluiu o objetivo: a etapa seguinte pode lê-la, mas ela nunca vale como evidência do que afirma.
      */

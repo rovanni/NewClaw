@@ -58,13 +58,14 @@ import type { ContinuationContext, WorkflowStepResult, AuthDecision } from './Wo
 
 import {
     ToolResult, ToolExecutor, LoopMetrics, ChannelContext,
-    AgentLoopConfig, ProcessedResult, ContextAwareTool, toolResultForModel, motivoDaFalhaParaOModelo, GroundingBlock, ProviderFailure
+    AcaoJaExecutada, AgentLoopConfig, ProcessedResult, ContextAwareTool, toolResultForModel, textoDaAcaoJaExecutada, motivoDaFalhaParaOModelo, GroundingBlock, ProviderFailure
 } from './agentLoopTypes';
 import { buildMasterPrompt } from './agentPrompts';
 import { parseLLMResponse, extractFinalText } from './agentOutputParser';
 import { buildLoopMetric, summarizeMetrics } from './agentMetrics';
 import { extractMissingExecutable } from './planning/extractMissingExecutable';
 import { computeToolInputKey } from './planning/computeToolInputKey';
+import { mudaArquivos, podeMudarOAmbiente } from '../tools/exec_command';
 import { SOURCE_SCRIPT_EXTENSIONS, DELIVERABLE_EXTENSIONS } from './planning/inferExpectedExtensions';
 
 export type { ToolResult, ToolExecutor, LoopMetrics, ChannelContext, AgentLoopConfig, ProcessedResult };
@@ -3381,11 +3382,15 @@ export class AgentLoop {
                 return { action: 'continueLoop', dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount };
             }
 
-            if (usedToolInputs.has(inputKey)) {
+            // ADR-005 §9: a memória do turno recomeça vazia depois de uma pausa para aprovação; a da etapa está no objetivo.
+            const jaAprovada = this.acaoJaAprovada(channelContext, inputKey, cycleHistory);
+            if (jaAprovada || usedToolInputs.has(inputKey)) {
                 const blockCount = (blockedKeyCount.get(inputKey) ?? 0) + 1;
                 blockedKeyCount.set(inputKey, blockCount);
                 log.warn(`[${this.ts()}] [ATOMIC-TOOL] Blocked repeated call: ${toolName} (block #${blockCount})`);
-                const atomicBlockedMsg = toolName === 'read'
+                const atomicBlockedMsg = jaAprovada && blockCount === 1
+                    ? textoDaAcaoJaExecutada(jaAprovada)
+                    : toolName === 'read'
                     ? `[BLOQUEADO] "read" já foi executado para este arquivo. O conteúdo JÁ ESTÁ disponível no histórico desta conversa — NÃO releia. Próximo passo obrigatório: use exec_command para processar o arquivo, write para salvar resultado, ou responda diretamente ao usuário com base no conteúdo já lido.`
                     : `[BLOQUEADO] "${toolName}" já foi executado com estes argumentos (bloqueio #${blockCount}). NÃO repita — use uma estratégia diferente ou responda com o que já sabe.`;
                 loopMessages.push({
@@ -3829,6 +3834,22 @@ export class AgentLoop {
             };
         }
         return fallThrough();
+    }
+
+    /**
+     * ADR-005 §9: o registro do pedido já aprovado para esta mesma chamada, se o resultado dele ainda vale. Deixa de valer
+     * quando algo deste turno pode tê-lo mudado (o que veio antes do turno já foi conferido ao montar a lista).
+     */
+    private acaoJaAprovada(channelContext: ChannelContext | undefined, inputKey: string, cycleHistory: Array<{ tool: string; input: string; status: string }>): AcaoJaExecutada | undefined {
+        const acao = channelContext?.acoesJaAprovadas?.find(a => a.inputKey === inputKey);
+        if (!acao) return undefined;
+        // Chamada sem argumentos fica no histórico com `input` ausente.
+        const mudou = cycleHistory.some(c => c.status === 'success' && (acao.repetiuIgual
+            ? mudaArquivos(c.tool)
+            : podeMudarOAmbiente(c.tool, (JSON.parse(c.input || '{}') ?? {}) as Record<string, unknown>)));
+        if (mudou) return undefined;
+        log.info(`[${this.ts()}] [PEDIDO-JA-APROVADO] tool=${acao.tool} pedido=${acao.pedidoId ?? 'sem_id'} — o resultado guardado é devolvido, sem novo pedido`);
+        return acao;
     }
 
     /**
@@ -4298,7 +4319,9 @@ export class AgentLoop {
             }
         }
 
-        if (usedToolInputs.has(inputKey)) {
+        // ADR-005 §9: a memória do turno recomeça vazia depois de uma pausa para aprovação; a da etapa está no objetivo.
+        const jaAprovada = this.acaoJaAprovada(channelContext, inputKey, cycleHistory);
+        if (jaAprovada || usedToolInputs.has(inputKey)) {
             const blockCount = (blockedKeyCount.get(inputKey) ?? 0) + 1;
             blockedKeyCount.set(inputKey, blockCount);
             log.warn(`[${this.ts()}] [TOOL-DEDUP] Blocked repeated native call: ${toolName} (block #${blockCount})`);
@@ -4306,7 +4329,9 @@ export class AgentLoop {
             const contentHint = toolName === 'read' && cachedOutput
                 ? `\n\n— Início do conteúdo já lido —\n${cachedOutput.slice(0, 600)}\n— (conteúdo completo disponível no histórico) —`
                 : '';
-            const dedupBlockedMsg = toolName === 'read'
+            const dedupBlockedMsg = jaAprovada && blockCount === 1
+                ? textoDaAcaoJaExecutada(jaAprovada)
+                : toolName === 'read'
                 ? `[BLOQUEADO] "read" já foi executado para este arquivo. Use este conteúdo diretamente — NÃO releia.${contentHint}\n\nPróximo passo obrigatório: use exec_command para processar o arquivo, write para salvar resultado, ou responda diretamente ao usuário com base no conteúdo já lido.`
                 : `[BLOQUEADO] "${toolName}" já foi executado com estes argumentos. Esta chamada foi bloqueada. NÃO repita esta ferramenta com os mesmos argumentos — use uma estratégia diferente ou responda com o que já sabe.`;
             loopMessages.push({

@@ -76,6 +76,11 @@ export interface StepExecutionFacts {
     toolsFailed: string[];
     /** undefined = o sistema não registra arquivos para este tipo de step (ex.: agentloop) — NÃO é "nenhum". */
     artifacts?: string[];
+    /**
+     * ADR-005 §9: chamadas que a pessoa aprovou nesta etapa e que o WorkflowEngine executou. A etapa responde num turno novo,
+     * sem chamar nada; sem isto o juiz via "nenhuma ferramenta chamada" e recusava a resposta certa.
+     */
+    acoesAprovadas?: Array<{ chamada: string; saida: string; soTrecho: boolean }>;
 }
 
 function describeFacts(facts: StepExecutionFacts): string[] {
@@ -85,6 +90,8 @@ function describeFacts(facts: StepExecutionFacts): string[] {
         `- Ferramentas chamadas: ${list(facts.toolsCalled)}`,
         `- Ferramentas que falharam: ${list(facts.toolsFailed)}`,
         `- Arquivos gravados/produzidos: ${facts.artifacts === undefined ? 'não registrado para este tipo de etapa' : facts.artifacts.length > 0 ? [...new Set(facts.artifacts)].slice(0, 8).join(', ') : 'nenhum'}`,
+        ...(facts.acoesAprovadas ?? []).map(a =>
+            `- Executada nesta etapa depois de aprovada pela pessoa: ${a.chamada}\n  Saída${a.soTrecho ? ` (só os primeiros ${a.saida.length} caracteres ficaram guardados)` : ''}: ${a.saida || '(vazia)'}`),
     ];
 }
 

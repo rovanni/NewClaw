@@ -206,13 +206,16 @@ const FIND_QUE_AGE = /(?:^|&&|[;|])\s*(?:\S*\/)?find\s[^|;]*\s-(?:delete|exec|ex
 /** Redirecionamento para arquivo; `2>&1`, `/dev/null` e `NUL` não gravam nada. */
 const GRAVA_EM_ARQUIVO = />(?!\s*(?:&|\/dev\/null\b|nul\b))/i;
 
+/** Ferramenta que, dando certo, muda arquivos com certeza (grava ou move) — não só "pode ter mudado". */
+export const mudaArquivos = (toolName: string): boolean => toolName === 'write' || toolName === 'edit' || toolName === 'organize_workspace';
+
 /**
  * Esta chamada, dando certo, pode mudar o que um comando repetido depois dela vai encontrar (arquivo, dependência, serviço)?
  * Pergunta diferente da autorização: `npm install` roda sem pedir e muda o ambiente. Na dúvida sobre um comando, responde que
  * sim — "nada mudou" seria afirmar o que não se observou. Memória e agenda não entram: não mudam o que um comando encontra.
  */
 export function podeMudarOAmbiente(toolName: string, args: Record<string, unknown>): boolean {
-    if (toolName === 'write' || toolName === 'edit' || toolName === 'organize_workspace') return true;
+    if (mudaArquivos(toolName)) return true;
     if (toolName === 'api_request') return !/^(GET|HEAD)?$/i.test(String(args.method ?? '').trim());
     if (toolName !== 'exec_command' && toolName !== 'ssh_exec') return false;
     const comando = String(args.command ?? '').trim();

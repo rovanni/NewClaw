@@ -98,6 +98,8 @@ export interface WorkflowStepResult {
 export interface AcaoAprovada {
     tool: string;
     args: Record<string, unknown>;
+    /** ID do pedido de aprovação (`AuthTransaction.id`): liga o que rodou ao pedido que a pessoa aprovou. */
+    pedidoId?: string;
 }
 
 /**

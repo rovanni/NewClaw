@@ -55,17 +55,17 @@ import { ProviderFactory, LLMMessage } from '../core/ProviderFactory';
 import { Goal, PlanStep, GoalAttempt, GoalBlocker, GoalResult, GoalProgressUpdate, CycleResult, StepCognitiveContext, StepEvaluation, createEmptyStepCognitiveContext, SuccessCriterion, GoalProgressModel, ProgressComponent, AttemptOutcome } from './GoalTypes';
 import { StepSemanticValidator, StepExecutionFacts } from './StepSemanticValidator';
 import { GracefulDeliveryOrchestrator } from './GracefulDeliveryOrchestrator';
-import { StrategyDiversityGuard } from '../shared/StrategyDiversityGuard';
+import { StrategyDiversityGuard, tentativaMudouOAmbiente } from '../shared/StrategyDiversityGuard';
 import { resolvePath, commandExists } from '../utils/crossPlatform';
 import { ensureDeliverySuccessCriteria, ensureResponseContractCriterion, AUTO_DELIVERY_CRITERION_IDS, trackPromisedDeliveryTools, detectAbandonedDeliveryTools, ensureDeliveryNotAbandonedCriterion, findResponseContractGap } from './planning/ensureDeliverySuccessCriteria';
 import type { IntentCategory, SubToolExecution } from '../shared/domainTypes';
 import { computeToolInputKey } from '../shared/computeToolInputKey';
-import { podeMudarOAmbiente } from '../tools/exec_command';
+import { mudaArquivos, podeMudarOAmbiente } from '../tools/exec_command';
 import { resolveInstallCommand } from './planning/resolveInstallCommand';
 import { inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
 import { MIN_DELIVERABLE_SIZE, resolveArtifactPathFromEvidence } from './planning/artifactContract';
 import { GOAL_LIMITS } from './GoalLimits';
-import { ChannelContext, ContextAwareTool, GroundingBlock, ProviderFailure } from './agentLoopTypes';
+import { AcaoJaExecutada, ChannelContext, ContextAwareTool, GroundingBlock, ProviderFailure } from './agentLoopTypes';
 import type { EvidenceItem } from './ObserverValidator';
 import type { SessionManager } from '../session/SessionManager';
 import { parseSessionKey } from '../session/SessionKeyFactory';
@@ -797,6 +797,7 @@ export class GoalExecutionLoop {
                 producedArtifactPaths: authStepArtifactPaths,
                 planGeneration: goal.planGeneration ?? 0,
                 acaoAprovada: true,
+                ...(acaoAprovada.pedidoId ? { pedidoId: acaoAprovada.pedidoId } : {}),
                 ...(authStepAlteracao ? { alteracoes: [authStepAlteracao] } : {}),
             });
             log.info(`[GoalLoop] [ACAO-APROVADA] goal=${goal.id} step=${blockedStep.id} tool=${acaoAprovada.tool} outputLen=${authStepOutput.length} — a etapa do agente roda de novo com o resultado`);
@@ -2388,12 +2389,7 @@ export class GoalExecutionLoop {
         if (cycleResult.outcome === 'success' && cycleResult.output) {
             // Issue 056 (F3): fatos estruturais da tentativa que acabou de ser gravada para este step.
             const lastAttempt = goal.attempts.findLast(a => a.planStepId === pendingStep.id);
-            const stepFacts: StepExecutionFacts | undefined = lastAttempt ? {
-                toolsCalled: lastAttempt.subToolCalls ?? (lastAttempt.toolName && lastAttempt.toolName !== 'agentloop' ? [lastAttempt.toolName] : []),
-                toolsFailed: (lastAttempt.subToolFailures ?? []).map(f => f.tool),
-                // Sem registro de arquivos (ex.: step agentloop) é "não registrado", não "nenhum" (Nunca Adivinhar).
-                artifacts: lastAttempt.producedArtifactPaths ?? lastAttempt.subToolWrites,
-            } : undefined;
+            const stepFacts: StepExecutionFacts | undefined = lastAttempt ? GoalExecutionLoop.fatosDaEtapa(goal, lastAttempt) : undefined;
             const semanticValidation = await this.semanticValidator.validate(
                 pendingStep,
                 cycleResult.output,
@@ -2954,7 +2950,7 @@ export class GoalExecutionLoop {
         step: PlanStep,
         cycle: number,
         startMs: number,
-        opts: { output?: string; error?: string; toolName?: string; args?: Record<string, unknown>; alteracoes?: string[]; subToolWrites?: string[] },
+        opts: { output?: string; error?: string; toolName?: string; args?: Record<string, unknown>; alteracoes?: string[]; subToolWrites?: string[]; subToolHistory?: SubToolExecution[] },
     ): void {
         this.goalStore.addAttempt(goal.id, {
             id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -2971,6 +2967,7 @@ export class GoalExecutionLoop {
             // ADR-028: passo que falhou (ou teve a resposta bloqueada) pode ter mudado dados antes — continua contado.
             ...(opts.alteracoes?.length ? { alteracoes: opts.alteracoes } : {}),
             ...(opts.subToolWrites?.length ? { subToolWrites: opts.subToolWrites } : {}),
+            ...(opts.subToolHistory?.length ? { subToolHistory: opts.subToolHistory } : {}),
         });
     }
 
@@ -3366,6 +3363,7 @@ export class GoalExecutionLoop {
             ferramentasCarregadas: this.ferramentasCarregadasDoGoal(goal.id),
             // ADR-059, incremento 4: o texto das skills que o plano escolheu vai neste passo, sem nova escolha.
             skillsDoObjetivo: this.goalStore.getById(goal.id)?.skillsDoPlano ?? goal.skillsDoPlano ?? [],
+            acoesJaAprovadas: GoalExecutionLoop.acoesJaAprovadasNaEtapa(this.goalStore.getById(goal.id) ?? goal, step.id),
             priorStepEvidence,
             deliveryTracking: {
                 deferSendDocument: (args) => {
@@ -3536,8 +3534,9 @@ export class GoalExecutionLoop {
         const authOpts = respOptions?.filter(o => o.value?.startsWith('auth:'));
         if (authOpts && authOpts.length > 0) {
             // ADR-005 §8: se a aprovação vier, esta etapa roda de novo — e precisa saber o que este turno já gravou antes de
-            // parar, para não repetir (memória criada, arquivo escrito).
-            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), alteracoes: alteracoesDoPasso, subToolWrites: agentloopSubToolWrites });
+            // parar, para não repetir (memória criada, arquivo escrito). O histórico das chamadas diz se algo pode ter mudado
+            // desde uma ação já aprovada (§9).
+            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), alteracoes: alteracoesDoPasso, subToolWrites: agentloopSubToolWrites, subToolHistory: agentloopSubToolHistory });
             return { earlyReturn: true, cycleResult: { outcome: 'needs_auth' as const, confidence: 0.9, output: text, authOptions: authOpts } };
         }
 
@@ -4100,6 +4099,62 @@ export class GoalExecutionLoop {
             ? { ...a.args, content: `[conteúdo gravado: ${(a.args['content'] as string).length} caracteres]` }
             : a.args;
         try { const s = JSON.stringify(vistos ?? {}); return s === '{}' ? '' : s; } catch { return ''; }
+    }
+
+    /**
+     * ADR-005 §9: as chamadas que a pessoa já aprovou nesta etapa, deram certo e cujo resultado ainda vale — a memória que a
+     * pausa para aprovação apaga do turno. Sai da lista a que foi seguida de algo que pode ter mudado o resultado: aí repetir
+     * é uma chamada nova, com o seu próprio pedido.
+     */
+    static acoesJaAprovadasNaEtapa(goal: Goal, stepId: string): AcaoJaExecutada[] {
+        const geracao = goal.planGeneration ?? 0;
+        const vigentes = new Map<string, AcaoJaExecutada>();
+        const ultimaSaida = new Map<string, string>();
+        for (const a of goal.attempts) {
+            const gravouArquivo = (a.subToolWrites?.length ?? 0) > 0 || mudaArquivos(a.toolName) || (a.subToolHistory ?? []).some(s => s.status === 'ok' && mudaArquivos(s.tool));
+            if (tentativaMudouOAmbiente(a)) {
+                for (const [chave, v] of vigentes) if (gravouArquivo || !v.repetiuIgual) vigentes.delete(chave);
+            }
+            if (!a.acaoAprovada || a.result !== 'success' || a.planStepId !== stepId || (a.planGeneration ?? 0) !== geracao) continue;
+            const inputKey = computeToolInputKey(a.toolName, a.args ?? {});
+            const output = a.output ?? '';
+            const soTrecho = output.length >= limiteGuardado(a);
+            vigentes.set(inputKey, {
+                inputKey, tool: a.toolName, output, soTrecho, executadaEm: a.executedAt,
+                ...(a.pedidoId ? { pedidoId: a.pedidoId } : {}),
+                // Trecho igual não prova saída igual: a diferença pode estar depois do corte.
+                repetiuIgual: !soTrecho && ultimaSaida.get(inputKey) === output,
+            });
+            ultimaSaida.set(inputKey, output);
+        }
+        return [...vigentes.values()];
+    }
+
+    /**
+     * O que a etapa executou, para o juiz do passo. ADR-005 §9: a etapa que parou para pedir aprovação responde num turno
+     * novo; o que ela fez antes de parar e a própria ação aprovada estão em tentativas anteriores da mesma etapa, e contam.
+     */
+    static fatosDaEtapa(goal: Goal, ultima: GoalAttempt): StepExecutionFacts {
+        const daEtapa = goal.attempts.filter(a => a.planStepId === ultima.planStepId && (a.planGeneration ?? 0) === (ultima.planGeneration ?? 0));
+        const aprovadas = daEtapa.filter(a => a.acaoAprovada && a.result === 'success');
+        // O turno que parou no pedido é a tentativa do agente logo antes da ação aprovada.
+        const parados = daEtapa.filter((a, i) => a.toolName === 'agentloop' && a.result === 'failure' && daEtapa[i + 1]?.acaoAprovada);
+        const feitasAntes = parados.flatMap(a => (a.subToolHistory ?? []).filter(s => s.status !== 'incomplete' && !s.argumentosRecusados));
+        // Sem registro de arquivos (ex.: step agentloop) é "não registrado", não "nenhum" (Nunca Adivinhar).
+        const arquivos = [
+            ...parados.map(a => a.subToolWrites), ...aprovadas.map(a => a.producedArtifactPaths), ultima.producedArtifactPaths ?? ultima.subToolWrites,
+        ].filter((x): x is string[] => x !== undefined);
+        return {
+            toolsCalled: [
+                ...feitasAntes.map(s => s.tool), ...aprovadas.map(a => a.toolName),
+                ...(ultima.subToolCalls ?? (ultima.toolName && ultima.toolName !== 'agentloop' ? [ultima.toolName] : [])),
+            ],
+            toolsFailed: [...feitasAntes.filter(s => s.status === 'error').map(s => s.tool), ...(ultima.subToolFailures ?? []).map(f => f.tool)],
+            artifacts: arquivos.length > 0 ? arquivos.flat() : undefined,
+            ...(aprovadas.length > 0 ? { acoesAprovadas: aprovadas.map(a => ({
+                chamada: `${a.toolName} ${GoalExecutionLoop.argsParaMostrar(a)}`.trim(), saida: a.output ?? '', soTrecho: (a.output ?? '').length >= limiteGuardado(a),
+            })) } : {}),
+        };
     }
 
     static secaoDoPlanoParaEtapa(goal: Goal, currentStep: PlanStep, state: GoalExecutionState, orcamentoChars: number): string {

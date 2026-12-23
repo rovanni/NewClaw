@@ -199,9 +199,8 @@ posterior pode ter mudado não conta como dado pronto.
 **Custo:** uma chamada a mais do agente por aprovação dada dentro de uma etapa do agente (a etapa termina a própria
 tarefa). Em troca, deixam de existir o replano e os novos pedidos que a etapa concluída pela metade provocava.
 
-**Limitação declarada:** a etapa que roda de novo ainda pode, por decisão do modelo, pedir a mesma chamada — o prompt
-diz que ela já rodou, mas nada a impede. Repetir em silêncio a ação aprovada não foi considerado: a aprovação é de uma
-chamada, e repetir um comando pode não ser inócuo.
+**Limitação declarada (resolvida em 23/12/2026, §9):** a etapa que roda de novo ainda podia, por decisão do modelo, pedir
+a mesma chamada — o prompt dizia que ela já tinha rodado, mas nada a impedia.
 
 **Cobertura:** `S543` (30 asserções; 13 mutações, uma por correção e pelo repasse da ação nos dois caminhos de aprovação, todas reprovadas pelo teste).
 
@@ -210,3 +209,62 @@ com `&&`. O predicado deixa esse comando passar em DEVELOPER; a instância estav
 `safe` num banco novo e restaura o modo do banco no boot, por cima de `CAPABILITY_MODE` (o log mostra
 `initialized: mode=developer` e, em seguida, `mode_restored: safe`). O modo vale pelo banco (escolha do dono no painel);
 mudar essa precedência é decisão de segurança da operadora, não desta emenda.
+
+## 9. Emenda de 23/12/2026 — a pausa para aprovação não apaga mais a memória do que já rodou
+
+**Achado (rodada real, modelo local, modo SAFE, instância isolada).** Pedido: rodar `python relatorio.py` e dizer o total.
+A pessoa aprovou, o comando devolveu `TOTAL 98.0`, e a etapa pediu a mesma aprovação mais 7 vezes. O modelo via que o
+comando já tinha rodado e escrevia que ia "conferir". O aviso no prompt (§8) não bastou.
+
+**Causa.** Dentro de um turno, a chamada idêntica é reconhecida e barrada (`usedToolInputs`, TOOL-DEDUP). A pausa para
+aprovação encerra o turno; a etapa recomeça com essa memória vazia, e os contadores de ciclos do objetivo também
+recomeçam a cada retomada. Só em modo SAFE isso acontece: em DEVELOPER não há pausa. O pedido de aprovação tem ID
+(`txn_…`) e status, mas a transação é apagada depois da decisão, e ninguém consultava, antes de criar um pedido, se
+aquela chamada já tinha sido aprovada.
+
+**Decisão da operadora:** corrigir a memória que a aprovação apaga — sem pergunta nova à pessoa e sem nova tentativa por
+insistência.
+
+**O que muda.**
+
+1. O registro do pedido aprovado é a tentativa do objetivo (`GoalAttempt.acaoAprovada`), que agora guarda também o ID do
+   pedido (`pedidoId`). Não há tabela nova: o que rodou, a saída e a hora já estavam ali.
+2. Ao despachar a etapa, o `GoalExecutionLoop` entrega ao turno as chamadas já aprovadas dela que deram certo e cujo
+   resultado ainda vale (`ChannelContext.acoesJaAprovadas`).
+3. Antes de criar um pedido, o `AgentLoop` consulta essa lista, na chamada nativa e no protocolo JSON. A chamada idêntica
+   recebe o resultado guardado, com a data e a hora em que rodou, e conta no mesmo limite de repetições do TOOL-DEDUP.
+4. O juiz do passo recebe o que a etapa executou antes de parar no pedido e a própria ação aprovada, com a saída
+   (`GoalExecutionLoop.fatosDaEtapa`). Ele via só o turno depois da pausa. Na primeira rodada real desta correção, a
+   etapa usou o resultado sem repetir o comando e respondeu "98.0", o valor certo; o juiz recusou porque "nenhuma
+   ferramenta foi chamada", o replano reescreveu o script e a resposta final saiu errada (18.75).
+
+**Quando o resultado guardado deixa de valer.** Quando algo registrado depois dele pode ter mudado o que o comando
+encontra (`podeMudarOAmbiente`): arquivo gravado, outro comando aprovado, comando que rodou sem pedir. Vale para o turno
+atual e para os anteriores, inclusive o que parou em outra aprovação, que passou a gravar o histórico das suas chamadas.
+Aí a repetição é uma chamada nova, com o seu próprio pedido. Uma exceção evita que dois comandos se alternem sem fim: se
+o comando já foi aprovado de novo e devolveu a mesma saída, daí em diante só arquivo gravado ou movido o libera.
+
+**O que não muda.** Nenhum comando roda sem aprovação: o que se devolve é um resultado, nunca uma execução. A aprovação
+continua valendo para uma chamada. Ação que falhou não entra na memória: corrigir e rodar de novo segue possível, e o
+limite de replanos do objetivo encerra a repetição sem saída. Outra etapa, outro plano e turno fora de objetivo: como
+antes.
+
+**Limitações declaradas.** (a) O que muda fora do NewClaw entre a aprovação e a repetição não é observado; por isso a
+mensagem ao modelo traz a hora e afirma só que nada *registrado* mudou. Uma etapa que precise do mesmo comando duas vezes
+de propósito, sem nada entre elas, recebe o primeiro resultado, como já acontecia em DEVELOPER. (b) Dois comandos que se
+alternam com saídas sempre diferentes continuam pedindo, porque cada resposta é informação nova.
+
+**Rodadas reais (23/12/2026, modelo local, modo SAFE).** O objetivo do incidente foi retomado do próprio banco, com o
+pedido pendente, 3 vezes em cada versão. O roteiro parava no 5º pedido ou aos 420 s; 4 das 6 rodadas pararam aí:
+
+| | Mesmo pedido repetido na mesma etapa, sem nada mudar | Objetivo terminou com a resposta certa |
+|---|---|---|
+| Antes | 2 de 3 (o comando devolveu `TOTAL 98.0` de 3 a 4 vezes) | 0 de 3 |
+| Depois | 0 de 3 (`[PEDIDO-JA-APROVADO]` atuou nas 3; o único pedido repetido na mesma etapa veio depois de o script ser editado, e o total mudou de 0.00 para 98.00) | 0 de 3 |
+
+O ciclo de pedidos acabou, mas esta emenda **não** faz esse objetivo terminar. Ele já chega com `retryBudget=0` e com uma
+etapa cujo texto pede "ler o arquivo" enquanto o modelo entrega o total: o juiz recusa pelo desencontro e o replano
+recomeça o trabalho, com pedidos novos em planos novos. Em duas rodadas com o pedido feito do zero, o objetivo terminou
+sem pedido repetido, mas com o total errado, porque o modelo reescreveu o cálculo do script.
+
+**Cobertura:** `S556` (37 asserções; 24 mutações, todas reprovadas pelo teste).
