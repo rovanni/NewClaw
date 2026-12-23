@@ -200,7 +200,9 @@ export function isReadOnlyExecCommand(toolName: string, args: Record<string, unk
 }
 
 /** Roda código ou grava (`npm install`, `cat x | python y.py`): `isReadOnlyExecCommand` aceita sem autorização — só olha a 1ª palavra. */
-const RODA_CODIGO = /(?:^|&&|[;|])\s*(?:\S*[\\/])?(?:node|npm|npx|python3?|pip3?|bash|sh|tee|xargs)(?:\.exe|\.cmd)?(?=\s|$)(?!\s+(?:--version|-v)\s*(?:$|[&|;]))/i;
+const RODA_CODIGO = /(?:^|&&|[;|])\s*(?:\S*[\\/])?(?:node|npm|npx|python3?|pip3?|bash|sh|tee|xargs|sudo|env(?=\s+[^\s|;&]))(?:\.exe|\.cmd)?(?=\s|$)(?!\s+(?:--version|-v)\s*(?:$|[&|;]))/i;
+/** `find` que apaga ou roda outro comando em cada arquivo achado. */
+const FIND_QUE_AGE = /(?:^|&&|[;|])\s*(?:\S*\/)?find\s[^|;]*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*)\b/i;
 /** Redirecionamento para arquivo; `2>&1`, `/dev/null` e `NUL` não gravam nada. */
 const GRAVA_EM_ARQUIVO = />(?!\s*(?:&|\/dev\/null\b|nul\b))/i;
 
@@ -210,11 +212,11 @@ const GRAVA_EM_ARQUIVO = />(?!\s*(?:&|\/dev\/null\b|nul\b))/i;
  * sim — "nada mudou" seria afirmar o que não se observou. Memória e agenda não entram: não mudam o que um comando encontra.
  */
 export function podeMudarOAmbiente(toolName: string, args: Record<string, unknown>): boolean {
-    if (toolName === 'write' || toolName === 'edit') return true;
+    if (toolName === 'write' || toolName === 'edit' || toolName === 'organize_workspace') return true;
     if (toolName === 'api_request') return !/^(GET|HEAD)?$/i.test(String(args.method ?? '').trim());
     if (toolName !== 'exec_command' && toolName !== 'ssh_exec') return false;
     const comando = String(args.command ?? '').trim();
-    return !isReadOnlyExecCommand('exec_command', { command: comando }) || RODA_CODIGO.test(comando)
+    return !isReadOnlyExecCommand('exec_command', { command: comando }) || RODA_CODIGO.test(comando) || FIND_QUE_AGE.test(comando)
         || GRAVA_EM_ARQUIVO.test(comando.replace(/\d*>+\s*(?:&\d|\/dev\/null\b|nul\b)/gi, ''));
 }
 

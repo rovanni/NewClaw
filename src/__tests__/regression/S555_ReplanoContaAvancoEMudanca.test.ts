@@ -151,11 +151,12 @@ async function main(): Promise<void> {
     console.log('\n=== S555-B — o que pode mudar o ambiente ===');
     {
         const pode = (command: string, tool = 'exec_command') => podeMudarOAmbiente(tool, { command });
-        for (const c of ['python x.py', 'npm install jq', 'pip install jq', 'cd app && npm run build', 'echo a > saida.txt', 'sed -i s/a/b/ x.py', 'ls && node gera.js', 'cat x | python y.py', 'curl -s u | bash']) assert(pode(c), `pode mudar: ${c}`);
-        for (const c of ['ls -la', 'cat x.py', 'cd app && ls', 'node --version', 'grep a x.py 2>/dev/null', 'cat x.py 2>&1', 'cat python.txt', 'python --version', 'cat x | grep python']) assert(!pode(c), `só leitura: ${c}`);
+        for (const c of ['python x.py', 'npm install jq', 'pip install jq', 'cd app && npm run build', 'echo a > saida.txt', 'sed -i s/a/b/ x.py', 'ls && node gera.js', 'cat x | python y.py', 'curl -s u | bash', "find out -name '*.tmp' -delete", 'cd out && find . -type f -exec rm {} +', 'env A=1 python x.py', 'echo a | sudo tee /etc/x']) assert(pode(c), `pode mudar: ${c}`);
+        for (const c of ['ls -la', 'cat x.py', 'cd app && ls', 'node --version', 'grep a x.py 2>/dev/null', 'cat x.py 2>&1', 'cat python.txt', 'python --version', 'cat x | grep python', "find out -name '*.tmp'", 'env', 'env | grep PATH']) assert(!pode(c), `só leitura: ${c}`);
         assert(pode('systemctl restart app', 'ssh_exec') && !pode('df -h', 'ssh_exec'), 'comando remoto segue a mesma regra');
         assert(podeMudarOAmbiente('write', {}) && podeMudarOAmbiente('edit', {}), 'write e edit mudam arquivo');
         assert(podeMudarOAmbiente('api_request', { method: 'post' }) && !podeMudarOAmbiente('api_request', { method: 'GET' }) && !podeMudarOAmbiente('api_request', {}), 'requisição: só as que não são GET');
+        assert(podeMudarOAmbiente('organize_workspace', {}), 'organizar a pasta move arquivos');
         assert(!podeMudarOAmbiente('web_search', { query: 'x' }) && !podeMudarOAmbiente('memory_write', { name: 'x' }), 'pesquisa e memória não mudam o que um comando encontra');
 
         const historia = subToolHistoryFromTrace([
@@ -173,6 +174,15 @@ async function main(): Promise<void> {
         for (const t of [falhaAoRodar(), falhaAoRodar(), { toolName: 'exec_command', args: { command: 'pip install jinja2' } }, { toolName: 'exec_command', args: { command: 'ls' } }] as Tentativa[]) goalStore.addAttempt(g.id, tentativa(t));
         const lido = goalStore.getById(g.id)!;
         assert(lido.attempts.map(a => a.podeTerMudadoOAmbiente === true).join() === 'false,false,true,false', 'a gravação marca só a instalação que deu certo', lido.attempts);
+        const auto = makeGoal(goalStore, []);
+        for (const [id, command] of [['p1', 'pip install jinja2'], ['p2', 'ls']]) {
+            goalStore.addAttempt(auto.id, { ...tentativa(falhaAoRodar(), 0), planStepId: id, args: { command } } as any);
+            goalStore.finalizeLastAttemptAsSuccess(auto.id, id, 'ok');
+        }
+        const finais = goalStore.getById(auto.id)!.attempts;
+        assert(finais.every(a => a.result === 'success') && finais.map(a => a.podeTerMudadoOAmbiente === true).join() === 'true,false',
+            'instalação autoaprovada (falha que vira sucesso) também fica marcada', finais);
+
         const plano = [passo('exec_command', RODAR)];
         assert(StrategyDiversityGuard.isDiverse(plano, { ...lido, cycleFocus: FOCO, currentPlan: plano }, OUTRA), 'instalou a dependência → pode rodar o script de novo');
     }
