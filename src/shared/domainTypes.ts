@@ -235,6 +235,8 @@ export interface SubToolExecution {
     status: SubToolStatus;
     error?: string;
     argumentosRecusados?: true;
+    /** Deu certo e pode ter mudado o que outra chamada encontra (`podeMudarOAmbiente`). Ausente = não, ou registro antigo. */
+    podeTerMudadoOAmbiente?: true;
 }
 
 export interface GoalAttempt {
@@ -319,6 +321,12 @@ export interface GoalAttempt {
      * `producedArtifactPaths`, que decide qual arquivo ENVIAR (um script auxiliar gravado competiria com a entrega).
      */
     subToolWrites?: string[];
+    /**
+     * Esta tentativa de tool direta deu certo e pode ter mudado o que outra chamada encontra (`podeMudarOAmbiente`): repetir
+     * depois dela um comando que falhou não é a mesma tentativa. Gravado por `GoalStore.addAttempt`. Ausente = não, ou
+     * registro anterior a 23/12/2026.
+     */
+    podeTerMudadoOAmbiente?: true;
     /**
      * ADR-028 — o que este attempt mudou nos dados do usuário (`ToolResult.alteracao`, pelo nome), inclusive quando a
      * resposta do passo foi bloqueada. A mensagem final do objetivo lista todos (`GoalExecutionLoop.buildResult`).

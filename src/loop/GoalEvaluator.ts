@@ -20,6 +20,7 @@ import { permissionRegistry } from '../core/PermissionRegistry';
 import { resolveInstallCommand } from './planning/resolveInstallCommand';
 import { extractMissingExecutable } from './planning/extractMissingExecutable';
 import { computeToolInputKey } from './planning/computeToolInputKey';
+import { tentativaMudouOAmbiente } from '../shared/StrategyDiversityGuard';
 import { ECONNRESET_PATTERN, ETIMEDOUT_PATTERN, TIMEOUT_PATTERN, NETWORK_PATTERN, RATE_LIMIT_PATTERN, HTTP_429_PATTERN, combineRegExp } from '../shared/transientErrorPatterns';
 
 const log = createLogger('GoalEvaluator');
@@ -465,10 +466,14 @@ export class GoalEvaluator {
      * cosméticas do mesmo `send_document` (legenda diferente, mesmo `file_path`) escapem do
      * dedup por terem JSON diferente, o mesmo padrão de bug que `computeToolInputKey` já
      * corrigiu na camada de `AgentLoop` (ver S90).
+     *
+     * Falha anterior a uma mudança no ambiente (arquivo corrigido, dependência instalada) não conta: rodar de novo depois da
+     * correção é outra tentativa.
      */
     private hasIdenticalFailedAttempt(goal: Goal, planStep: PlanStep, toolName: string): boolean {
         const currentKey = computeToolInputKey(toolName, planStep.toolArgs ?? {});
-        return goal.attempts.some(a =>
+        const ultimaMudanca = goal.attempts.findLastIndex(tentativaMudouOAmbiente);
+        return goal.attempts.slice(ultimaMudanca + 1).some(a =>
             a.planStepId === planStep.id &&
             a.toolName === toolName &&
             a.result === 'failure' &&

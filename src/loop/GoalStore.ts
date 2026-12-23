@@ -9,9 +9,14 @@
  */
 
 import { createLogger } from '../shared/AppLogger';
+import { podeMudarOAmbiente } from '../tools/exec_command';
 import { Goal, GoalStatus, GoalBlocker, GoalAttempt, PlanStep, SuccessCriterion } from './GoalTypes';
 
 const log = createLogger('GoalStore');
+
+/** Vale na gravação e na correção posterior: a ação autoaprovada entra como `failure` e só depois vira `success`. */
+const marcarMudanca = (a: GoalAttempt): GoalAttempt =>
+    a.result !== 'failure' && podeMudarOAmbiente(a.toolName, a.args ?? {}) ? { ...a, podeTerMudadoOAmbiente: true } : a;
 
 type SqliteDb = {
     prepare(sql: string): {
@@ -501,7 +506,7 @@ export class GoalStore {
         this.db.transaction(() => {
             const goal = this.getById(goalId);
             if (!goal) return;
-            const attempts = [...goal.attempts, attempt];
+            const attempts = [...goal.attempts, marcarMudanca(attempt)];
             // Sprint 0.11 (achado do Laboratório Cognitivo, newclaw-cortex/C1.5): `goals.confidence`
             // era gravado só em create() (GOAL_LIMITS.INITIAL_CONFIDENCE, sempre 0.85) e nunca mais
             // atualizado — nenhum dos ~35 call sites de update()/setStatus() em GoalExecutionLoop
@@ -587,7 +592,7 @@ export class GoalStore {
                 predicate(a)
             );
             if (realIdx === -1) return;
-            const attempts = goal.attempts.map((a, i) => i === realIdx ? { ...a, ...patch } : a);
+            const attempts = goal.attempts.map((a, i) => i === realIdx ? marcarMudanca({ ...a, ...patch }) : a);
             this.update(goalId, { attempts });
             log.info(`[GoalStore] goal=${goalId} attempt updated: step=${planStepId} attemptId=${attempts[realIdx].id} patch=${JSON.stringify(patch)}`);
         })();

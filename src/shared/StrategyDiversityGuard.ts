@@ -19,7 +19,7 @@
  */
 
 import { createLogger } from './AppLogger';
-import { Goal, PlanStep } from './domainTypes';
+import { Goal, GoalAttempt, PlanStep, SubToolExecution } from './domainTypes';
 import { computeToolInputKey } from './computeToolInputKey';
 
 const log = createLogger('StrategyDiversityGuard');
@@ -60,6 +60,42 @@ function replanoPorRecusa(goal: Goal): boolean {
     const geracao = goal.planGeneration ?? 0;
     const ultima = goal.attempts.findLast(a => a.planGeneration === undefined || a.planGeneration === geracao);
     return ultima !== undefined && !rodou(ultima);
+}
+
+/** `write`/`edit` pelo nome: registros anteriores à marca também dizem que o arquivo mudou. */
+const subchamadaMudouOAmbiente = (s: SubToolExecution): boolean =>
+    s.status === 'ok' && (s.podeTerMudadoOAmbiente === true || s.tool === 'write' || s.tool === 'edit');
+
+/**
+ * Depois desta tentativa, um comando que falhou antes pode encontrar outra coisa (arquivo corrigido, dependência instalada)?
+ * Etapa do agente que falhou sem histórico gravado ainda informa os arquivos que escreveu (`subToolWrites`).
+ */
+export function tentativaMudouOAmbiente(a: GoalAttempt): boolean {
+    if (a.toolName !== 'agentloop') {
+        return rodou(a) && a.result !== 'failure' && (a.podeTerMudadoOAmbiente === true || a.toolName === 'write' || a.toolName === 'edit');
+    }
+    return a.subToolHistory?.some(subchamadaMudouOAmbiente) || (a.subToolWrites?.length ?? 0) > 0;
+}
+
+/** Ferramentas que acertaram e que falharam nesta tentativa. Tool direta com resultado `partial` rodou: a falha não foi dela. */
+function ferramentasDaTentativa(a: GoalAttempt): { acertaram: Set<string>; falharam: Set<string> } {
+    if (a.toolName !== 'agentloop') {
+        const ela = new Set(a.toolName ? [a.toolName] : []);
+        return a.result === 'failure' ? { acertaram: new Set(), falharam: ela } : { acertaram: ela, falharam: new Set() };
+    }
+    if (a.subToolHistory?.length) {
+        const com = (status: SubToolExecution['status']): Set<string> => new Set(a.subToolHistory!
+            .filter(s => s.status === status && !s.argumentosRecusados && s.tool !== 'agentloop').map(s => s.tool));
+        return { acertaram: com('ok'), falharam: com('error') };
+    }
+    // Registro sem histórico: mais chamadas do que falhas prova ao menos um acerto (a ordem não importa aqui).
+    const quantas = (nomes: string[], tool: string): number => nomes.filter(n => n === tool).length;
+    const falhas = (a.subToolFailures ?? []).map(f => f.tool).filter(t => t && t !== 'agentloop');
+    const chamadas = a.subToolFailures ? (a.subToolCalls ?? []).filter(t => t && t !== 'agentloop') : [];
+    return {
+        acertaram: new Set(chamadas.filter(t => quantas(chamadas, t) > quantas(falhas, t))),
+        falharam: new Set(falhas),
+    };
 }
 
 export class StrategyDiversityGuard {
@@ -118,27 +154,22 @@ export class StrategyDiversityGuard {
     }
 
     /**
-     * Identifica tools que falharam em ≥2 tentativas para este goal
-     * (inclui subToolFailures de steps agentloop, exceto recusas ADR-047).
+     * Tools que falharam em ≥2 tentativas seguidas deste goal sem NENHUM acerto no meio (inclui as etapas do agente; recusa de
+     * argumento não conta, ADR-047). Quem acertou na mesma etapa em que falhou está funcionando: o problema é a chamada, não a
+     * ferramenta — `summarizeRepeatedToolFailures` responde por ela. Contar só as falhas marcava como esgotado o
+     * `exec_command` com dezenas de acertos, e o passo forçado mandava não usá-lo.
      */
     static extractExhaustedTools(goal: Goal): string[] {
-        const failCounts = new Map<string, number>();
+        const seguidas = new Map<string, number>();
         for (const attempt of goal.attempts) {
-            // ADR-047: recusa de argumento não é falha da ferramenta.
             if (!rodou(attempt)) continue;
-            if (attempt.result === 'failure' && attempt.toolName && attempt.toolName !== 'agentloop') {
-                failCounts.set(attempt.toolName, (failCounts.get(attempt.toolName) ?? 0) + 1);
-            }
-            if (attempt.subToolFailures && attempt.subToolFailures.length > 0) {
-                const seenInAttempt = new Set<string>();
-                for (const sub of attempt.subToolFailures) {
-                    if (!sub.tool || sub.tool === 'agentloop' || seenInAttempt.has(sub.tool)) continue;
-                    seenInAttempt.add(sub.tool);
-                    failCounts.set(sub.tool, (failCounts.get(sub.tool) ?? 0) + 1);
-                }
+            const { acertaram, falharam } = ferramentasDaTentativa(attempt);
+            for (const tool of acertaram) seguidas.delete(tool);
+            for (const tool of falharam) {
+                if (!acertaram.has(tool)) seguidas.set(tool, (seguidas.get(tool) ?? 0) + 1);
             }
         }
-        return Array.from(failCounts.entries())
+        return Array.from(seguidas.entries())
             .filter(([, count]) => count >= 2)
             .map(([tool]) => tool);
     }
@@ -151,18 +182,23 @@ export class StrategyDiversityGuard {
      * - Ignora tentativas com `argumentosRecusados` (nada executou) e entradas `incomplete` (sem resultado).
      * - Quando `attempt.subToolHistory` existir, usa a ordem cronológica exata por `seq`;
      *   em registros legados sem `subToolHistory`, mantém o fallback conservador por ferramenta.
+     *
+     * `falhasSemMudanca` é quantas dessas falhas vieram depois da última mudança no ambiente: corrigir o arquivo e rodar o
+     * mesmo comando é outra tentativa. `consecutiveFailures` segue sendo o fato inteiro.
      */
     static summarizeRepeatedToolFailures(
         goal: Goal,
         threshold = 2,
-    ): Array<{ tool: string; inputKey?: string; consecutiveFailures: number; lastError?: string }> {
-        const streaks = new Map<string, { tool: string; consecutiveFailures: number; lastError?: string }>();
+    ): Array<{ tool: string; inputKey?: string; consecutiveFailures: number; falhasSemMudanca: number; lastError?: string }> {
+        const streaks = new Map<string, { tool: string; consecutiveFailures: number; falhasSemMudanca: number; lastError?: string }>();
+        const ambienteMudou = (): void => { for (const s of streaks.values()) s.falhasSemMudanca = 0; };
         const inc = (key: string, tool: string, err?: string) => {
             if (!tool || tool === 'agentloop' || !key) return;
-            const prev = streaks.get(key) ?? { tool, consecutiveFailures: 0 };
+            const prev = streaks.get(key) ?? { tool, consecutiveFailures: 0, falhasSemMudanca: 0 };
             streaks.set(key, {
                 tool,
                 consecutiveFailures: prev.consecutiveFailures + 1,
+                falhasSemMudanca: prev.falhasSemMudanca + 1,
                 lastError: err ?? prev.lastError,
             });
         };
@@ -177,6 +213,7 @@ export class StrategyDiversityGuard {
                 } else if (attempt.result === 'failure') {
                     inc(key, attempt.toolName, attempt.error);
                 }
+                if (tentativaMudouOAmbiente(attempt)) ambienteMudou();
                 continue;
             }
 
@@ -187,6 +224,7 @@ export class StrategyDiversityGuard {
                     if (sub.status === 'incomplete') continue;
                     if (sub.status === 'ok') {
                         streaks.delete(sub.inputKey);
+                        if (subchamadaMudouOAmbiente(sub)) ambienteMudou();
                     } else if (sub.status === 'error') {
                         inc(sub.inputKey, sub.tool, sub.error);
                     }
@@ -227,6 +265,8 @@ export class StrategyDiversityGuard {
                     }
                 }
             }
+            // Sem histórico não há ordem entre a escrita e as falhas desta etapa; as das anteriores vieram antes dela.
+            if (tentativaMudouOAmbiente(attempt)) ambienteMudou();
         }
 
         return Array.from(streaks.entries())
@@ -235,6 +275,7 @@ export class StrategyDiversityGuard {
                 tool: info.tool,
                 ...(inputKey.startsWith('legacy:') ? {} : { inputKey }),
                 consecutiveFailures: info.consecutiveFailures,
+                falhasSemMudanca: info.falhasSemMudanca,
                 lastError: info.lastError,
             }))
             .sort((a, b) => b.consecutiveFailures - a.consecutiveFailures);
@@ -242,12 +283,12 @@ export class StrategyDiversityGuard {
 
     /**
      * Retorna o conjunto de assinaturas concretas (`inputKey`) que atingiram >= threshold
-     * falhas consecutivas sem sucesso intermediário neste goal.
+     * falhas consecutivas neste goal sem sucesso intermediário e sem nada mudar no ambiente entre elas.
      */
     static extractExhaustedCallKeys(goal: Goal, threshold = 2): Set<string> {
         const keys = new Set<string>();
         for (const item of StrategyDiversityGuard.summarizeRepeatedToolFailures(goal, threshold)) {
-            if (item.inputKey) keys.add(item.inputKey);
+            if (item.inputKey && item.falhasSemMudanca >= threshold) keys.add(item.inputKey);
         }
         return keys;
     }
@@ -282,21 +323,31 @@ export class StrategyDiversityGuard {
      * especificamente para evitar o timeout anterior, e este guard descartou o plano por
      * structurally_identical=true, forçando um step genérico em vez do pivot que já resolvia
      * o problema.
+     *
+     * `podeMudar` diz se um passo do plano pode mudar o ambiente: a chamada esgotada que vem DEPOIS dele é a correção sendo
+     * testada, não a repetição. E correção escrita que este goal ainda não tentou (`write`/`edit` com outro conteúdo) é plano
+     * novo mesmo com a mesma sequência e a mesma estratégia ("corrigir o script e rodar").
      */
-    static isDiverse(newPlan: PlanStep[], goal: Goal, newStrategy?: string): boolean {
+    static isDiverse(newPlan: PlanStep[], goal: Goal, newStrategy?: string, podeMudar: (s: PlanStep) => boolean = () => false): boolean {
         const newFp = StrategyDiversityGuard.fingerprint(newPlan);
         const usedFps = StrategyDiversityGuard.extractUsedFingerprints(goal);
 
         if (usedFps.includes(newFp)) {
+            const exhaustedKeys = StrategyDiversityGuard.extractExhaustedCallKeys(goal, 2);
+            const chamadaEsgotada = (s: PlanStep): boolean => !!s.toolName && s.toolName !== 'agentloop'
+                && exhaustedKeys.has(computeToolInputKey(s.toolName, s.toolArgs ?? {}));
+            const correcao = StrategyDiversityGuard.posicaoDaCorrecaoNova(newPlan, goal);
+            if (correcao >= 0 && correcao < newPlan.length - 1 && !newPlan.slice(0, correcao).some(chamadaEsgotada)) {
+                log.info(`[StrategyDiversityGuard] fingerprint repeated with a new file correction: goal=${goal.id} fingerprint="${newFp}" — allowing`);
+                return true;
+            }
             const prevStrategy = goal.cycleFocus ?? '';
             if (newStrategy && prevStrategy) {
                 const overlap = StrategyDiversityGuard.wordOverlap(newStrategy, prevStrategy);
                 if (overlap < 0.5) {
-                    const exhaustedKeys = StrategyDiversityGuard.extractExhaustedCallKeys(goal, 2);
-                    const repeatsExhaustedCall = newPlan.some(s =>
-                        s.toolName && s.toolName !== 'agentloop' &&
-                        exhaustedKeys.has(computeToolInputKey(s.toolName, s.toolArgs ?? {}))
-                    );
+                    const primeiraMudanca = newPlan.findIndex(podeMudar);
+                    const repeatsExhaustedCall = newPlan.some((s, i) =>
+                        (primeiraMudanca < 0 || i <= primeiraMudanca) && chamadaEsgotada(s));
                     if (repeatsExhaustedCall) {
                         log.warn(
                             `[StrategyDiversityGuard] repeated exhausted call blocked despite strategy rewrite: goal=${goal.id}` +
@@ -320,6 +371,15 @@ export class StrategyDiversityGuard {
         return true;
     }
 
+    /** Posição do primeiro passo que grava um arquivo com um conteúdo que este goal ainda não gravou; -1 se não há. */
+    private static posicaoDaCorrecaoNova(plano: PlanStep[], goal: Goal): number {
+        const jaGravou = new Set(goal.attempts.flatMap(a => [
+            computeToolInputKey(a.toolName, a.args ?? {}), ...(a.subToolHistory ?? []).map(s => s.inputKey),
+        ]));
+        return plano.findIndex(s => (s.toolName === 'write' || s.toolName === 'edit')
+            && Object.keys(s.toolArgs ?? {}).length > 0 && !jaGravou.has(computeToolInputKey(s.toolName, s.toolArgs ?? {})));
+    }
+
     /**
      * Gera o bloco de constraints de diversidade para injeção no prompt de replan.
      */
@@ -332,6 +392,7 @@ export class StrategyDiversityGuard {
             return { forbiddenFingerprints, exhaustedTools, promptBlock: '' };
         }
 
+        const repetidas = StrategyDiversityGuard.summarizeRepeatedToolFailures(goal, 2);
         const lines: string[] = [];
         lines.push('⚠️  RESTRIÇÕES DE DIVERSIDADE — leia antes de planejar:');
 
@@ -344,9 +405,7 @@ export class StrategyDiversityGuard {
         }
 
         if (exhaustedTools.length > 0) {
-            const repeatedByTool = new Map(
-                StrategyDiversityGuard.summarizeRepeatedToolFailures(goal, 2).map(r => [r.tool, r]),
-            );
+            const repeatedByTool = new Map(repetidas.map(r => [r.tool, r]));
             lines.push('');
             lines.push('TOOLS QUE FALHARAM AO RODAR ≥2x NESTE GOAL:');
             const formatted = exhaustedTools.map(tool => {
@@ -358,9 +417,20 @@ export class StrategyDiversityGuard {
             lines.push(`  ${formatted.join('; ')}`);
         }
 
+        // A ferramenta funciona; o que se repete é esta chamada. Sem dizer qual, o planejador só descobriria no descarte.
+        const chamadas = repetidas.filter(r => r.inputKey && r.falhasSemMudanca >= 2 && !exhaustedTools.includes(r.tool));
+        if (chamadas.length > 0) {
+            lines.push('');
+            lines.push('MESMA CHAMADA QUE FALHOU ≥2x SEGUIDAS SEM NADA MUDAR ENTRE ELAS:');
+            for (const r of chamadas) {
+                const qual = r.inputKey!.startsWith(`${r.tool}:h:`) ? `${r.tool} (argumentos longos)` : r.inputKey!;
+                lines.push(`  ✗ ${qual} — ${r.falhasSemMudanca}x${r.lastError ? `, último erro: ${r.lastError.slice(0, 100)}` : ''}`);
+            }
+        }
+
         lines.push('');
         // Regra real, não conselho: GoalExecutionLoop descarta o plano repetido (`isDiverse`).
-        lines.push('REGRA: o novo plano DEVE ter uma sequência de tools DIFERENTE de todas listadas acima.');
+        lines.push('REGRA: o novo plano DEVE ter uma sequência de tools DIFERENTE de todas listadas acima. Exceção: corrigir um arquivo (write/edit com conteúdo novo) e rodar de novo o que dependia dele.');
 
         return {
             forbiddenFingerprints,

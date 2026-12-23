@@ -60,6 +60,7 @@ import { resolvePath, commandExists } from '../utils/crossPlatform';
 import { ensureDeliverySuccessCriteria, ensureResponseContractCriterion, AUTO_DELIVERY_CRITERION_IDS, trackPromisedDeliveryTools, detectAbandonedDeliveryTools, ensureDeliveryNotAbandonedCriterion, findResponseContractGap } from './planning/ensureDeliverySuccessCriteria';
 import type { IntentCategory, SubToolExecution } from '../shared/domainTypes';
 import { computeToolInputKey } from '../shared/computeToolInputKey';
+import { podeMudarOAmbiente } from '../tools/exec_command';
 import { resolveInstallCommand } from './planning/resolveInstallCommand';
 import { inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
 import { MIN_DELIVERABLE_SIZE, resolveArtifactPathFromEvidence } from './planning/artifactContract';
@@ -239,6 +240,7 @@ export function subToolHistoryFromTrace(
 ): SubToolExecution[] {
     const out: SubToolExecution[] = [];
     const pendingByTool = new Map<string, SubToolExecution[]>();
+    const mudariam = new Set<SubToolExecution>();
     let seq = 0;
 
     for (const s of steps) {
@@ -253,6 +255,7 @@ export function subToolHistoryFromTrace(
                 status: 'incomplete',
             };
             out.push(entry);
+            if (podeMudarOAmbiente(tool, s.data?.input ?? {})) mudariam.add(entry);
             const queue = pendingByTool.get(tool) ?? [];
             queue.push(entry);
             pendingByTool.set(tool, queue);
@@ -265,6 +268,7 @@ export function subToolHistoryFromTrace(
             const entry = queue?.shift();
             if (!entry) continue;
             entry.status = s.data?.success === true ? 'ok' : 'error';
+            if (entry.status === 'ok' && mudariam.has(entry)) entry.podeTerMudadoOAmbiente = true;
             const raw = s.data?.error;
             if (typeof raw === 'string' && raw.trim()) {
                 entry.error = raw.slice(0, SUB_TOOL_ERROR_LIMIT);
@@ -878,7 +882,8 @@ export class GoalExecutionLoop {
         // injetadas no prompt e gerar um fingerprint idêntico ao de um plano que já falhou.
         // Nesse caso, substituímos por um step agentloop com instrução explícita de abordagem nova
         // em vez de executar silenciosamente um plano que com certeza vai falhar de novo.
-        if (!StrategyDiversityGuard.isDiverse(rawPlan, goal, planResult.strategy)) {
+        const podeMudar = (s: PlanStep): boolean => !s.toolName || podeMudarOAmbiente(s.toolName, s.toolArgs ?? {});
+        if (!StrategyDiversityGuard.isDiverse(rawPlan, goal, planResult.strategy, podeMudar)) {
             const violationFp = StrategyDiversityGuard.fingerprint(rawPlan);
             log.warn(
                 `[DIVERSITY-VIOLATION] goal=${goal.id} cycle=${cycleNumber}` +
@@ -4784,20 +4789,25 @@ export class GoalExecutionLoop {
      * Assinatura estrutural objetiva de progresso (zero hash de saída textual livre e zero
      * dependência de `step.id` mutável em `progressModel.components`).
      * Captura entregas, artefatos verificados, escritas em disco, mutações ADR-028,
-     * marcos e critérios satisfeitos.
+     * marcos, critérios satisfeitos e chamadas DISTINTAS que deram certo: num objetivo de consulta, o avanço é a informação
+     * nova, e ela não deixa arquivo. Repetir a mesma chamada não conta, mesmo que a saída varie.
      */
     static assinaturaDeProgresso(goal: Goal, _state: GoalExecutionState, sentArtifacts: Set<string>): string {
         const sent = sentArtifacts.size;
         const produced = new Set(GoalExecutionLoop.producedArtifactPaths(goal.attempts)).size;
         const writes = new Set(goal.attempts.flatMap(a => a.subToolWrites ?? [])).size;
         const alteracoes = new Set(goal.attempts.flatMap(a => a.alteracoes ?? [])).size;
+        const chamadasComExito = new Set(goal.attempts.flatMap(a => [
+            ...(a.result === 'success' && a.toolName !== 'agentloop' ? [computeToolInputKey(a.toolName, a.args ?? {})] : []),
+            ...(a.subToolHistory ?? []).filter(s => s.status === 'ok').map(s => s.inputKey),
+        ])).size;
         const milestone = goal.currentMilestoneIndex ?? 0;
         const criteriaMet = (goal.successCriteria ?? [])
             .filter(c => c.status === 'met')
             .map(c => c.id)
             .sort()
             .join(',');
-        return `${sent}|${produced}|${writes}|${alteracoes}|${milestone}|${criteriaMet}`;
+        return `${sent}|${produced}|${writes}|${alteracoes}|${chamadasComExito}|${milestone}|${criteriaMet}`;
     }
 
     private avaliarStallNoReplano(
