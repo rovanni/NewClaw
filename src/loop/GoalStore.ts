@@ -9,6 +9,7 @@
  */
 
 import { createLogger } from '../shared/AppLogger';
+import { podeMudarOAmbiente } from '../tools/exec_command';
 import { Goal, GoalStatus, GoalBlocker, GoalAttempt, PlanStep, SuccessCriterion } from './GoalTypes';
 
 const log = createLogger('GoalStore');
@@ -501,7 +502,8 @@ export class GoalStore {
         this.db.transaction(() => {
             const goal = this.getById(goalId);
             if (!goal) return;
-            const attempts = [...goal.attempts, attempt];
+            const mudou = attempt.result !== 'failure' && podeMudarOAmbiente(attempt.toolName, attempt.args ?? {});
+            const attempts = [...goal.attempts, mudou ? { ...attempt, podeTerMudadoOAmbiente: true as const } : attempt];
             // Sprint 0.11 (achado do Laboratório Cognitivo, newclaw-cortex/C1.5): `goals.confidence`
             // era gravado só em create() (GOAL_LIMITS.INITIAL_CONFIDENCE, sempre 0.85) e nunca mais
             // atualizado — nenhum dos ~35 call sites de update()/setStatus() em GoalExecutionLoop
