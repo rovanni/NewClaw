@@ -78,6 +78,19 @@ export interface WorkflowStepResult {
     alteracao?: string;
     /** ADR-047: o despacho recusou os argumentos da ação aprovada; a ferramenta não rodou (ToolResult.argumentosRecusados). */
     argumentosRecusados?: true;
+    /**
+     * ADR-005 §8: a chamada aprovada que rodou — ferramenta e argumentos da transação. Presente quando a aprovação
+     * chegou ao despacho (a ferramenta rodou, falhou ou teve os argumentos recusados); ausente na recusa da pessoa e na
+     * exceção. A etapa do agente que pediu a aprovação precisa saber O QUE
+     * rodou, não só a saída: a transação é apagada logo depois da execução.
+     */
+    acao?: AcaoAprovada;
+}
+
+/** ADR-005 §8: a chamada que a pessoa aprovou e o WorkflowEngine executou. */
+export interface AcaoAprovada {
+    tool: string;
+    args: Record<string, unknown>;
 }
 
 /**

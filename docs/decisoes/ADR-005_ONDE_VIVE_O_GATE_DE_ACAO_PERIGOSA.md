@@ -165,3 +165,48 @@ O predicado ganhou uma segunda pergunta, anterior ao modo: a ferramenta declara,
 (`ToolExecutor.confirmacaoDoDono`). Se apaga, pede confirmação **inclusive em DEVELOPER e GOD** — decisão da operadora, depois
 que o agente apagou e mesclou nós da memória sem perguntar, em GOD. O ponto único continua o mesmo. Detalhes, riscos e
 pendências em `ADR-028_MEMORIA_APAGAR_SO_COM_CONFIRMACAO.md`.
+
+## 8. Emenda de 19/12/2026 — aprovação dentro de uma etapa do agente não pede de novo
+
+**Achado (validação real do PR #117, modo SAFE, instância isolada).** Pergunta: quanto rendem R$ 951,63 por mês por
+40 anos na Selic. Plano: busca da taxa, `write` do script, etapa do agente "executar o script via `exec_command`", etapa
+do agente "com o resultado do step_3 … apresentar a resposta final". A pessoa aprovou o comando no step_3 e recebeu o
+**mesmo** pedido mais duas vezes; a etapa final terminou "concluída" com a saída crua do script. A aprovação vale para
+uma chamada — isso está certo e não muda. O defeito era o sistema produzir chamadas repetidas. Três causas, no código:
+
+1. **Nota de corte falsa.** A seção "resultados dos passos anteriores" (`secaoDoPlanoParaEtapa`) declarava "o resultado
+   completo não está mais disponível" sempre que a execução não tinha a saída inteira em memória — o caso de toda
+   retomada. A saída do step_3 (276 caracteres, inteira no registro) chegou assim à etapa seguinte. A nota agora sai só
+   quando o trecho guardado atingiu o limite do registro, a mesma regra que o juiz já usava (`resultadosParaOJuiz`).
+2. **A regra de ação observável exigia ferramenta mesmo com o dado pronto.** "apresentar" casa o padrão de ação
+   observável, e a regra dizia "chame obrigatoriamente uma ferramenta". As duas etapas que a receberam rodaram o script
+   de novo e pararam na aprovação; na rodada seguinte, a etapa final sem a regra só escreveu a resposta. A regra continua
+   exigindo dado real; resultado já obtido (passo anterior ou ação aprovada) conta como dado real.
+3. **A retomada concluía a etapa do agente com a saída da ação aprovada.** No passo de ferramenta (`toolName`), a ação
+   aprovada **é** o passo; na etapa do agente, é uma chamada no meio da etapa. Concluir a etapa com a saída crua pulava o
+   resto do trabalho dela. Agora `resumeGoal` registra a ação aprovada como fato da etapa (`GoalAttempt.acaoAprovada`,
+   com ferramenta, argumentos e saída, vindos da transação: `WorkflowStepResult.acao`) e a etapa roda de novo, vendo
+   esse fato num bloco próprio do prompt. Passo de ferramenta: inalterado.
+
+**Consequências para quem lê as tentativas** (revisão de código da emenda): a ação aprovada divide o `planStepId` com a
+etapa que a pediu, então (a) o juiz de conclusão lê a saída dela do registro, nunca a saída inteira guardada para o
+passo (que é a resposta da etapa); (b) os passos seguintes veem a resposta da etapa **e** a ação aprovada nela; (c) o
+juiz do passo rebaixa ou promove a tentativa da etapa, nunca a ação aprovada (`GoalStore.updateLastAttempt`); (d) o
+turno que parou para pedir a aprovação registra o que já tinha gravado (alterações de memória, arquivos), e a etapa, ao
+rodar de novo, vê isso para não repetir. A regra de dado real também passou a dizer que resultado que um passo
+posterior pode ter mudado não conta como dado pronto.
+
+**Custo:** uma chamada a mais do agente por aprovação dada dentro de uma etapa do agente (a etapa termina a própria
+tarefa). Em troca, deixam de existir o replano e os novos pedidos que a etapa concluída pela metade provocava.
+
+**Limitação declarada:** a etapa que roda de novo ainda pode, por decisão do modelo, pedir a mesma chamada — o prompt
+diz que ela já rodou, mas nada a impede. Repetir em silêncio a ação aprovada não foi considerado: a aprovação é de uma
+chamada, e repetir um comando pode não ser inócuo.
+
+**Cobertura:** `S543` (30 asserções; 13 mutações, uma por correção e pelo repasse da ação nos dois caminhos de aprovação, todas reprovadas pelo teste).
+
+**Fora desta emenda (registrado):** na mesma validação, a rodada "modo developer" pediu aprovação para um `exec_command`
+com `&&`. O predicado deixa esse comando passar em DEVELOPER; a instância estava em SAFE: o `OwnerProfileService` grava
+`safe` num banco novo e restaura o modo do banco no boot, por cima de `CAPABILITY_MODE` (o log mostra
+`initialized: mode=developer` e, em seguida, `mode_restored: safe`). O modo vale pelo banco (escolha do dono no painel);
+mudar essa precedência é decisão de segurança da operadora, não desta emenda.

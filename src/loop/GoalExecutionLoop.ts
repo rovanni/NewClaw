@@ -47,6 +47,7 @@ import type { SkillLearner } from './SkillLearner';
 import { MIN_ACOES_BEM_SUCEDIDAS, coletarSegredos, modoDeAprendizado, montarTrajetoria } from './aprendizadoDeSkills';
 import { permissionRegistry } from '../core/PermissionRegistry';
 import { WorkflowEngine } from './WorkflowEngine';
+import type { AcaoAprovada } from './WorkflowTypes';
 import { AuthorizationManager } from './AuthorizationManager';
 import { MemoryManager } from '../memory/MemoryManager';
 import { MultiLayerRetriever } from '../memory/MultiLayerRetriever';
@@ -129,6 +130,15 @@ function attemptOutputLimit(toolName: string | undefined): number {
     return nome === 'agentloop' || nome === 'send_audio'
         ? ATTEMPT_OUTPUT_DELIVERABLE_LIMIT
         : ATTEMPT_OUTPUT_EVIDENCE_LIMIT;
+}
+
+/**
+ * Quanto da saída de UMA tentativa o registro do goal guarda. A ação aprovada numa etapa do agente (ADR-005 §8) guarda o
+ * mesmo que uma etapa do agente: é o resultado que a etapa vai ler ao rodar de novo, e a saída inteira não sobrevive à
+ * retomada (`saidasCompletas` é de cada execução). Fonte única também para "o trecho guardado foi cortado?".
+ */
+function limiteGuardado(a: Pick<GoalAttempt, 'toolName' | 'acaoAprovada'>): number {
+    return a.acaoAprovada ? ATTEMPT_OUTPUT_DELIVERABLE_LIMIT : attemptOutputLimit(a.toolName);
 }
 
 export type ProgressCallback = (update: GoalProgressUpdate) => Promise<void>;
@@ -693,9 +703,9 @@ export class GoalExecutionLoop {
     }
 
     /**
-     * Retoma execução após autorização aprovada via WorkflowEngine.
-     * Marca o step bloqueado como concluído com o output do workflow e continua o loop
-     * a partir do próximo step pendente, sem replanejar.
+     * Retoma execução após autorização aprovada via WorkflowEngine, sem replanejar. Passo de ferramenta: marca o step
+     * bloqueado como concluído com o output do workflow e segue para o próximo. Etapa do agente: registra a ação aprovada
+     * como fato da etapa e a roda de novo, para terminar a tarefa dela (ADR-005 §8).
      */
     async resumeGoal(
         goal: Goal,
@@ -710,6 +720,8 @@ export class GoalExecutionLoop {
          * que falhou: tentativa 'failure', GoalEvaluator, bloqueio/replano.
          */
         falhaDaAcaoAprovada?: { error: string; argumentosRecusados?: true },
+        /** ADR-005 §8: a chamada aprovada (ferramenta e argumentos), vinda da transação do WorkflowEngine. */
+        acaoAprovada?: AcaoAprovada,
     ): Promise<GoalResult> {
         log.info(`[GoalLoop] resuming goal=${goal.id} after auth${falhaDaAcaoAprovada ? ' (a ação aprovada falhou)' : ''}`);
 
@@ -758,7 +770,30 @@ export class GoalExecutionLoop {
         // attempt 'failure' anterior (bloqueio de permissão) e este 'success' (pós-aprovação)
         // representam duas execuções genuinamente distintas do step.
         const blockedStep = this.getPendingSteps(goal.currentPlan)[0];
-        if (blockedStep) {
+        // ADR-005 §8 (rodada SAFE da pergunta da Selic, 19/12/2026): numa etapa do agente (sem `toolName`), a ação aprovada
+        // é UMA chamada que o modelo pediu no meio da etapa, não a etapa. Marcar a etapa concluída com a saída crua dessa
+        // chamada pulava o resto do trabalho dela: a etapa final "apresentar a resposta ao usuário" pediu de novo o script,
+        // foi aprovada e terminou "concluída" com a saída bruta do script no lugar da resposta — o juiz recusou, o replano
+        // pediu a mesma aprovação uma terceira vez. Agora a ação aprovada fica registrada como fato DESTA etapa (ferramenta,
+        // argumentos e saída) e a etapa roda de novo, vendo esse fato (`secaoDoPlanoParaEtapa`), para terminar a tarefa
+        // dela. Passo com `toolName`: a ação aprovada É o passo — continua concluído com a saída, como antes.
+        if (blockedStep && !blockedStep.toolName && acaoAprovada) {
+            this.goalStore.addAttempt(goal.id, {
+                id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                planStepId: blockedStep.id,
+                toolName: acaoAprovada.tool,
+                args: acaoAprovada.args,
+                result: 'success',
+                output: authStepOutput.slice(0, limiteGuardado({ toolName: acaoAprovada.tool, acaoAprovada: true })),
+                durationMs: 0,
+                executedAt: Date.now(),
+                producedArtifactPaths: authStepArtifactPaths,
+                planGeneration: goal.planGeneration ?? 0,
+                acaoAprovada: true,
+                ...(authStepAlteracao ? { alteracoes: [authStepAlteracao] } : {}),
+            });
+            log.info(`[GoalLoop] [ACAO-APROVADA] goal=${goal.id} step=${blockedStep.id} tool=${acaoAprovada.tool} outputLen=${authStepOutput.length} — a etapa do agente roda de novo com o resultado`);
+        } else if (blockedStep) {
             this.markStepDone(goal, blockedStep, authStepOutput, 'add', authStepArtifactPaths, authStepAlteracao ? [authStepAlteracao] : undefined);
         }
 
@@ -2893,7 +2928,7 @@ export class GoalExecutionLoop {
         step: PlanStep,
         cycle: number,
         startMs: number,
-        opts: { output?: string; error?: string; toolName?: string; args?: Record<string, unknown>; alteracoes?: string[] },
+        opts: { output?: string; error?: string; toolName?: string; args?: Record<string, unknown>; alteracoes?: string[]; subToolWrites?: string[] },
     ): void {
         this.goalStore.addAttempt(goal.id, {
             id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -2909,6 +2944,7 @@ export class GoalExecutionLoop {
             planGeneration: goal.planGeneration ?? 0,
             // ADR-028: passo que falhou (ou teve a resposta bloqueada) pode ter mudado dados antes — continua contado.
             ...(opts.alteracoes?.length ? { alteracoes: opts.alteracoes } : {}),
+            ...(opts.subToolWrites?.length ? { subToolWrites: opts.subToolWrites } : {}),
         });
     }
 
@@ -3215,9 +3251,14 @@ export class GoalExecutionLoop {
                 ` reason=observable_action_in_step_description`
             );
         }
-        // Diretiva injetada no prompt: previne resposta narrativa quando há ação real a executar
+        // Diretiva injetada no prompt: previne resposta narrativa quando há ação real a executar.
+        // Rodada SAFE da Selic (19/12/2026): a regra mandava "chame obrigatoriamente uma ferramenta" mesmo quando o dado
+        // já estava nos resultados dos passos anteriores. As duas etapas que a receberam ("Com o resultado do step_3 …,
+        // apresentar a resposta final" e "ENTREGA FINAL (obrigatória, sem tool …)") rodaram o script de novo e pararam
+        // na aprovação — 3 pedidos para o mesmo comando; a etapa final sem a regra, na rodada seguinte, só escreveu a
+        // resposta. A regra continua exigindo dado real; resultado já obtido conta como dado real.
         const evidenceDirective = requiresObservableExecution
-            ? `\n\n[REGRA DE EXECUÇÃO] Esta tarefa exige ação observável com dados reais. Chame obrigatoriamente uma ferramenta (list_workspace, read, exec_command, send_document, etc.) antes de responder. Não descreva o resultado sem executar a ferramenta que o produz.`
+            ? `\n\n[REGRA DE EXECUÇÃO] Esta tarefa exige dados reais. Se eles já estão nos resultados dos passos anteriores ou na ação aprovada desta etapa (abaixo) e nada feito depois os mudou, use-os — não execute de novo o que já rodou. Se faltam, ou se um passo posterior pode tê-los mudado, chame a ferramenta que os produz (list_workspace, read, exec_command, send_document, etc.) antes de responder. Nunca descreva um resultado que não esteja em nenhum dos dois.`
             : '';
 
         const respostaDirective = GoalExecutionLoop.etapaEscreveARespostaFinal(goal.currentPlan ?? [], step)
@@ -3454,7 +3495,9 @@ export class GoalExecutionLoop {
         // Se o AgentLoop retornou botões de auth, propaga como needs_auth
         const authOpts = respOptions?.filter(o => o.value?.startsWith('auth:'));
         if (authOpts && authOpts.length > 0) {
-            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), alteracoes: alteracoesDoPasso });
+            // ADR-005 §8: se a aprovação vier, esta etapa roda de novo — e precisa saber o que este turno já gravou antes de
+            // parar, para não repetir (memória criada, arquivo escrito).
+            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), alteracoes: alteracoesDoPasso, subToolWrites: agentloopSubToolWrites });
             return { earlyReturn: true, cycleResult: { outcome: 'needs_auth' as const, confidence: 0.9, output: text, authOptions: authOpts } };
         }
 
@@ -3946,7 +3989,9 @@ export class GoalExecutionLoop {
         const executadas = goal.attempts
             .filter(a => a.result === 'success' || a.result === 'partial')
             .map(a => {
-                const completa = state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
+                // A ação aprovada divide o `planStepId` com a etapa do agente que a pediu: a saída inteira guardada para esse
+                // passo é a resposta da etapa, não a do comando. A dela está inteira no registro (`limiteGuardado`).
+                const completa = a.acaoAprovada ? undefined : state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
                 let args = '';
                 // O conteúdo de um `write` é o arquivo inteiro: o validador já lê o arquivo do disco (bloco de artefatos), e
                 // repeti-lo aqui tirava espaço das saídas (code-review de 18/12/2026). Fica o tamanho, como fato.
@@ -3977,7 +4022,7 @@ export class GoalExecutionLoop {
                         : 'resultado não confirmado')
                     : '',
                 (a.planGeneration ?? 0) !== geracaoAtual ? 'de uma estratégia anterior do plano' : '',
-                soTrecho && texto.length >= attemptOutputLimit(a.toolName) ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto não está disponível` : '',
+                soTrecho && texto.length >= limiteGuardado(a) ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto não está disponível` : '',
                 cortado ? `cortado para caber: mostrando ${limite} de ${texto.length} caracteres` : '',
             ].filter(Boolean);
             const passo = descricaoDoPasso(a);
@@ -3991,8 +4036,28 @@ export class GoalExecutionLoop {
         const geracao = goal.planGeneration ?? 0;
         // Último attempt com resultado de cada passo desta geração do plano (sem o passo atual).
         const porPasso = new Map<string, GoalAttempt>();
+        // ADR-005 §8: a chamada que a pessoa aprovou DENTRO desta etapa já rodou — a etapa roda de novo para terminar a
+        // tarefa dela, e precisa ver o que rodou e o que voltou. Sem isto, ela pedia a mesma aprovação outra vez.
+        const aprovadasNestaEtapa: GoalAttempt[] = [];
+        // O que esta etapa já gravou no turno que parou para pedir a aprovação — ao rodar de novo, não repetir.
+        const feitoAntesDaAprovacao: string[] = [];
+        // A ação aprovada de um passo ANTERIOR continua sendo resultado dele: a etapa que a pediu terminou com o próprio
+        // texto (a última tentativa), e a saída do comando não pode sumir para os passos seguintes.
+        const aprovadasPorPasso = new Map<string, GoalAttempt[]>();
         for (const a of goal.attempts) {
-            if ((a.planGeneration ?? 0) !== geracao || a.planStepId === currentStep.id) continue;
+            if ((a.planGeneration ?? 0) !== geracao) continue;
+            if (a.planStepId === currentStep.id) {
+                if (a.acaoAprovada && a.result === 'success') aprovadasNestaEtapa.push(a);
+                else if (a.result === 'failure') {
+                    for (const x of a.alteracoes ?? []) feitoAntesDaAprovacao.push(x);
+                    for (const w of a.subToolWrites ?? []) feitoAntesDaAprovacao.push(`arquivo gravado: ${w}`);
+                }
+                continue;
+            }
+            if (a.acaoAprovada) {
+                if (a.result === 'success') aprovadasPorPasso.set(a.planStepId, [...(aprovadasPorPasso.get(a.planStepId) ?? []), a]);
+                continue;
+            }
             if ((a.result === 'success' || a.result === 'partial') && a.output) porPasso.set(a.planStepId, a);
         }
         const feitos = goal.currentPlan
@@ -4000,14 +4065,33 @@ export class GoalExecutionLoop {
             .map(s => {
                 const a = porPasso.get(s.id)!;
                 const completa = state.saidasCompletas?.get(chaveDaSaida(geracao, s.id));
-                return { passo: s, attempt: a, texto: completa ?? a.output ?? '', soTrecho: completa === undefined };
+                const texto = completa ?? a.output ?? '';
+                // O registro guarda só um trecho: o corte só é declarado quando o trecho atingiu esse limite. Antes a nota saía
+                // sempre que a execução não tinha a saída inteira — toda retomada depois de uma aprovação —, e um resultado
+                // de 276 caracteres, inteiro, chegava à etapa seguinte como "o resultado completo não está mais disponível";
+                // a etapa rodou o script de novo (rodada SAFE da Selic, 19/12/2026). Mesma regra do juiz (`resultadosParaOJuiz`).
+                return { passo: s, attempt: a, texto, soTrecho: completa === undefined && texto.length >= limiteGuardado(a) };
             });
         const idxAtual = goal.currentPlan.findIndex(s => s.id === currentStep.id);
         const seguintes = goal.currentPlan.filter((s, i) => i > idxAtual && s.status !== 'completed');
-        if (feitos.length === 0 && seguintes.length === 0) return '';
+        if (feitos.length === 0 && seguintes.length === 0 && aprovadasNestaEtapa.length === 0) return '';
 
         const CABECALHO_POR_ITEM = 220;
-        const limite = limiteComum(feitos.map(f => f.texto.length), orcamentoChars - feitos.length * CABECALHO_POR_ITEM - 600);
+        const aprovadasAnteriores = feitos.flatMap(f => aprovadasPorPasso.get(f.passo.id) ?? []);
+        const limite = limiteComum([...feitos.map(f => f.texto.length), ...[...aprovadasAnteriores, ...aprovadasNestaEtapa].map(a => (a.output ?? '').length)],
+            orcamentoChars - (feitos.length + aprovadasAnteriores.length + aprovadasNestaEtapa.length) * CABECALHO_POR_ITEM - 600);
+        const blocoDaAprovada = (a: GoalAttempt): string[] => {
+            let args = '';
+            try { args = JSON.stringify(a.args ?? {}); } catch { /* sem args */ }
+            const texto = a.output ?? '';
+            const cortado = texto.length > limite;
+            const notas = [
+                texto.length >= limiteGuardado(a) ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto não está disponível` : '',
+                cortado ? `cortado para caber: mostrando ${limite} de ${texto.length} caracteres` : '',
+            ].filter(Boolean);
+            return [`\n--- ${a.toolName}${args && args !== '{}' ? ` ${args}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`,
+                texto ? (cortado ? texto.slice(0, limite) : texto) : '(sem output)'];
+        };
         const linhas: string[] = [];
         if (feitos.length > 0) {
             linhas.push('\n\n[RESULTADOS DOS PASSOS ANTERIORES DESTE OBJETIVO — dados já obtidos; use-os e só busque de novo o que faltar]');
@@ -4023,8 +4107,22 @@ export class GoalExecutionLoop {
                 ].filter(Boolean);
                 linhas.push(`\n--- ${f.passo.id} · ${f.passo.toolName ?? 'agentloop'}${args && args !== '{}' ? ` ${args}` : ''} — ${f.passo.description}${notas.length ? ` [${notas.join('; ')}]` : ''}`);
                 linhas.push(corpo);
+                const aprovadas = aprovadasPorPasso.get(f.passo.id) ?? [];
+                if (aprovadas.length > 0) {
+                    linhas.push(`  [ação aprovada pelo usuário e executada no ${f.passo.id}]`);
+                    for (const a of aprovadas) linhas.push(...blocoDaAprovada(a));
+                }
             }
             linhas.push('\n[FIM DOS RESULTADOS ANTERIORES]');
+        }
+        if (aprovadasNestaEtapa.length > 0) {
+            linhas.push('\n[AÇÃO DESTA ETAPA JÁ APROVADA PELO USUÁRIO E EXECUTADA — não a repita; use o resultado abaixo para concluir a tarefa desta etapa]');
+            for (const a of aprovadasNestaEtapa) linhas.push(...blocoDaAprovada(a));
+            if (feitoAntesDaAprovacao.length > 0) {
+                linhas.push('\nAntes de pedir a aprovação, esta etapa já tinha feito (não repita):');
+                for (const x of feitoAntesDaAprovacao) linhas.push(`  • ${x}`);
+            }
+            linhas.push('\n[FIM DA AÇÃO APROVADA]');
         }
         if (seguintes.length > 0) {
             linhas.push('\n[PRÓXIMOS PASSOS DO PLANO — serão executados depois desta etapa; não os faça agora]');
@@ -5820,7 +5918,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         const guardado = a.output ?? '';
         const inteira = saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
         if (inteira && inteira.startsWith(guardado)) return inteira;
-        const limite = attemptOutputLimit(a.toolName);
+        const limite = limiteGuardado(a);
         if (guardado.length >= limite) {
             return `${guardado}\n\n⚠️ Esta resposta passava de ${limite} caracteres e só os primeiros ${limite} ficaram guardados; o restante não está disponível.`;
         }

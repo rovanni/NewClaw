@@ -349,6 +349,12 @@ export interface GoalAttempt {
      * teste da estratégia (`StrategyDiversityGuard`). Ausente = a ferramenta rodou (ou attempt anterior a 01/12/2026).
      */
     argumentosRecusados?: true;
+    /**
+     * ADR-005 §8: esta tentativa é a chamada que a pessoa APROVOU dentro de uma etapa do agente e que o WorkflowEngine
+     * executou (`toolName`/`args` são os da transação). A etapa continua pendente e roda de novo vendo este resultado como
+     * fato dela — não como resultado de um passo anterior. Ausente = tentativa comum.
+     */
+    acaoAprovada?: true;
 }
 
 // ── Goal ──────────────────────────────────────────────────────────────────────
