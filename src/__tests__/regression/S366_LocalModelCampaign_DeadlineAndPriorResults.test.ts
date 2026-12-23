@@ -171,7 +171,10 @@ async function main(): Promise<void> {
         assert(comEstado.includes('{"action":"losers"}') && comEstado.includes('notícia curta'), 'cada resultado vem com o que foi pedido à ferramenta');
         assert(/PRÓXIMOS PASSOS DO PLANO[\s\S]*step_4 · memory_write — salvar na memória/.test(comEstado), 'os passos seguintes do plano aparecem (para não serem antecipados)');
         assert(!/--- step_3/.test(comEstado), 'o próprio passo não entra como resultado anterior');
-        assert(!comEstado.includes('de outra geração'), 'resultado de outra geração do plano não entra');
+        // Os ids de passo se repetem a cada replano: o step_1 de outra geração nunca pode sair como resultado do step_1 desta.
+        // Desde 23/12/2026 ele chega num bloco próprio, sem id de passo (S551: depois do replano, a etapa ficava sem dado nenhum).
+        const doPlanoAtual = comEstado.slice(comEstado.indexOf('[RESULTADOS DOS PASSOS ANTERIORES'), comEstado.indexOf('[FIM DOS RESULTADOS ANTERIORES]'));
+        assert(doPlanoAtual.includes('--- step_1') && !doPlanoAtual.includes('de outra geração'), 'resultado de outra geração não entra como se fosse do passo de mesmo id', doPlanoAtual);
 
         const semEstado = GoalExecutionLoop.secaoDoPlanoParaEtapa(goal, passo, {} as any, 60000);
         assert(semEstado.includes('só o trecho guardado no registro do objetivo'), 'goal retomado (sem o estado da execução): o corte do registro é declarado');
@@ -182,7 +185,7 @@ async function main(): Promise<void> {
         const gel = ler('src', 'loop', 'GoalExecutionLoop.ts');
         assert(!gel.includes("'\\nOutputs relevantes dos steps anteriores:'") && !gel.includes("'\\nSteps já executados:'"),
             'a representação curta duplicada (150–200 chars) saiu do contexto cognitivo');
-        assert(/output: state\.saidasCompletas\?\.get\(chaveDaSaida\(a\.planGeneration, a\.planStepId\)\) \?\? a\.output/.test(gel),
+        assert(/\(\(a\.acaoAprovada \? undefined : state\.saidasCompletas\?\.get\(chaveDaSaida\(a\.planGeneration, a\.planStepId\)\)\) \?\? a\.output/.test(gel),
             'o juiz recebe a mesma fonte completa dos passos anteriores');
         assert(/state\.saidasCompletas\?\.set\(chaveDaSaida\(goal\.planGeneration, step\.id\), toolResult\.output\)/.test(gel)
             && /saidasCompletas: new Map\(\)/.test(gel), 'a saída completa de cada passo é guardada no estado local da execução');

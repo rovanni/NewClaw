@@ -960,7 +960,9 @@ export class GoalOrchestrator {
         log.info(`[GoalOrchestrator] [AUTH-REJECTED] goal=${goal.id} txn=${txnId} — aborting goal`);
         // requiresAuth: false — Sprint 0.11, ver nota em GoalExecutionLoop.ts (branch 'needs_auth').
         this.goalStore.update(goal.id, { status: 'failed', pendingTxnId: undefined, requiresAuth: false });
-        return '❌ Ação cancelada. O objetivo foi encerrado sem executar o comando.';
+        // ADR-028: a lista do que foi alterado sai em qualquer mensagem final do objetivo — esta também encerra um.
+        return AgentLoop.comAlteracoes('❌ Ação cancelada. O objetivo foi encerrado sem executar essa ação.',
+            goal.attempts.flatMap(a => a.alteracoes ?? []), 'neste objetivo');
     }
 
     /**

@@ -34,7 +34,7 @@
  * os ids sequencialmente para não colidir com os do trace.
  *
  * REGRESSÃO SE: priorStepEvidence deixar de ser populado/mesclado, ou goal.attempts de OUTRA
- * planGeneration (estratégia abandonada) voltar a ser incluído como evidência.
+ * planGeneration (estratégia abandonada) entrar como evidência sem a marca de que o resultado atual prevalece (S551).
  *
  * Execução: npx ts-node src/__tests__/regression/S248_Grounding_PriorStepEvidenceCrossStep.test.ts
  */
@@ -127,15 +127,13 @@ console.log('\n=== S248 — Cenário 1: reproduz goal_1786990038154_2uh8m ===');
     assert(JSON.stringify(ids) === JSON.stringify(['E1', 'E2', 'E3']), 'ids sequenciais E1..E3, sem gaps', ids);
 }
 
-console.log('\n=== S248 — Cenário 2: attempts de OUTRA planGeneration não entram (replan descarta estratégia antiga) ===');
+console.log('\n=== S248 — Cenário 2: resultado de OUTRA planGeneration só entra marcado como anterior (comportamento real em S551-5) ===');
 {
-    const attempts: MockAttempt[] = [
-        { planStepId: 'step_1', toolName: 'agentloop', result: 'success', planGeneration: 0, output: 'Estratégia abandonada — preço antigo: $3,10' },
-        { planStepId: 'step_1', toolName: 'agentloop', result: 'success', planGeneration: 1, output: 'Estratégia vigente — preço atual: $2,69' },
-    ];
-    const priorEvidence = buildPriorStepEvidence(attempts, 1, 'step_2');
-    assert(priorEvidence.length === 1, `só o attempt da planGeneration vigente (1) entra (obtido: ${priorEvidence.length})`, priorEvidence);
-    assert(priorEvidence[0].output.includes('$2,69'), 'é o valor da estratégia VIGENTE, não da abandonada');
+    // Até 23/12/2026 ele não entrava. Com isso, depois de um replano o juiz não via o que tinha sido consultado e aprovou um
+    // valor trocado (S551). O risco original continua: o preço antigo não pode valer contra o novo — daí a marca.
+    const fonte = fs.readFileSync(path.join(process.cwd(), 'src', 'loop', 'GoalExecutionLoop.ts'), 'utf-8');
+    assert(/\(a\.planGeneration \?\? 0\) === currentGeneration \? '' : `\$\{GoalExecutionLoop\.MARCA_DE_ESTRATEGIA_ANTERIOR\}/.test(fonte),
+        'evidência de outra geração leva a marca de que o resultado atual prevalece');
 }
 
 console.log('\n=== S248 — Cenário 3: attempts partial/failure não entram (só fato confirmado) ===');
@@ -165,9 +163,10 @@ console.log('\n=== S248 — presença estrutural do fix no source ===');
 
     assert(/priorStepEvidence\?: EvidenceItem\[\];/.test(typesSource), 'ChannelContext declara priorStepEvidence (agentLoopTypes.ts)');
     assert(
-        // Issue 065e: o filtro foi dividido — priorAttempts (mesma geração, sem o step atual) alimenta tanto as saídas
-        // dos attempts (só result=success) quanto o conteúdo dos arquivos produzidos. Mesma intenção.
-        /const priorAttempts = goal\.attempts\.filter\(a => \(a\.planGeneration \?\? 0\) === currentGeneration && a\.planStepId !== step\.id\);/.test(loopSource)
+        // Issue 065e: priorAttempts alimenta tanto as saídas dos attempts (só result=success) quanto o conteúdo dos arquivos
+        // produzidos. S551: da geração atual, sem o step atual (salvo a ação dele já aprovada); das anteriores, sem rascunho.
+        /goal\.attempts\.filter\(a => \(a\.planGeneration \?\? 0\) === currentGeneration && \(a\.planStepId !== step\.id \|\| a\.acaoAprovada\)\)/.test(loopSource)
+            && /resultadosDeEstrategiasAnteriores\(goal\)\.filter\(a => !a\.respostaAoUsuario\)/.test(loopSource)
             && /priorAttempts\s*\n\s*\.filter\(a => a\.result === 'success' && a\.output\)/.test(loopSource),
         'GoalExecutionLoop filtra por result=success + mesma planGeneration + exclui o step atual',
     );

@@ -1,4 +1,4 @@
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, OpenAIChatResponse, RawToolCall, ModelInfo, AttemptTelemetry } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, OpenAIChatResponse, RawToolCall, ModelInfo, AttemptTelemetry, corpoJsonDaChamada } from './providerTypes';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { createLogger } from '../shared/AppLogger';
 import { guessCapabilities } from './modelCapabilityHeuristics';
@@ -295,7 +295,7 @@ export class OpenAIProvider implements ILLMProvider {
             const queueWaitMs = Date.now() - queueEntryTime;
             if (queueWaitMs > 500) log.info(`Queue wait: ${queueWaitMs}ms`);
             const id = `oa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-            const corpo = JSON.stringify({
+            const corpo = corpoJsonDaChamada({
                 model: this.model,
                 // Imagem viaja dentro de `content` (ver toOpenAIContent) — um campo
                 // `images` solto seria ignorado pelo servidor, e a visão responderia

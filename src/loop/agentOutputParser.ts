@@ -1,22 +1,10 @@
 import { normalizeFromRaw } from './ResponseAdapter';
-/**
- * Dados atômicos que o LLM emite no protocolo estruturado (action/thought/evaluation).
- *
- * Morava em `ContentExtractor.ts` junto com uma segunda implementação de `parseLLMResponse`/
- * `sanitizeContent`/`extractText` que ninguém mais consumia (issue 004: duas `extractText` com
- * o mesmo nome e assinaturas diferentes, uma delas com docstring apontando consumidores que já
- * tinham migrado). O módulo inteiro foi removido; o tipo mora aqui, no parser que de fato o
- * produz.
- */
-export interface ParsedLLMResponse {
-    action?: { type?: string; name?: string; content?: string; input?: Record<string, unknown> };
-    thought?: string;
-    evaluation?: { is_complete?: boolean; confidence?: 'low' | 'medium' | 'high'; reason?: string };
-    content?: string;
-}
-
+import { ehJsonInterno, parseProtocolJson, type ParsedLLMResponse } from '../shared/protocolJson';
 import type { LLMResult } from '../core/ProviderFactory';
 import { stripHtmlTags } from '../shared/stripHtmlTags';
+
+export { parseProtocolJson };
+export type { ParsedLLMResponse };
 
 // Strip only real model artifacts: think/reasoning tags that leak into output.
 // Everything else is the LLM's responsibility — don't second-guess its formatting.
@@ -27,119 +15,6 @@ export function sanitizeContent(content: string): string {
         .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
         .replace(/<\/?think>/gi, '')
         .trim();
-}
-
-/**
- * Fonte única de "ler o JSON do protocolo" (issue 065b, 06/10/2026). Antes havia duas leituras que divergiam:
- * `ProtocolParser.attemptJsonParse` (decide o rumo do turno) e `parseLLMResponse` (de onde sai o texto entregue).
- * Teste pelo painel, glm-5.3: o modelo devolveu `{"thought":…,"action":{"type":"final_answer","content":"…"}}` com
- * QUEBRAS DE LINHA CRUAS dentro das strings (JSON inválido: "Bad control character in string literal"). O
- * ProtocolParser caiu na extração parcial e encerrou como final_answer; `parseLLMResponse` devolveu null e o usuário
- * recebeu o JSON interno inteiro na tela. Produção: 4 respostas assim entregues (maio–julho).
- *
- * Só SINTAXE, nenhuma interpretação: (1) o texto inteiro; (2) o bloco `{…}` mais externo, achado respeitando
- * strings (chave dentro de string não conta); para cada um, tenta como está e, se falhar, com caracteres de
- * controle crus escapados DENTRO de strings (\n, \r, \t — o que o modelo quis dizer é inequívoco); por último,
- * sem vírgula sobrando antes de `}`/`]`.
- */
-function tryParseJsonCandidate(c: string): ParsedLLMResponse | null {
-    const leniente = escapeControlCharsInStrings(c, true);
-    for (const tentativa of [c, escapeControlCharsInStrings(c), leniente, leniente.replace(/,\s*([}\]])/g, '$1')]) {
-        try {
-            const parsed = JSON.parse(tentativa);
-            if (parsed !== null && typeof parsed === 'object') return parsed as ParsedLLMResponse;
-        } catch { /* próxima */ }
-    }
-    return null;
-}
-
-function hasProtocolKeys(obj: unknown): boolean {
-    return obj !== null && typeof obj === 'object' && !Array.isArray(obj) && ('action' in obj || 'thought' in obj);
-}
-
-export function parseProtocolJson(text: string): ParsedLLMResponse | null {
-    if (!text) return null;
-    const trimmed = text.trim();
-    let firstValid: ParsedLLMResponse | null = null;
-
-    const wholeParsed = tryParseJsonCandidate(trimmed);
-    if (wholeParsed !== null) {
-        if (hasProtocolKeys(wholeParsed)) return wholeParsed;
-        firstValid = wholeParsed;
-    }
-
-    let lastProtocolObj: ParsedLLMResponse | null = null;
-    for (const bloco of allTopLevelJsonBlocks(text)) {
-        if (bloco === trimmed) continue;
-        const parsed = tryParseJsonCandidate(bloco);
-        if (parsed === null) continue;
-        if (firstValid === null) firstValid = parsed;
-        if (hasProtocolKeys(parsed)) lastProtocolObj = parsed;
-    }
-
-    return lastProtocolObj ?? firstValid;
-}
-
-/** Todos os blocos `{…}` balanceados de nível superior, contando chaves só FORA de strings JSON. */
-function allTopLevelJsonBlocks(text: string): string[] {
-    const blocks: string[] = [];
-    let start = -1, depth = 0, inString = false, escaped = false;
-    for (let i = 0; i < text.length; i++) {
-        const ch = text[i];
-        if (depth === 0) {
-            if (ch === '{') { start = i; depth = 1; inString = false; escaped = false; }
-            continue;
-        }
-        if (inString) {
-            if (escaped) escaped = false;
-            else if (ch === '\\') escaped = true;
-            else if (ch === '"') inString = false;
-            continue;
-        }
-        if (ch === '"') {
-            inString = true;
-        } else if (ch === '{') {
-            depth++;
-        } else if (ch === '}') {
-            depth--;
-            if (depth === 0 && start !== -1) {
-                blocks.push(text.slice(start, i + 1));
-                start = -1;
-            }
-        }
-    }
-    return blocks;
-}
-
-/**
- * Escapa \n, \r e \t crus que aparecem DENTRO de strings JSON (fora delas são espaço em branco válido).
- * Com `aspasLenientes` (última tentativa): uma `"` dentro de string só a FECHA se o próximo caractere significativo
- * for `,`, `}`, `]` ou `:` — senão é aspa literal do texto (ex.: `a sensação de "frio" é maior`) e é escapada. Mesma
- * regra sintática de reparadores de JSON; nada de interpretação de conteúdo.
- */
-function escapeControlCharsInStrings(text: string, aspasLenientes = false): string {
-    const chars = [...text];
-    let out = '', inString = false, escaped = false;
-    for (let i = 0; i < chars.length; i++) {
-        const ch = chars[i];
-        if (inString) {
-            if (escaped) { escaped = false; out += ch; continue; }
-            if (ch === '\\') { escaped = true; out += ch; continue; }
-            if (ch === '"') {
-                if (aspasLenientes) {
-                    let j = i + 1;
-                    while (j < chars.length && /\s/.test(chars[j])) j++;
-                    if (j < chars.length && !',}]:'.includes(chars[j])) { out += '\\"'; continue; }
-                }
-                inString = false; out += ch; continue;
-            }
-            out += ch === '\n' ? '\\n' : ch === '\r' ? '\\r' : ch === '\t' ? '\\t' : ch;
-            continue;
-        }
-        if (ch === '"') inString = true;
-        out += ch;
-    }
-    return out;
 }
 
 export function parseLLMResponse(content: string): ParsedLLMResponse | null {
@@ -169,6 +44,9 @@ export function extractFinalText(response: LLMResult, _atomicData: unknown): str
     }
 
     const sanitized = sanitizeContent(response.content || '');
+    // Qualquer outra mensagem do protocolo sem texto para entregar (lista que não se entendeu, só o pensamento, resposta
+    // final vazia, JSON cortado): é controle interno, nunca resposta (VPS, 23/12/2026).
+    if (ehJsonInterno(sanitized)) return '';
     if (sanitized) return sanitized;
 
     // Last resort: the model returned only thinking-tag content.

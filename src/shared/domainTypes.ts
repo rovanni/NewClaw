@@ -355,6 +355,11 @@ export interface GoalAttempt {
      * fato dela — não como resultado de um passo anterior. Ausente = tentativa comum.
      */
     acaoAprovada?: true;
+    /**
+     * Esta tentativa é a de uma etapa que escreve a RESPOSTA ao usuário (`etapaEscreveARespostaFinal`). Depois de um replano, ela
+     * é um rascunho que não concluiu o objetivo: a etapa seguinte pode lê-la, mas ela nunca vale como evidência do que afirma.
+     */
+    respostaAoUsuario?: true;
 }
 
 // ── Goal ──────────────────────────────────────────────────────────────────────

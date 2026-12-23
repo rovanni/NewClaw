@@ -49,7 +49,7 @@ const SAIDA_DO_SCRIPT = [
     'Rendimento (juros acumulados): R$ 14707710.92',
 ].join('\r\n');
 const COMANDO = { command: 'py -3 selic_calc.py 13.75' };
-const PEDIDO_DE_AUTORIZACAO = '🖥️ **Executar comando no servidor**\n\n• `py -3 selic_calc.py 13.75`\n\n_Confirme para autorizar ou cancele para tentar outra abordagem._';
+const PEDIDO_DE_AUTORIZACAO = '🖥️ **Executar comando no servidor**\n\n• `py -3 selic_calc.py 13.75`\n\n_Confirme para autorizar. Se cancelar, esta ação não é feita._';
 const MARCA_NOTA_FALSA = 'o resultado completo não está mais disponível';
 const MARCA_DA_ACAO = '[AÇÃO DESTA ETAPA JÁ APROVADA PELO USUÁRIO E EXECUTADA';
 const RESPOSTA_DO_AGENTE = 'Investindo R$ 951,63 por mês durante 40 anos com a Selic de 13,75% a.a., você terá cerca de R$ 15.164.493,32.';

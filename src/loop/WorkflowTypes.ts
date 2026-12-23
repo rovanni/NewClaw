@@ -39,6 +39,8 @@ export interface ContinuationContext {
      * com uma atualização feita minutos antes (teste real, 24/10/2026).
      */
     alteracoesAntes?: string[];
+    /** Ferramentas pedidas no mesmo passo, depois desta: o turno parou para perguntar e elas não rodaram. */
+    naoExecutadas?: string[];
 }
 
 /**

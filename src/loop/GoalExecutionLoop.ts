@@ -3300,7 +3300,13 @@ export class GoalExecutionLoop {
         // 17/08/2026). Só entra aqui o que já é fato persistido (result==='success'), nunca uma
         // alegação — mesma fonte de verdade que resolveArtifactPathFromEvidence() já usa.
         const currentGeneration = goal.planGeneration ?? 0;
-        const priorAttempts = goal.attempts.filter(a => (a.planGeneration ?? 0) === currentGeneration && a.planStepId !== step.id);
+        // Rodada com o MuseGlimmer (23/12/2026): depois de um replano, o juiz não via o que o plano anterior tinha consultado, e
+        // aprovou a umidade de uma cidade como se fosse a da outra. Entram também a ação aprovada DESTA etapa e os resultados das
+        // estratégias anteriores — os mesmos que a etapa lê (`secaoDoPlanoParaEtapa`) —, menos os rascunhos de resposta.
+        const priorAttempts = [
+            ...goal.attempts.filter(a => (a.planGeneration ?? 0) === currentGeneration && (a.planStepId !== step.id || a.acaoAprovada)),
+            ...GoalExecutionLoop.resultadosDeEstrategiasAnteriores(goal).filter(a => !a.respostaAoUsuario),
+        ];
         const priorStepEvidence: EvidenceItem[] = [
             ...priorAttempts
                 .filter(a => a.result === 'success' && a.output)
@@ -3309,7 +3315,10 @@ export class GoalExecutionLoop {
                     tool: a.toolName,
                     input: (() => { try { return JSON.stringify(a.args ?? {}); } catch { return undefined; } })(),
                     // Campanha 09/10/2026: a saída inteira desta execução, quando existe (o registro guarda só um trecho).
-                    output: state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId)) ?? a.output ?? '',
+                    // A ação aprovada divide o passo com a etapa que a pediu: a saída inteira guardada ali é a da etapa, não a dela.
+                    // Resultado de estratégia anterior vai marcado: um valor velho não pode sustentar a resposta contra o novo (S248).
+                    output: ((a.planGeneration ?? 0) === currentGeneration ? '' : `${GoalExecutionLoop.MARCA_DE_ESTRATEGIA_ANTERIOR}\n`)
+                        + ((a.acaoAprovada ? undefined : state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId))) ?? a.output ?? ''),
                 })),
             // Issue 065e: o CONTEÚDO ATUAL dos arquivos que etapas anteriores produziram. A saída de um attempt é
             // guardada cortada, e um arquivo gravado dentro de uma etapa do agente só deixa o caminho
@@ -3576,6 +3585,7 @@ export class GoalExecutionLoop {
             subToolWrites: agentloopSubToolWrites,
             producedArtifactPaths: toolResult.artifactPaths,
             planGeneration: goal.planGeneration ?? 0,
+            ...(GoalExecutionLoop.etapaEscreveARespostaFinal(goal.currentPlan ?? [], step) ? { respostaAoUsuario: true as const } : {}),
             ...(alteracoes.length ? { alteracoes } : {}),
             ...(toolResult.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
         };
@@ -3992,14 +4002,9 @@ export class GoalExecutionLoop {
                 // A ação aprovada divide o `planStepId` com a etapa do agente que a pediu: a saída inteira guardada para esse
                 // passo é a resposta da etapa, não a do comando. A dela está inteira no registro (`limiteGuardado`).
                 const completa = a.acaoAprovada ? undefined : state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
-                let args = '';
-                // O conteúdo de um `write` é o arquivo inteiro: o validador já lê o arquivo do disco (bloco de artefatos), e
-                // repeti-lo aqui tirava espaço das saídas (code-review de 18/12/2026). Fica o tamanho, como fato.
-                const argsVistos = a.toolName === 'write' && typeof a.args?.['content'] === 'string'
-                    ? { ...a.args, content: `[conteúdo gravado: ${(a.args['content'] as string).length} caracteres]` }
-                    : a.args;
-                try { args = JSON.stringify(argsVistos ?? {}); } catch { /* sem args */ }
-                return { a, texto: completa ?? a.output ?? '', soTrecho: completa === undefined, args: args && args !== '{}' ? args : '' };
+                // O validador já lê o arquivo gravado do disco (bloco de artefatos): repetir o conteúdo aqui tirava espaço das
+                // saídas (code-review de 18/12/2026).
+                return { a, texto: completa ?? a.output ?? '', soTrecho: completa === undefined, args: GoalExecutionLoop.argsParaMostrar(a) };
             });
         const CABECALHO_POR_ITEM = 120;
         // Argumentos e saídas dividem o mesmo orçamento, pela mesma regra (code-review de 18/12/2026): um `write` de 40 KB
@@ -4030,6 +4035,39 @@ export class GoalExecutionLoop {
         }).join('\n');
         const passos = goal.currentPlan.filter(p => p.status === 'completed').map(p => `- ${p.description}`).join('\n');
         return { passos, ferramentas };
+    }
+
+    static readonly MARCA_DE_ESTRATEGIA_ANTERIOR = '[obtido antes de o plano mudar — se um resultado sem esta marca disser outra coisa sobre o mesmo dado, vale o outro]';
+
+    /**
+     * O que as estratégias ANTERIORES do objetivo já obtiveram, uma vez cada (a última execução da mesma chamada), sem o que a
+     * estratégia atual refez. Os ids de passo se repetem a cada replano ("step_1"): por isso a etapa só olhava a geração atual —
+     * e, depois de um replano "responda com os dados já coletados", não recebia dado nenhum (MuseGlimmer, 23/12/2026: "Curitiba:
+     * valor não registrado", com a consulta feita). Aqui a chave é a chamada (ferramenta + argumentos), não o id do passo.
+     */
+    static resultadosDeEstrategiasAnteriores(goal: Goal): GoalAttempt[] {
+        const geracao = goal.planGeneration ?? 0;
+        const comResultado = goal.attempts.filter(a => (a.result === 'success' || a.result === 'partial') && !!a.output?.trim());
+        const chave = (a: GoalAttempt): string => a.toolName === 'agentloop'
+            ? `agentloop:${chaveDaSaida(a.planGeneration, a.planStepId)}`
+            : computeToolInputKey(a.toolName, a.args ?? {});
+        const refeitas = new Set(comResultado.filter(a => (a.planGeneration ?? 0) === geracao).map(chave));
+        const ultimas = new Map<string, GoalAttempt>();
+        for (const a of comResultado) {
+            const k = chave(a);
+            if ((a.planGeneration ?? 0) === geracao || refeitas.has(k)) continue;
+            ultimas.delete(k);
+            ultimas.set(k, a);
+        }
+        return [...ultimas.values()];
+    }
+
+    /** Os argumentos para quem lê o registro. O conteúdo de um `write` é o arquivo inteiro: fica o tamanho, como fato. */
+    private static argsParaMostrar(a: GoalAttempt): string {
+        const vistos = a.toolName === 'write' && typeof a.args?.['content'] === 'string'
+            ? { ...a.args, content: `[conteúdo gravado: ${(a.args['content'] as string).length} caracteres]` }
+            : a.args;
+        try { const s = JSON.stringify(vistos ?? {}); return s === '{}' ? '' : s; } catch { return ''; }
     }
 
     static secaoDoPlanoParaEtapa(goal: Goal, currentStep: PlanStep, state: GoalExecutionState, orcamentoChars: number): string {
@@ -4074,12 +4112,18 @@ export class GoalExecutionLoop {
             });
         const idxAtual = goal.currentPlan.findIndex(s => s.id === currentStep.id);
         const seguintes = goal.currentPlan.filter((s, i) => i > idxAtual && s.status !== 'completed');
-        if (feitos.length === 0 && seguintes.length === 0 && aprovadasNestaEtapa.length === 0) return '';
+        const anteriores = GoalExecutionLoop.resultadosDeEstrategiasAnteriores(goal).map(a => {
+            const completa = a.acaoAprovada ? undefined : state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
+            const texto = completa ?? a.output ?? '';
+            return { a, texto, args: GoalExecutionLoop.argsParaMostrar(a), soTrecho: completa === undefined && texto.length >= limiteGuardado(a) };
+        });
+        if (feitos.length === 0 && seguintes.length === 0 && aprovadasNestaEtapa.length === 0 && anteriores.length === 0) return '';
 
         const CABECALHO_POR_ITEM = 220;
         const aprovadasAnteriores = feitos.flatMap(f => aprovadasPorPasso.get(f.passo.id) ?? []);
-        const limite = limiteComum([...feitos.map(f => f.texto.length), ...[...aprovadasAnteriores, ...aprovadasNestaEtapa].map(a => (a.output ?? '').length)],
-            orcamentoChars - (feitos.length + aprovadasAnteriores.length + aprovadasNestaEtapa.length) * CABECALHO_POR_ITEM - 600);
+        const limite = limiteComum([...feitos.map(f => f.texto.length), ...[...aprovadasAnteriores, ...aprovadasNestaEtapa].map(a => (a.output ?? '').length),
+            ...anteriores.map(x => x.texto.length), ...anteriores.map(x => x.args.length)],
+            orcamentoChars - (feitos.length + aprovadasAnteriores.length + aprovadasNestaEtapa.length + anteriores.length) * CABECALHO_POR_ITEM - 600);
         const blocoDaAprovada = (a: GoalAttempt): string[] => {
             let args = '';
             try { args = JSON.stringify(a.args ?? {}); } catch { /* sem args */ }
@@ -4093,6 +4137,20 @@ export class GoalExecutionLoop {
                 texto ? (cortado ? texto.slice(0, limite) : texto) : '(sem output)'];
         };
         const linhas: string[] = [];
+        if (anteriores.length > 0) {
+            linhas.push('\n\n[O QUE JÁ FOI EXECUTADO ANTES DE O PLANO MUDAR — aconteceu de verdade: use os dados que ainda valem (se um resultado do plano atual disser outra coisa sobre o mesmo dado, vale o do plano atual), confira neles os valores citados no pedido desta etapa e não repita o que já foi alterado]');
+            for (const x of anteriores) {
+                const notas = [
+                    x.a.respostaAoUsuario ? 'rascunho de resposta que não concluiu o objetivo — não é fonte de dados' : '',
+                    x.a.result === 'partial' ? `resultado não confirmado${x.a.vereditoDoPasso ? `: ${x.a.vereditoDoPasso.motivo}` : ''}` : '',
+                    x.soTrecho ? 'só o trecho guardado no registro do objetivo — o resultado completo não está mais disponível' : '',
+                    x.texto.length > limite ? `cortado para caber: mostrando ${limite} de ${x.texto.length} caracteres` : '',
+                    x.args.length > limite ? `argumentos cortados: mostrando ${limite} de ${x.args.length} caracteres` : '',
+                ].filter(Boolean);
+                linhas.push(`\n--- ${x.a.toolName}${x.args ? ` ${x.args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`, x.texto.slice(0, limite));
+            }
+            linhas.push('\n[FIM DO QUE FOI EXECUTADO ANTES]');
+        }
         if (feitos.length > 0) {
             linhas.push('\n\n[RESULTADOS DOS PASSOS ANTERIORES DESTE OBJETIVO — dados já obtidos; use-os e só busque de novo o que faltar]');
             for (const f of feitos) {

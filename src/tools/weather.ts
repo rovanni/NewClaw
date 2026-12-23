@@ -79,7 +79,7 @@ export class WeatherTool implements ToolExecutor {
                 description: 'Cidade informada pelo usuário nesta conversa, ou já conhecida da memória. '
                     + 'NUNCA invente nem use uma cidade de exemplo: se nenhuma cidade for conhecida, '
                     + 'pergunte ao usuário em vez de chamar esta ferramenta. '
-                    + 'Para cidade cujo nome existe em mais de um lugar, inclua estado e/ou país depois de vírgula '
+                    + 'Para cidade cujo nome existe em mais de um lugar, inclua estado e/ou país depois de vírgula, o estado por extenso (a sigla não é reconhecida) '
                     + '("Nome, Estado" ou "Nome, Estado, País"); a ferramenta não escolhe entre cidades homônimas.',
             },
             format: { type: 'string', enum: ['simple', 'detailed', 'full'], description: 'Nível de detalhe: simple (1 linha), detailed (resumo), full (completo). Padrão: detailed' }

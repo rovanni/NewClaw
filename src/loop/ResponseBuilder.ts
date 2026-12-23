@@ -14,6 +14,7 @@
 
 import type { ParsedLLMResponse } from './agentOutputParser';
 import { sanitizeContent } from './agentOutputParser';
+import { ehJsonInterno } from '../shared/protocolJson';
 import { AgentState } from '../core/AgentStateManager';
 import { ToolResult } from './AgentLoop';
 import { extractText } from '../shared/extractText';
@@ -79,7 +80,7 @@ export function normalizeResponse(parsed: ParsedLLMResponse | null, rawContent: 
         }
     }
 
-    if (rawContent && rawContent.trim().length > 0) {
+    if (rawContent && rawContent.trim().length > 0 && !ehJsonInterno(rawContent)) {
         return { type: 'final_answer', content: rawContent.trim() };
     }
 
