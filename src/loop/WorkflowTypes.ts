@@ -41,6 +41,11 @@ export interface ContinuationContext {
     alteracoesAntes?: string[];
     /** Ferramentas pedidas no mesmo passo, depois desta: o turno parou para perguntar e elas não rodaram. */
     naoExecutadas?: string[];
+    /**
+     * O que as ferramentas do turno já tinham devolvido quando ele parou para perguntar. A resposta da decisão é escrita sem o
+     * turno: sem isto, um dado pedido junto (o tempo de uma cidade, antes do comando) nunca chegava ao usuário.
+     */
+    resultadosAntes?: Array<{ ferramenta: string; argumentos?: string; resultado: string }>;
 }
 
 /**

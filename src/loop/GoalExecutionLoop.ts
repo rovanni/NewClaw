@@ -83,6 +83,9 @@ const log = createLogger('GoalExecutionLoop');
 // ("🔊 Áudio enviado com sucesso!").
 const GENERIC_CRITERIA_SUMMARY = 'Todos os critérios do checklist foram satisfeitos.';
 
+/** Ferramentas cujo resultado é o recibo de uma gravação, não um dado que o usuário pediu. */
+const FERRAMENTAS_DE_REGISTRO: readonly string[] = ['write', 'edit', 'memory_write'];
+
 // ── Limites de output de um GoalAttempt ──────────────────────────────────────
 // Um attempt guarda output com DOIS propósitos distintos, e conflatá-los num único limite
 // destrói um deles:
@@ -3303,10 +3306,12 @@ export class GoalExecutionLoop {
         // Rodada com o MuseGlimmer (23/12/2026): depois de um replano, o juiz não via o que o plano anterior tinha consultado, e
         // aprovou a umidade de uma cidade como se fosse a da outra. Entram também a ação aprovada DESTA etapa e os resultados das
         // estratégias anteriores — os mesmos que a etapa lê (`secaoDoPlanoParaEtapa`) —, menos os rascunhos de resposta.
+        const doPlanoAtual = goal.attempts.filter(a => (a.planGeneration ?? 0) === currentGeneration && (a.planStepId !== step.id || a.acaoAprovada));
         const priorAttempts = [
-            ...goal.attempts.filter(a => (a.planGeneration ?? 0) === currentGeneration && (a.planStepId !== step.id || a.acaoAprovada)),
+            ...doPlanoAtual,
             ...GoalExecutionLoop.resultadosDeEstrategiasAnteriores(goal).filter(a => !a.respostaAoUsuario),
         ];
+        const arquivosDoPlanoAtual = GoalExecutionLoop.producedArtifactPaths(doPlanoAtual);
         const priorStepEvidence: EvidenceItem[] = [
             ...priorAttempts
                 .filter(a => a.result === 'success' && a.output)
@@ -3319,13 +3324,16 @@ export class GoalExecutionLoop {
                     // Resultado de estratégia anterior vai marcado: um valor velho não pode sustentar a resposta contra o novo (S248).
                     output: ((a.planGeneration ?? 0) === currentGeneration ? '' : `${GoalExecutionLoop.MARCA_DE_ESTRATEGIA_ANTERIOR}\n`)
                         + ((a.acaoAprovada ? undefined : state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId))) ?? a.output ?? ''),
+                    ...((a.planGeneration ?? 0) === currentGeneration ? {} : { deEstrategiaAnterior: true as const }),
                 })),
             // Issue 065e: o CONTEÚDO ATUAL dos arquivos que etapas anteriores produziram. A saída de um attempt é
             // guardada cortada, e um arquivo gravado dentro de uma etapa do agente só deixa o caminho
             // (subToolWrites) — a resposta seguinte descrevia o arquivo e o juiz não o via. Goal ENADE (06/10):
             // "o banco contempla Máquina de Turing" REJEITADO, com 8 menções a Turing no .md de 38 KB que o juiz
             // não recebeu. O arquivo em disco é o fato; o teto do motor único (DECISION_PROMPT_MAX_CHARS) cuida do tamanho: o que não cabe é "não avaliável".
-            ...GoalExecutionLoop.artifactContentEvidence(GoalExecutionLoop.producedArtifactPaths(priorAttempts)),
+            ...GoalExecutionLoop.artifactContentEvidence(arquivosDoPlanoAtual),
+            ...GoalExecutionLoop.artifactContentEvidence(GoalExecutionLoop.producedArtifactPaths(priorAttempts).filter(p => !arquivosDoPlanoAtual.includes(p)))
+                .map(e => ({ ...e, deEstrategiaAnterior: true as const })),
         ].map((e, i) => ({ ...e, id: `G${i + 1}` }));
         // FIX C + P3-DEDUP: captura sends diferidos com deduplicação por file_path.
         // deferSendDocument só aceita um artefato por caminho único nesta execução.
@@ -4047,7 +4055,8 @@ export class GoalExecutionLoop {
      */
     static resultadosDeEstrategiasAnteriores(goal: Goal): GoalAttempt[] {
         const geracao = goal.planGeneration ?? 0;
-        const comResultado = goal.attempts.filter(a => (a.result === 'success' || a.result === 'partial') && !!a.output?.trim());
+        // Sem exigir saída: um comando que deu certo calado (`cat a >> b`) também foi executado — e sumir daqui fazia repeti-lo.
+        const comResultado = goal.attempts.filter(a => a.result === 'success' || a.result === 'partial');
         const chave = (a: GoalAttempt): string => a.toolName === 'agentloop'
             ? `agentloop:${chaveDaSaida(a.planGeneration, a.planStepId)}`
             : computeToolInputKey(a.toolName, a.args ?? {});
@@ -4096,7 +4105,7 @@ export class GoalExecutionLoop {
                 if (a.result === 'success') aprovadasPorPasso.set(a.planStepId, [...(aprovadasPorPasso.get(a.planStepId) ?? []), a]);
                 continue;
             }
-            if ((a.result === 'success' || a.result === 'partial') && a.output) porPasso.set(a.planStepId, a);
+            if (a.result === 'success' || a.result === 'partial') porPasso.set(a.planStepId, a);
         }
         const feitos = goal.currentPlan
             .filter(s => porPasso.has(s.id))
@@ -4108,7 +4117,7 @@ export class GoalExecutionLoop {
                 // sempre que a execução não tinha a saída inteira — toda retomada depois de uma aprovação —, e um resultado
                 // de 276 caracteres, inteiro, chegava à etapa seguinte como "o resultado completo não está mais disponível";
                 // a etapa rodou o script de novo (rodada SAFE da Selic, 19/12/2026). Mesma regra do juiz (`resultadosParaOJuiz`).
-                return { passo: s, attempt: a, texto, soTrecho: completa === undefined && texto.length >= limiteGuardado(a) };
+                return { passo: s, attempt: a, texto, args: GoalExecutionLoop.argsParaMostrar(a), soTrecho: completa === undefined && texto.length >= limiteGuardado(a) };
             });
         const idxAtual = goal.currentPlan.findIndex(s => s.id === currentStep.id);
         const seguintes = goal.currentPlan.filter((s, i) => i > idxAtual && s.status !== 'completed');
@@ -4121,19 +4130,21 @@ export class GoalExecutionLoop {
 
         const CABECALHO_POR_ITEM = 220;
         const aprovadasAnteriores = feitos.flatMap(f => aprovadasPorPasso.get(f.passo.id) ?? []);
-        const limite = limiteComum([...feitos.map(f => f.texto.length), ...[...aprovadasAnteriores, ...aprovadasNestaEtapa].map(a => (a.output ?? '').length),
-            ...anteriores.map(x => x.texto.length), ...anteriores.map(x => x.args.length)],
+        const limite = limiteComum([...[...feitos, ...anteriores].flatMap(x => [x.texto.length, x.args.length]),
+            ...[...aprovadasAnteriores, ...aprovadasNestaEtapa].flatMap(a => [(a.output ?? '').length, GoalExecutionLoop.argsParaMostrar(a).length])],
             orcamentoChars - (feitos.length + aprovadasAnteriores.length + aprovadasNestaEtapa.length + anteriores.length) * CABECALHO_POR_ITEM - 600);
+        // Os argumentos contam no orçamento como a saída: um comando aprovado com um script de 40 mil caracteres passava da janela.
+        const notaDosArgs = (args: string): string => (args.length > limite ? `argumentos cortados: mostrando ${limite} de ${args.length} caracteres` : '');
         const blocoDaAprovada = (a: GoalAttempt): string[] => {
-            let args = '';
-            try { args = JSON.stringify(a.args ?? {}); } catch { /* sem args */ }
+            const args = GoalExecutionLoop.argsParaMostrar(a);
             const texto = a.output ?? '';
             const cortado = texto.length > limite;
             const notas = [
                 texto.length >= limiteGuardado(a) ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto não está disponível` : '',
                 cortado ? `cortado para caber: mostrando ${limite} de ${texto.length} caracteres` : '',
+                notaDosArgs(args),
             ].filter(Boolean);
-            return [`\n--- ${a.toolName}${args && args !== '{}' ? ` ${args}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`,
+            return [`\n--- ${a.toolName}${args ? ` ${args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`,
                 texto ? (cortado ? texto.slice(0, limite) : texto) : '(sem output)'];
         };
         const linhas: string[] = [];
@@ -4145,25 +4156,24 @@ export class GoalExecutionLoop {
                     x.a.result === 'partial' ? `resultado não confirmado${x.a.vereditoDoPasso ? `: ${x.a.vereditoDoPasso.motivo}` : ''}` : '',
                     x.soTrecho ? 'só o trecho guardado no registro do objetivo — o resultado completo não está mais disponível' : '',
                     x.texto.length > limite ? `cortado para caber: mostrando ${limite} de ${x.texto.length} caracteres` : '',
-                    x.args.length > limite ? `argumentos cortados: mostrando ${limite} de ${x.args.length} caracteres` : '',
+                    notaDosArgs(x.args),
                 ].filter(Boolean);
-                linhas.push(`\n--- ${x.a.toolName}${x.args ? ` ${x.args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`, x.texto.slice(0, limite));
+                linhas.push(`\n--- ${x.a.toolName}${x.args ? ` ${x.args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`, x.texto ? x.texto.slice(0, limite) : '(sem output)');
             }
             linhas.push('\n[FIM DO QUE FOI EXECUTADO ANTES]');
         }
         if (feitos.length > 0) {
             linhas.push('\n\n[RESULTADOS DOS PASSOS ANTERIORES DESTE OBJETIVO — dados já obtidos; use-os e só busque de novo o que faltar]');
             for (const f of feitos) {
-                let args = '';
-                try { args = JSON.stringify(f.attempt.args ?? {}); } catch { /* sem args */ }
                 const cortado = f.texto.length > limite;
-                const corpo = cortado ? f.texto.slice(0, limite) : f.texto;
+                const corpo = cortado ? f.texto.slice(0, limite) : f.texto || '(sem output)';
                 const notas = [
                     f.attempt.result === 'partial' ? 'resultado não confirmado' : '',
                     f.soTrecho ? 'só o trecho guardado no registro do objetivo — o resultado completo não está mais disponível' : '',
                     cortado ? `cortado para caber: mostrando ${limite} de ${f.texto.length} caracteres` : '',
+                    notaDosArgs(f.args),
                 ].filter(Boolean);
-                linhas.push(`\n--- ${f.passo.id} · ${f.passo.toolName ?? 'agentloop'}${args && args !== '{}' ? ` ${args}` : ''} — ${f.passo.description}${notas.length ? ` [${notas.join('; ')}]` : ''}`);
+                linhas.push(`\n--- ${f.passo.id} · ${f.passo.toolName ?? 'agentloop'}${f.args ? ` ${f.args.slice(0, limite)}` : ''} — ${f.passo.description}${notas.length ? ` [${notas.join('; ')}]` : ''}`);
                 linhas.push(corpo);
                 const aprovadas = aprovadasPorPasso.get(f.passo.id) ?? [];
                 if (aprovadas.length > 0) {
@@ -5892,7 +5902,9 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         const falado = [...goal.attempts].reverse()
             .find(a => a.result === 'success' && (a.planGeneration ?? 0) === currentGeneration && a.toolName === 'send_audio');
         const hasGenericSummary = fallbackText === GENERIC_CRITERIA_SUMMARY;
-        return (falado?.output || undefined) ?? (!hasGenericSummary ? fallbackText : undefined);
+        // Por último, sem resposta escrita para o conjunto: os textos prontos que existem, todos, em vez de só o último passo.
+        return (falado?.output || undefined) ?? ((!hasGenericSummary ? fallbackText : undefined) || undefined)
+            ?? GoalExecutionLoop.textosProntos(GoalExecutionLoop.dadosObtidos([...goal.attempts].reverse().filter(a => (a.planGeneration ?? 0) === currentGeneration)), saidasCompletas);
     }
 
     /**
@@ -5906,6 +5918,9 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
      *    (`producesUserReadableText`): é a regra de sempre da mensagem final (S175/S247). Na etapa do agente, essa saída já
      *    é a resposta que o juiz de grounding liberou (a original, a parcial revalidada, ou a original com o aviso do que
      *    não foi confirmado) — nunca o texto que o agente pôs no `send_audio`, que nenhum juiz viu.
+     *    Quando essa última é uma ferramenta de texto pronto (weather), ela só é a resposta se for TODO o resultado do plano:
+     *    várias do mesmo tipo vão juntas; havendo também um dado que não é texto para o usuário (a saída de um comando), não há
+     *    resposta de etapa. Rodada com o Qwen4 (23/12/2026): três consultas feitas e a mensagem final só trazia a última cidade.
      * 3. Nada: `undefined` (Nunca Adivinhar) — quem chama decide o que fazer sem resposta de etapa.
      */
     /**
@@ -5946,7 +5961,30 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
             if (escolhida) return GoalExecutionLoop.textoInteiro(escolhida, saidasCompletas);
         }
         const aprovada = daGeracao.find(a => a.result === 'success' && producesUserReadableText(a.toolName));
-        return aprovada ? GoalExecutionLoop.textoInteiro(aprovada, saidasCompletas) : undefined;
+        if (!aprovada) return undefined;
+        if (aprovada.toolName === 'agentloop') return GoalExecutionLoop.textoInteiro(aprovada, saidasCompletas);
+        const dados = GoalExecutionLoop.dadosObtidos(daGeracao);
+        return dados.every(a => producesUserReadableText(a.toolName)) ? GoalExecutionLoop.textosProntos(dados, saidasCompletas) : undefined;
+    }
+
+    /**
+     * A última execução de cada passo que trouxe um dado, na ordem do plano executado. Fora: entregas e o que só alterou algo
+     * (recibo da ADR-028, arquivo gravado) — a operação de registro depois do conteúdo não muda a resposta (S247).
+     */
+    private static dadosObtidos(maisRecentePrimeiro: readonly GoalAttempt[]): GoalAttempt[] {
+        const vistos = new Set<string>();
+        return maisRecentePrimeiro.filter(a => {
+            if (a.result === 'failure' || !a.output?.trim() || a.alteracoes?.length
+                || TERMINAL_DELIVERY_TOOLS.includes(a.toolName) || FERRAMENTAS_DE_REGISTRO.includes(a.toolName)) return false;
+            const passo = a.planStepId ?? a.id;
+            return !vistos.has(passo) && !!vistos.add(passo);
+        }).reverse();
+    }
+
+    private static textosProntos(dados: readonly GoalAttempt[], saidasCompletas?: Map<string, string>): string | undefined {
+        const textos = dados.filter(a => a.result === 'success' && producesUserReadableText(a.toolName))
+            .map(a => GoalExecutionLoop.textoInteiro(a, saidasCompletas)).filter((t): t is string => !!t);
+        return [...new Set(textos)].join('\n\n') || undefined;
     }
 
     /**

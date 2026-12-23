@@ -13,7 +13,7 @@
 import { createHash } from 'crypto';
 import { ProviderFactory, LLMMessage, ToolDefinition, LLMResult, MetricsSummary, ToolCall } from '../core/ProviderFactory';
 import { computeDynamicTimeout } from '../shared/dynamicTimeout';
-import { caracteresQueCabem } from '../core/providerTypes';
+import { caracteresQueCabem, DECISION_PROMPT_MAX_CHARS } from '../core/providerTypes';
 import { ferramentaQueLe } from '../tools/formatosDeDocumento';
 import { CognitiveWorkspace } from '../cognitive/CognitiveWorkspace';
 import { SessionContext } from '../session/SessionContext';
@@ -50,6 +50,7 @@ import { errorMessage } from '../shared/errors';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import { ObserverValidator, ResponseCommit, EvidenceItem, GroundingState, GroundedClaim, type GroundingTraceContext } from './ObserverValidator';
 import { mascararSegredos } from '../shared/segredos';
+import { limiteComum } from '../shared/orcamentoDeTexto';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
 import type { WorkflowEngine } from './WorkflowEngine';
@@ -791,19 +792,11 @@ export class AgentLoop {
               + (alteracoesAntes.length
                   ? ' Só a ação recusada foi cancelada: o que está em "alteracoesJaGravadasNesteTurno" já tinha sido gravado antes do pedido e continua valendo — não diga que nada foi gravado.'
                   : '');
-        const tarefa = ctx.naoExecutadas?.length
-            ? `${task} As ações em "pedidasJuntoENaoExecutadas" NÃO foram executadas: diga que elas ainda faltam, não as dê como feitas.`
-            : task;
-
-        // Merge into a single system message — some Ollama models discard all but the first
-        // system message, causing the toolResult JSON to be invisible to the LLM.
-        const messages: LLMMessage[] = [
-            {
-                role: 'system',
-                content: `${systemInstruction}\n\nContexto:\n\`\`\`json\n${JSON.stringify(contextPayload, null, 2)}\n\`\`\``,
-            },
-            { role: 'user', content: tarefa },
-        ];
+        const tarefa = [
+            task,
+            ctx.resultadosAntes?.length ? 'O que está em "obtidoAntesDoPedidoDeAutorizacao" também responde ao pedido do usuário: apresente esses dados junto.' : '',
+            ctx.naoExecutadas?.length ? 'As ações em "pedidasJuntoENaoExecutadas" NÃO foram executadas: diga que elas ainda faltam, não as dê como feitas.' : '',
+        ].filter(Boolean).join(' ');
 
         const chatProfile = this.profileRegistry.getProfileByCategory('chat');
         const profile = chatProfile
@@ -818,6 +811,23 @@ export class AgentLoop {
             return comRecibo(`✅ ${status}`);
         }
 
+        if (ctx.resultadosAntes?.length) {
+            const teto = typeof this.providerFactory.tetoDeEntrada === 'function'
+                ? await this.providerFactory.tetoDeEntrada(profile.model).then(t => t.chars, () => DECISION_PROMPT_MAX_CHARS) : DECISION_PROMPT_MAX_CHARS;
+            const usados = systemInstruction.length + tarefa.length + JSON.stringify(contextPayload).length + 1000;
+            contextPayload.obtidoAntesDoPedidoDeAutorizacao = AgentLoop.resultadosQueCabem(ctx.resultadosAntes, teto - usados);
+        }
+
+        // Merge into a single system message — some Ollama models discard all but the first
+        // system message, causing the toolResult JSON to be invisible to the LLM.
+        const messages: LLMMessage[] = [
+            {
+                role: 'system',
+                content: `${systemInstruction}\n\nContexto:\n\`\`\`json\n${JSON.stringify(contextPayload, null, 2)}\n\`\`\``,
+            },
+            { role: 'user', content: tarefa },
+        ];
+
         try {
             const response = await this.callLLMWithFallback(
                 messages, [], profile, new AbortController().signal, 'workflow-synthesis'
@@ -829,6 +839,13 @@ export class AgentLoop {
             log.error('[WF] resumeFromWorkflow LLM error:', err);
             return comRecibo('⚠️ Erro ao gerar resposta.');
         }
+    }
+
+    /** Os resultados inteiros quando cabem; senão, cada um até o limite comum, com o corte declarado (Informação Completa). */
+    private static resultadosQueCabem(resultados: NonNullable<ContinuationContext['resultadosAntes']>, disponivel: number): NonNullable<ContinuationContext['resultadosAntes']> {
+        const limite = limiteComum(resultados.flatMap(r => [r.resultado.length, r.argumentos?.length ?? 0]), disponivel);
+        const cortar = (t: string) => (t.length > limite ? `${t.slice(0, limite)} [cortado para caber: mostrando ${limite} de ${t.length} caracteres]` : t);
+        return resultados.map(r => ({ ...r, ...(r.argumentos ? { argumentos: cortar(r.argumentos) } : {}), resultado: cortar(r.resultado) }));
     }
 
     private async tryValidateTool(
@@ -3253,9 +3270,11 @@ export class AgentLoop {
         let ultimo: JsonActionDispatchResult = {
             action: 'fallThrough', dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount,
         };
-        let entregaDoLote: string | null = null;
+        const entregasDoLote: string[] = [];
         const estado = this.getTurnState(conversationId);
         for (let i = 0; i < acoes.length; i++) {
+            // O usuário parou o turno durante a ação anterior: as que faltam não rodam (a chamada seguinte encerra o turno).
+            if (turnSignal.aborted) { ultimo = { ...ultimo, action: 'continueLoop' }; break; }
             const depois = acoes.slice(i + 1).map(a => a.name ?? '');
             estado.acoesDepoisDesta = depois;
             ultimo = await this.dispatchSingleJsonAction(
@@ -3263,14 +3282,14 @@ export class AgentLoop {
             );
             if (ultimo.action === 'earlyReturn') return ultimo;
             ({ dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount } = ultimo);
-            if (ultimo.terminalOutput !== undefined) entregaDoLote = ultimo.terminalOutput;
+            if (ultimo.terminalOutput !== undefined) entregasDoLote.push(ultimo.terminalOutput);
             if (ultimo.action === 'breakLoop') {
                 if (depois.length > 0) loopMessages.push({ role: 'system', content: `[NÃO EXECUTADAS] Pedidas na mesma lista, depois da interrupção: ${depois.join(', ')}.` });
                 break;
             }
         }
         estado.acoesDepoisDesta = undefined;
-        const textoFinal = this.textoQueFechaOTurno(entregaDoLote, stepCount, cycleHistory, trace, channelContext, move);
+        const textoFinal = this.textoQueFechaOTurno(entregasDoLote, acoes.length, stepCount, cycleHistory, trace, channelContext, move);
         return textoFinal !== null ? { action: 'earlyReturn', result: textoFinal } : ultimo;
     }
 
@@ -3383,6 +3402,12 @@ export class AgentLoop {
                     }
                 }
 
+                if (toolName === 'send_document' && channelContext?.deliveryTracking?.deferSendDocument) {
+                    loopMessages.push({ role: 'tool', content: this.adiarDocumento(atomicData.action.input || {}, stepCount, channelContext, trace, cycleHistory) });
+                    usedToolInputs.add(inputKey);
+                    return barrada('continueLoop');
+                }
+
                 // Mesmo guard do caminho de tool-calling nativo (linha ~1645): send_audio
                 // não tem file_path estável, então não pode reusar o dedup de send_document.
                 // Sem isso, um step "agentloop" que já entregou áudio e é re-executado do
@@ -3419,7 +3444,7 @@ export class AgentLoop {
                 // ADR-005/ADR-028: mesmo portão do tool-calling nativo — pede autorização com botões, em vez de deixar a
                 // chamada cair na recusa do ProactiveRecovery.
                 if (ToolRegistry.requiresAuthorization(toolName, atomicData.action.input || {})) {
-                    return { action: 'earlyReturn', result: this.pedirAutorizacao(conversationId, toolName, atomicData.action.input || {}, userText, intentDecision, stepCount, move) };
+                    return { action: 'earlyReturn', result: this.pedirAutorizacao(conversationId, toolName, atomicData.action.input || {}, userText, intentDecision, stepCount, trace, move) };
                 }
 
                 const toolStartTime = Date.now();
@@ -3591,16 +3616,20 @@ export class AgentLoop {
      * o atalho não se aplica: o loop continua para uma síntese normal (LLM compõe a
      * resposta incorporando os dois resultados), preservando o comportamento original
      * (atalho intacto) para o caso comum de um único `send_document`/`send_audio`.
+     *
+     * Revisão de 23/12/2026: o atalho também exige que TODAS as chamadas do passo tenham entregue. Com uma entrega falha,
+     * barrada ou de nome inexistente, o turno fechava com o texto da que deu certo e o usuário não sabia da outra.
      */
     private textoQueFechaOTurno(
-        entregaDoLote: string | null,
+        entregasDoLote: string[],
+        chamadasDoPasso: number,
         stepCount: number,
         cycleHistory: Array<{ step: number; tool: string; input: string; status: string }>,
         trace: ExecutionTrace,
         channelContext: ChannelContext | undefined,
         move: (event: AgentFSMEvent, meta?: Record<string, unknown>) => void,
     ): string | null {
-        if (entregaDoLote === null) return null;
+        if (entregasDoLote.length === 0) return null;
         const otherToolCallsThisBatch = cycleHistory.some(
             h => h.step === stepCount && !ToolRegistry.isTerminalDelivery(h.tool)
         );
@@ -3608,11 +3637,70 @@ export class AgentLoop {
             log.info(`[${this.ts()}] [TASK-FSM] Terminal tool succeeded mas há outra tool não-terminal no mesmo batch — síntese normal em vez do atalho (issue 046)`);
             return null;
         }
+        if (entregasDoLote.length < chamadasDoPasso) {
+            log.info(`[${this.ts()}] [TASK-FSM] ${entregasDoLote.length} de ${chamadasDoPasso} entregas do passo deram certo — o modelo escreve a resposta com o que faltou`);
+            return null;
+        }
+        const entregue = [...new Set(entregasDoLote)].join('\n\n');
         log.info(`[${this.ts()}] [TASK-FSM] Terminal batch done → task DONE, returning result`);
         move('FINAL_READY', { step: stepCount, terminal: true });
-        traceManager.completeTrace(trace, 'completed', entregaDoLote);
-        this.persistTrace(trace, stepCount, 'completed', entregaDoLote, channelContext);
-        return entregaDoLote;
+        traceManager.completeTrace(trace, 'completed', entregue);
+        this.persistTrace(trace, stepCount, 'completed', entregue, channelContext);
+        return entregue;
+    }
+
+    /**
+     * Dentro de um objetivo, o `send_document` é registrado e sai depois da validação. Um lugar só para o tool-calling nativo e o
+     * protocolo em JSON: no JSON o arquivo saía na hora e, se a etapa parasse para pedir uma aprovação, rodava de novo e o
+     * enviava outra vez (revisão de 23/12/2026). Devolve o texto para o modelo.
+     */
+    private adiarDocumento(
+        args: Record<string, unknown>,
+        stepCount: number,
+        channelContext: ChannelContext | undefined,
+        trace: ExecutionTrace,
+        cycleHistory: Array<{ step: number; tool: string; input: string; status: string }>,
+    ): string {
+        const filePath = String(args.file_path ?? args.path ?? '(unknown)');
+        const alreadyRegistered = channelContext?.deliveryTracking?.isDeferredArtifact?.(filePath) ?? false;
+        log.info(
+            `[${this.ts()}] [AGENTLOOP-SEND]` +
+            ` deferred=true` +
+            ` reason=goal_execution_policy` +
+            ` file_path="${filePath}"` +
+            ` already_registered=${alreadyRegistered}`
+        );
+        if (!alreadyRegistered) {
+            channelContext?.deliveryTracking?.deferSendDocument?.(args);
+        }
+        // Mensagem semanticamente neutra: não instrui o LLM a "continuar trabalhando"
+        // pois isso causava loop de re-chamadas ao send_document.
+        // O envio acontece DEPOIS desta resposta (após a validação do objetivo) — a resposta não pode dizer "enviei".
+        // Juízes de grounding, 15/10/2026 (5 comentários em 2 goals): "criados e enviados!" sem nenhum envio nas
+        // evidências → não avaliável/reprovado → o passo era refeito.
+        const comoDizer = 'Na resposta ao usuário, diga que o arquivo será enviado em seguida — ele ainda NÃO foi enviado.';
+        const deferMsg = alreadyRegistered
+            ? `[DIFERIDO-DEDUP] O documento "${filePath}" já foi registrado para entrega. Não reenvie este artefato. ${comoDizer} Se não há outras tarefas pendentes, conclua com uma resposta final ao usuário.`
+            : `[DIFERIDO] Documento "${filePath}" registrado para entrega após validação. Não reenvie este artefato. ${comoDizer} Continue apenas se ainda existirem tarefas pendentes não relacionadas à entrega deste arquivo.`;
+        // O registro do envio é um FATO desta execução — entra no rastro como resultado de ferramenta, e por ele chega ao
+        // juiz de grounding como evidência (evidencesFromTrace). Antes, só o agente sabia: o juiz não via envio nenhum.
+        this.recordDeferredDeliveryInTrace(
+            trace,
+            'send_document',
+            args,
+            `Envio de "${filePath}" registrado: o arquivo será entregue ao usuário logo após a validação do objetivo (ainda não enviado).`,
+        );
+        // FIX E (docs/analises-arquiteturais/INVESTIGACAO_TOOL_DEDUP_2026-07-13.md): este branch nunca
+        // escrevia em cycleHistory, deixando o DELIVERY-GUARD (abaixo, no fim do
+        // loop) cego a um defer bem-sucedido — ele recalcula `sentFile` só a
+        // partir de cycleHistory, então via achar `wroteFile && !sentFile` e
+        // reinjetar "[ENTREGA PENDENTE] ... USE send_document AGORA" por cima de
+        // um arquivo que já tinha sido corretamente registrado para entrega.
+        // status:'deferred' (não 'success') propositalmente — alinha com o que
+        // channelContext.deliveryTracking.isDeferredArtifact já sabe, sem se passar por um envio
+        // confirmado de verdade.
+        cycleHistory.push({ step: stepCount, tool: 'send_document', input: JSON.stringify(args), status: 'deferred' });
+        return deferMsg;
     }
 
     /** Fato para o modelo: a ferramenta pedida não existe neste turno (nome errado, ou fora das permitidas — ADR-056). */
@@ -3664,13 +3752,14 @@ export class AgentLoop {
         });
 
         if (toolCalls && toolCalls.length > 0) {
-            // Tracks the last successful terminal tool in this batch.
+            // Tracks the successful terminal tools in this batch.
             // We intentionally do NOT return inside the for loop so that all
             // send_document / send_audio calls in a single batch are executed
             // before the turn ends (fixes the "only index.html sent" bug).
-            let terminalBatchResult: string | null = null;
+            const entregasDoLote: string[] = [];
 
             for (const [indice, toolCall] of toolCalls.entries()) {
+                if (turnSignal.aborted) break;
                 this.getTurnState(conversationId).acoesDepoisDesta = toolCalls.slice(indice + 1).map(t => t.name);
                 const singleResult = await this.dispatchSingleNativeToolCall(
                     toolCall, stepCount, channelContext, conversationId, userText, intentDecision, trace,
@@ -3688,12 +3777,12 @@ export class AgentLoop {
                 consecutiveToolFailures = singleResult.consecutiveToolFailures;
                 guardsTriggered = singleResult.guardsTriggered;
                 toolFailureCount = singleResult.toolFailureCount;
-                if (singleResult.terminalOutput !== undefined) terminalBatchResult = singleResult.terminalOutput;
+                if (singleResult.terminalOutput !== undefined) entregasDoLote.push(singleResult.terminalOutput);
                 if (singleResult.action === "breakFor") break;
             }
 
             this.getTurnState(conversationId).acoesDepoisDesta = undefined;
-            const textoFinal = this.textoQueFechaOTurno(terminalBatchResult, stepCount, cycleHistory, trace, channelContext, move);
+            const textoFinal = this.textoQueFechaOTurno(entregasDoLote, toolCalls.length, stepCount, cycleHistory, trace, channelContext, move);
             if (textoFinal !== null) return { action: 'earlyReturn', result: textoFinal };
 
             return {
@@ -3721,6 +3810,7 @@ export class AgentLoop {
         userText: string,
         intentDecision: IntentDecision,
         stepCount: number,
+        trace: ExecutionTrace,
         move: (event: AgentFSMEvent, meta?: Record<string, unknown>) => void,
     ): ProcessedResult {
         log.warn(`[${this.ts()}] [AUTH] Dangerous tool BLOCKED: ${toolName}. Waiting for human approval.`);
@@ -3735,6 +3825,7 @@ export class AgentLoop {
             // Canais com workflowCallback (Telegram, WhatsApp, Discord, Signal) rotearão o callback
             // diretamente ao WorkflowEngine — sem passar pelo LLM pipeline.
             const alteracoesAntes = this.getTurnState(conversationId).alteracoes;
+            const resultadosAntes = AgentLoop.evidencesFromTrace(trace).map(e => ({ ferramenta: e.tool, ...(e.input ? { argumentos: e.input } : {}), resultado: e.output }));
             const ctx: ContinuationContext = {
                 workflow: this.inferWorkflowName(intentDecision.intent, toolName),
                 step: toolName,
@@ -3743,6 +3834,7 @@ export class AgentLoop {
                 alternativeTools: this.findSafeAlternatives(toolName),
                 ...(alteracoesAntes?.length ? { alteracoesAntes: [...alteracoesAntes] } : {}),
                 ...(naoExecutadas.length ? { naoExecutadas } : {}),
+                ...(resultadosAntes.length ? { resultadosAntes } : {}),
             };
             const txn = this.workflowEngine.createTransaction(conversationId, toolName, args, ctx);
             txnId = txn.id;
@@ -3784,7 +3876,7 @@ export class AgentLoop {
         // GoalExecutionLoop faz exatamente a mesma, com a mesma resposta.
         const isDangerous = ToolRegistry.requiresAuthorization(toolName, toolCall.arguments);
         if (isDangerous) {
-            return { action: 'earlyReturn', result: this.pedirAutorizacao(conversationId, toolName, toolCall.arguments, userText, intentDecision, stepCount, move) };
+            return { action: 'earlyReturn', result: this.pedirAutorizacao(conversationId, toolName, toolCall.arguments, userText, intentDecision, stepCount, trace, move) };
         }
 
         // Guard: bloqueia edit repetido no mesmo arquivo (previne append-loop)
@@ -4213,50 +4305,7 @@ export class AgentLoop {
 
         // FIX C: quando em contexto de goal-execution, adiar send_document para pós-validação
         if (toolName === 'send_document' && channelContext?.deliveryTracking?.deferSendDocument) {
-            const filePath = String(toolCall.arguments?.file_path ?? toolCall.arguments?.path ?? '(unknown)');
-            const alreadyRegistered = channelContext.deliveryTracking.isDeferredArtifact?.(filePath) ?? false;
-            log.info(
-                `[${this.ts()}] [AGENTLOOP-SEND]` +
-                ` deferred=true` +
-                ` reason=goal_execution_policy` +
-                ` file_path="${filePath}"` +
-                ` already_registered=${alreadyRegistered}`
-            );
-            if (!alreadyRegistered) {
-                channelContext.deliveryTracking.deferSendDocument(toolCall.arguments ?? {});
-            }
-            // Mensagem semanticamente neutra: não instrui o LLM a "continuar trabalhando"
-            // pois isso causava loop de re-chamadas ao send_document.
-            // O envio acontece DEPOIS desta resposta (após a validação do objetivo) — a resposta não pode dizer "enviei".
-            // Juízes de grounding, 15/10/2026 (5 comentários em 2 goals): "criados e enviados!" sem nenhum envio nas
-            // evidências → não avaliável/reprovado → o passo era refeito.
-            const comoDizer = 'Na resposta ao usuário, diga que o arquivo será enviado em seguida — ele ainda NÃO foi enviado.';
-            const deferMsg = alreadyRegistered
-                ? `[DIFERIDO-DEDUP] O documento "${filePath}" já foi registrado para entrega. Não reenvie este artefato. ${comoDizer} Se não há outras tarefas pendentes, conclua com uma resposta final ao usuário.`
-                : `[DIFERIDO] Documento "${filePath}" registrado para entrega após validação. Não reenvie este artefato. ${comoDizer} Continue apenas se ainda existirem tarefas pendentes não relacionadas à entrega deste arquivo.`;
-            // O registro do envio é um FATO desta execução — entra no rastro como resultado de ferramenta, e por ele chega ao
-            // juiz de grounding como evidência (evidencesFromTrace). Antes, só o agente sabia: o juiz não via envio nenhum.
-            this.recordDeferredDeliveryInTrace(
-                trace,
-                'send_document',
-                toolCall.arguments ?? {},
-                `Envio de "${filePath}" registrado: o arquivo será entregue ao usuário logo após a validação do objetivo (ainda não enviado).`,
-            );
-            loopMessages.push({
-                role: 'tool',
-                content: deferMsg,
-                tool_call_id: toolCall.id,
-            });
-            // FIX E (docs/analises-arquiteturais/INVESTIGACAO_TOOL_DEDUP_2026-07-13.md): este branch nunca
-            // escrevia em cycleHistory, deixando o DELIVERY-GUARD (abaixo, no fim do
-            // loop) cego a um defer bem-sucedido — ele recalcula `sentFile` só a
-            // partir de cycleHistory, então via achar `wroteFile && !sentFile` e
-            // reinjetar "[ENTREGA PENDENTE] ... USE send_document AGORA" por cima de
-            // um arquivo que já tinha sido corretamente registrado para entrega.
-            // status:'deferred' (não 'success') propositalmente — alinha com o que
-            // channelContext.deliveryTracking.isDeferredArtifact já sabe, sem se passar por um envio
-            // confirmado de verdade.
-            cycleHistory.push({ step: stepCount, tool: 'send_document', input: JSON.stringify(toolCall.arguments ?? {}), status: 'deferred' });
+            loopMessages.push({ role: 'tool', content: this.adiarDocumento(toolCall.arguments ?? {}, stepCount, channelContext, trace, cycleHistory), tool_call_id: toolCall.id });
             usedToolInputs.add(inputKey);
             return passthrough();
         }

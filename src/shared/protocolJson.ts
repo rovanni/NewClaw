@@ -104,23 +104,24 @@ function ehRespostaFinal(v: unknown): v is AcaoDoProtocolo {
  * Este texto é uma mensagem interna do protocolo (thought/action), e não uma resposta? Só FORMA. Quem chama tira antes o que há
  * para entregar (`action.content`); o que sobra e responde `true` aqui nunca vai ao usuário.
  *
- * JSON lido: tem `thought`, ou `action` em objeto/lista ocupando o texto todo (com prosa em volta pode ser um exemplo dado ao
- * usuário — só conta se a ação for das nossas). JSON que não se lê (cortado, malformado): as marcas do protocolo fora de code fences.
+ * JSON lido: a ação é das nossas, ou o texto todo é o JSON com `thought`/`action`. Com prosa em volta, um `thought` sozinho num
+ * bloco de código pode ser o exemplo que o usuário pediu: aí, e no JSON que não se lê (cortado, malformado), valem as marcas do
+ * protocolo fora de code fences.
  */
 export function ehJsonInterno(texto: string): boolean {
     const limpo = texto.trim();
     if (!limpo) return false;
     const parsed = parseProtocolJson(limpo);
-    if (parsed !== null && hasProtocolKeys(parsed)) {
-        if ('thought' in parsed) return true;
+    const lido = parsed !== null && hasProtocolKeys(parsed);
+    if (lido) {
         if (parsed.action?.type === 'tool' || parsed.action?.type === 'final_answer') return true;
         const semCerca = limpo.replace(/^```\w*\s*/, '').replace(/\s*```$/, '');
         const inteiro = tryParseJsonCandidate(semCerca) as { action?: unknown; actions?: unknown } | null;
-        return inteiro !== null && ((inteiro.action !== null && typeof inteiro.action === 'object') || temAcaoNossa(inteiro.actions));
+        if (inteiro !== null) return 'thought' in inteiro || (inteiro.action !== null && typeof inteiro.action === 'object') || temAcaoNossa(inteiro.actions);
     }
     const semCercas = limpo.replace(/```[\s\S]*?```/g, '');
     return /^\s*\{[\s\S]*?"thought"\s*:/.test(limpo)
-        || /```json\s*\{\s*"thought"\s*:/.test(limpo)
+        || (!lido && /```json\s*\{\s*"thought"\s*:/.test(limpo))
         || /^\s*```json[\s\S]*?"thought"\s*:/.test(limpo)
         || /\{\s*"thought"\s*:\s*"/.test(semCercas)
         || /"thought"\s*:\s*"[\s\S]{0,4000}?"actions?"\s*:\s*[[{]/.test(semCercas)

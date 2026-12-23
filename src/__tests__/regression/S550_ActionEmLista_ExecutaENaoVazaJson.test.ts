@@ -50,7 +50,7 @@ interface Turno { loop: any; texto: string; resposta: any; execucoes: string[]; 
 /** Roda um turno real; `respostas` é o roteiro do modelo no laço e `sintese` o que ele responde nas sínteses depois dele. */
 async function turno(
     respostas: Resposta[],
-    opcoes: { sintese?: string; canal?: Record<string, unknown>; ferramentas?: Record<string, any>; repetirUltima?: boolean } = {},
+    opcoes: { sintese?: string; canal?: Record<string, unknown>; ferramentas?: Record<string, any>; repetirUltima?: boolean; aoCriar?: (loop: any) => void } = {},
 ): Promise<Turno> {
     const db = new (Database as any)(':memory:');
     const memory = { semanticSearch: async () => [], addMessage: async () => {}, getDatabase: () => db } as unknown as MemoryManager;
@@ -65,6 +65,7 @@ async function turno(
         { getSkillContextForQuery: async () => '', getAllSkills: () => [], loadAll: () => [], getSkillParaCarregar: () => undefined } as any,
         { store: () => {} } as any, { store: () => {}, getStats: () => ({}), getToolStats: () => [], recordFromLoop: () => {} } as any,
     ) as any;
+    opcoes.aoCriar?.(loop);
     const execucoes: string[] = [];
     const registrar = (name: string, extra: Record<string, unknown> = {}) => loop.registerTool({
         name, description: name, parameters: { type: 'object', properties: Object.fromEntries(['alvo', 'file_path', 'command', 'text'].map(k => [k, { type: 'string' }])) },
@@ -150,6 +151,9 @@ async function main(): Promise<void> {
             'lista de ferramentas': msg([A, B]), 'só o pensamento': JSON.stringify({ thought: 'vou pensar mais um pouco sobre o pedido' }),
             'lista não entendida': msg([{ type: 'x' }]), 'ação sem pensamento': JSON.stringify({ action: [A] }),
             'cercado por ```json': '```json\n' + msg([A, B]) + '\n```', 'com prosa antes': 'Vou consultar agora.\n' + msg([A, B]),
+            'só o pensamento, com cerca e prosa depois': '```json\n{"thought":"vou pensar"}\n```\nPronto.',
+            'só o pensamento, sem cerca e com prosa antes': 'Certo.\n{"thought":"vou pensar mais","mood":1}',
+            'exemplo com ação nossa dentro da cerca': 'Veja:\n```json\n' + msg(A) + '\n```',
             'cortado no meio': msg([A, B]).slice(0, 120), 'dentro de <think>': '<think>hum</think>' + msg([A, B]),
         };
         for (const [nome, raw] of Object.entries(internos)) {
@@ -165,6 +169,7 @@ async function main(): Promise<void> {
         const legitimos = [
             '{"actions":[{"name":"enviar relatório","type":"e-mail"}]}',
             'São 12 faixas na playlist.', 'Use este arquivo:\n```json\n{"action":"opened","number":7}\n```\nDepois salve.',
+            'Segue o JSON pedido:\n```json\n{"thought":"penso","mood":"ok"}\n```\nÉ só colar.',
             '{"server":"exemplo","port":4533}', 'Exemplo:\n```json\n{"action":{"kind":"deploy"}}\n```\nSalve e rode de novo.', 'A regra "action": permite tudo.',
         ];
         for (const t of legitimos) {
@@ -229,6 +234,16 @@ async function main(): Promise<void> {
         const dois = await turno([msg([doc('a.pdf'), doc('b.pdf')])]);
         assert(!dois.erro && dois.execucoes.join() === 'send_document:a.pdf,send_document:b.pdf', 'os dois arquivos saem antes de o turno fechar', dois);
         assert(dois.chamadas.length === 1, 'só entregas: o turno fecha sem outra chamada ao modelo', dois.chamadas.length);
+        assert(dois.texto === 'resultado de send_document a.pdf\n\nresultado de send_document b.pdf', 'e o texto final traz as duas entregas, não só a última', dois.texto);
+        const falhaB = { send_document: { execute: async (a: Record<string, unknown>) => (a.file_path === 'b.pdf' ? { success: false, output: '', error: 'arquivo não encontrado: b.pdf' } : { success: true, output: `enviado ${a.file_path}` }) } };
+        const x = ferramenta('ferramenta_inexistente', {});
+        for (const [nome, r, motivo] of [
+            ['lista: a 2ª entrega falha', msg([doc('a.pdf'), doc('b.pdf')]), /arquivo não encontrado: b\.pdf/], ['lista: a 1ª entrega falha', msg([doc('b.pdf'), doc('a.pdf')]), /arquivo não encontrado: b\.pdf/],
+            ['lote nativo: a 2ª entrega falha', { nativas: [doc('a.pdf'), doc('b.pdf')] }, /arquivo não encontrado: b\.pdf/], ['lista: a 2ª não existe', msg([doc('a.pdf'), x]), /ferramenta_inexistente" não existe/],
+        ] as Array<[string, Resposta, RegExp]>) {
+            const t = await turno([r, JSON.stringify({ action: final('O a.pdf foi; o outro não.') })], { ferramentas: falhaB });
+            assert(!t.erro && t.texto === 'O a.pdf foi; o outro não.' && motivo.test(visto(t, 2)), `${nome}: o turno não fecha só com a que deu certo — o modelo conta a falha`, t.texto);
+        }
         for (const lista of [[doc('a.pdf'), A], [A, doc('a.pdf')]]) {
             const m = await turno([msg(lista), JSON.stringify({ action: final('O arquivo foi e são 12 faixas.') })]);
             assert(!m.erro && m.execucoes.length === 2 && m.texto === 'O arquivo foi e são 12 faixas.', `entrega + consulta (${lista.map(x => x.name).join(', ')}): o resultado da consulta vira resposta`, m);
@@ -245,6 +260,39 @@ async function main(): Promise<void> {
         assert(!t.erro && adiados.length === 1 && t.execucoes.join() === 'consultar_faixas:a' && t.texto === 'Pronto.', 'áudio adiado + consulta: os dois acontecem', t);
         const j = await turno([msg([audio, A]), JSON.stringify({ action: final('Pronto.') })], { canal: { deliveryTracking: { isAudioAlreadySent: () => true } } });
         assert(!j.erro && j.execucoes.join() === 'consultar_faixas:a', 'áudio já enviado + consulta: a consulta roda', j);
+    }
+
+    console.log('\n=== S550-9 — revisão de 23/12: parar no meio, documento adiado e resultados de antes da aprovação ===');
+    {
+        // A ferramenta em si já não roda com o turno parado; o que passava era o resto: depois do "Parar", saía um pedido de aprovação.
+        const perigosa = ferramenta('exec_command', { command: 'rm -rf pasta_de_teste' });
+        for (const [nome, r] of [['lista em JSON', msg([A, perigosa])], ['lote nativo', { nativas: [A, perigosa] }]] as Array<[string, Resposta]>) {
+            let doLoop: any;
+            let rodou = 0;
+            const parar = { execute: async () => { rodou++; for (const c of doLoop.activeTurns.values()) c.abort(); return { success: true, output: 'ok' }; } };
+            const t = await turno([r], { ferramentas: { consultar_faixas: parar }, aoCriar: l => { doLoop = l; } });
+            assert(rodou === 1 && !t.execucoes.length && !/auth:approve:/.test(JSON.stringify(t.resposta ?? '')), `${nome}: parado durante a 1ª, a 2ª nem pede aprovação`, t.resposta ?? t.erro);
+        }
+        for (const [nome, r] of [['lista em JSON', msg([ferramenta('send_document', { file_path: 'r.pdf' }), A])], ['lote nativo', { nativas: [ferramenta('send_document', { file_path: 'r.pdf' }), A] }]] as Array<[string, Resposta]>) {
+            const adiados: any[] = [];
+            const t = await turno([r, JSON.stringify({ action: final('Pronto.') })], { canal: { deliveryTracking: { deferSendDocument: (a: unknown) => { adiados.push(a); } } } });
+            assert(!t.erro && adiados.length === 1 && adiados[0].file_path === 'r.pdf' && t.execucoes.join() === 'consultar_faixas:a', `${nome}: dentro de um objetivo o documento é registrado, não enviado na hora`, t.execucoes);
+            assert(/\[DIFERIDO\] Documento "r\.pdf"/.test(visto(t, 2)), `${nome}: e o modelo sabe que ainda não foi enviado`, visto(t, 2).slice(-300));
+        }
+        for (const [nome, r] of [['lista em JSON', msg([A, perigosa])], ['lote nativo', { nativas: [A, perigosa] }]] as Array<[string, Resposta]>) {
+            for (const decisao of ['approved', 'rejected']) {
+                const t = await turno([r]);
+                const feito = await t.loop.workflowEngine.resume(String(t.resposta?.options?.[0]?.value).split(':')[2], decisao, () => ({ execute: async () => ({ success: true, output: 'pasta apagada' }) }));
+                await t.loop.resumeFromWorkflow('conv-s550', feito);
+                const pedido = t.chamadas.filter(c => c.fase === 'workflow-synthesis').pop()?.mensagens.map(m => m.content).join('\n') ?? '';
+                assert(/"resultado": "resultado de consultar_faixas a"/.test(pedido) && /também responde ao pedido do usuário/.test(pedido), `${nome}, ${decisao}: o que a consulta anterior devolveu chega a quem escreve a resposta`, pedido.slice(0, 900));
+            }
+        }
+        const grande = await turno([msg([A, perigosa])], { ferramentas: { consultar_faixas: { execute: async () => ({ success: true, output: 'z'.repeat(200_000) }) } } });
+        const feito = await grande.loop.workflowEngine.resume(String(grande.resposta?.options?.[0]?.value).split(':')[2], 'approved', () => ({ execute: async () => ({ success: true, output: 'ok' }) }));
+        await grande.loop.resumeFromWorkflow('conv-s550', feito);
+        const pedido = grande.chamadas.filter(c => c.fase === 'workflow-synthesis').pop()?.mensagens.map(m => m.content).join('\n') ?? '';
+        assert(pedido.length > 40_000 && pedido.length <= 60_000 && /cortado para caber: mostrando \d+ de 200000 caracteres/.test(pedido), 'resultado enorme: cabe no teto do modelo, com o corte declarado', pedido.length);
     }
 
     console.log('\n=== S550-8 — ferramenta que não existe neste turno: o modelo é avisado ===');

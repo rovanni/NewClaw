@@ -11,7 +11,7 @@
  * Execução: npx ts-node src/__tests__/regression/S552_EmojiCortadoNaoDerrubaAChamada.test.ts
  */
 import { corpoJsonDaChamada, type ILLMProvider } from '../../core/providerTypes';
-import { OpenAIProvider } from '../../core/OpenAIProvider';
+import { OpenAIProvider, toOpenAIMessage } from '../../core/OpenAIProvider';
 import { AnthropicProvider } from '../../core/AnthropicProvider';
 import { GeminiProvider } from '../../core/GeminiProvider';
 import { OllamaProvider } from '../../core/OllamaProvider';
@@ -33,6 +33,10 @@ async function main(): Promise<void> {
 
     const corpo = corpoJsonDaChamada({ a: [CORTADO, INTEIRO], n: 1, nada: undefined });
     assert(corpo === JSON.stringify({ a: ['Resultado: \uFFFD', INTEIRO], n: 1 }), 'só a metade muda; emoji inteiro, números e ausentes ficam iguais', corpo);
+
+    const historico = toOpenAIMessage({ role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'write', arguments: { content: CORTADO, outro: INTEIRO } }] });
+    const args = (historico.tool_calls as Array<{ function: { arguments: string } }>)[0].function.arguments;
+    assert(!temMetade(args) && JSON.parse(args).content === 'Resultado: \uFFFD' && JSON.parse(args).outro === INTEIRO, 'argumentos de uma chamada anterior também saem sem a metade', args);
 
     const fetchOriginal = globalThis.fetch;
     const corpos: string[] = [];

@@ -378,7 +378,8 @@ console.log('\n=== S230-16 — Fix presente estruturalmente: GoalExecutionLoop.t
         // não-regressão abaixo (semântica antiga "undefined = sempre elegível") continua de pé.
         // 23/12/2026 (S551): terceiro uso, também em dispatchAgentloopStep() — o resultado de outra geração passou a ser
         // evidência, marcado como anterior; a mesma pergunta ("é da geração atual?") decide se leva a marca.
-        (source.match(/\(a\.planGeneration \?\? 0\) === currentGeneration/g) ?? []).length === 3,
+        // Mesma data: o mesmo predicado também separa a evidência que vai primeiro ao juiz e os textos prontos da mensagem final.
+        (source.match(/\(a\.planGeneration \?\? 0\) === currentGeneration/g) ?? []).length === 5,
         'belongsToCurrentGeneration (buildResult) E priorStepEvidence (dispatchAgentloopStep) usam a mesma semântica fechada (undefined = geração 0), não "sempre elegível"',
     );
     assert(

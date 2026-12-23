@@ -104,7 +104,7 @@ console.log('\n=== S292.5 — auditoria estrutural: o código real usa esta chec
     const idx = src.indexOf('const otherToolCallsThisBatch = cycleHistory.some(');
     assert(idx > 0, 'AgentLoop.ts declara otherToolCallsThisBatch via cycleHistory.some(...)', idx);
 
-    const trecho = src.slice(idx, idx + 800);
+    const trecho = src.slice(idx, idx + 1200);
     assert(
         /h\.step === stepCount && !ToolRegistry\.isTerminalDelivery\(h\.tool\)/.test(trecho),
         'a expressão escopa por step === stepCount e usa ToolRegistry.isTerminalDelivery (mesma fonte única de S209)',
@@ -117,8 +117,8 @@ console.log('\n=== S292.5 — auditoria estrutural: o código real usa esta chec
     );
     // 23/12/2026: a regra virou um método só, usado pelo lote nativo e pela lista em JSON. O comportamento num turno real, pelos
     // dois caminhos, é provado em S550-6.
-    const chamadas = src.match(/= this\.textoQueFechaOTurno\((?:terminalBatchResult|entregaDoLote),/g) ?? [];
-    assert(chamadas.length === 2 && src.split("traceManager.completeTrace(trace, 'completed', entregaDoLote)").length === 2,
+    const chamadas = src.match(/= this\.textoQueFechaOTurno\(entregasDoLote, (?:toolCalls|acoes)\.length,/g) ?? [];
+    assert(chamadas.length === 2 && src.split("traceManager.completeTrace(trace, 'completed', entregue)").length === 2,
         'os dois caminhos (nativo e JSON) fecham o turno só por esse ponto', chamadas);
 }
 

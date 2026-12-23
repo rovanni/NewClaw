@@ -136,13 +136,33 @@ export class ValidationEngine {
         return secoes.join('\n\n');
     }
 
+    private modeloDaChamada(opcoes: OpcoesDaChamada): string {
+        return opcoes.modelo ?? this.modeloDoJuiz ?? this.resolverModelo(CHAVE_DO_MODELO_DO_JUIZ) ?? '';
+    }
+
+    private async tetoDoModelo(modelo: string): Promise<{ chars: number; origem: string }> {
+        return typeof this.providerFactory.tetoDeEntrada === 'function'
+            ? await this.providerFactory.tetoDeEntrada(modelo || undefined).catch(() => ({ chars: DECISION_PROMPT_MAX_CHARS, origem: 'padrão (falha ao medir)' }))
+            : { chars: DECISION_PROMPT_MAX_CHARS, origem: 'padrão' };
+    }
+
+    /**
+     * O prompt deste tipo, com estas entradas, cabe no teto do juiz? Para quem tem evidência complementar e precisa escolher o que
+     * vai — sem isto, acrescentar histórico tirava a conferência inteira ("acima do teto, não avaliável").
+     */
+    async cabe(tipo: string, entradas: Record<string, string | undefined>, opcoes: OpcoesDaChamada = {}): Promise<boolean> {
+        const d = this.registro.obter(tipo);
+        if (!d) throw new Error(`Tipo de validação não registrado: "${tipo}"`);
+        return this.montarPrompt(d, entradas, this.relogio()).length <= (await this.tetoDoModelo(this.modeloDaChamada(opcoes))).chars;
+    }
+
     async validar<T = VereditoPadrao>(tipo: string, entradas: Record<string, string | undefined>, opcoes: OpcoesDaChamada = {}): Promise<ResultadoDaValidacao<T>> {
         const d = this.registro.obter(tipo) as DescritorDeValidacao<T> | undefined;
         if (!d) throw new Error(`Tipo de validação não registrado: "${tipo}"`);
         const t0 = Date.now();
         const avaliacaoId = novaAvaliacaoId();
         const telemetria: CallTelemetry = { attempts: [] };
-        const modelo = opcoes.modelo ?? this.modeloDoJuiz ?? this.resolverModelo(CHAVE_DO_MODELO_DO_JUIZ) ?? '';
+        const modelo = this.modeloDaChamada(opcoes);
         let prompt = '';
         let saidaBruta: string | undefined;
         const modosTentados: string[] = [];
@@ -190,9 +210,7 @@ export class ValidationEngine {
         // O teto vem da janela REAL do modelo do juiz (medida pelo provedor); sem medição, o número conservador de sempre.
         // Antes era sempre 60 mil — um juiz de nuvem com janela de 1 milhão de tokens ficava "não avaliável" com 93–119 mil
         // caracteres e a resposta passava sem conferência (Windows, 15/10/2026).
-        const teto = typeof this.providerFactory.tetoDeEntrada === 'function'
-            ? await this.providerFactory.tetoDeEntrada(modelo || undefined).catch(() => ({ chars: DECISION_PROMPT_MAX_CHARS, origem: 'padrão (falha ao medir)' }))
-            : { chars: DECISION_PROMPT_MAX_CHARS, origem: 'padrão' };
+        const teto = await this.tetoDoModelo(modelo);
         if (prompt.length > teto.chars) {
             log.info(`[VALIDACAO] tipo=${d.tipo} prompt de ${prompt.length} chars excede ${teto.chars} (${teto.origem}) — não avaliável`);
             return naoAvaliavel(`prompt de ${prompt.length} chars excede o teto de ${teto.chars} (${teto.origem})`, 'acima_do_teto');

@@ -17,6 +17,8 @@
 import { GoalExecutionLoop } from '../../loop/GoalExecutionLoop';
 import { GoalStore } from '../../loop/GoalStore';
 import { ToolRegistry } from '../../core/ToolRegistry';
+import { ObserverValidator, type EvidenceItem } from '../../loop/ObserverValidator';
+import { vereditoGrounding, trechoDaFonte, orcamentoDeTeste } from './_fixtures/veredito';
 import { fakeProviderFactory, makeGoal, channelContext } from './_fixtures/goalLoopHarness';
 
 let passed = 0;
@@ -155,6 +157,76 @@ async function main(): Promise<void> {
         assert(evidencia.some(e => e.output === 'Preço do item: 2,69'), 'o valor do plano atual é evidência sem marca', evidencia);
         assert(evidencia.some(e => e.output === `${MARCA}\nPreço do item: 3,10`) && /vale o outro/.test(MARCA), 'o do plano anterior vai marcado: o atual prevalece', evidencia);
         assert(/ANTES DE O PLANO MUDAR[^\]]*vale o do plano atual/.test(prompt), 'a etapa lê a mesma regra', prompt.slice(-900));
+    }
+
+    console.log('\n=== S551-6 — comando que deu certo sem imprimir nada também foi executado ===');
+    {
+        const calado = (g: number) => tentativa('k', g, 'step_1', 'exec_command', { command: 'cat a >> b' }, '');
+        const deAntes: any = { planGeneration: 1, currentPlan: [{ ...etapaFinal(), id: 'step_9' }], attempts: [calado(0)] };
+        const atual: any = { planGeneration: 0, currentPlan: [{ ...etapaFinal(), status: 'completed' }, { ...etapaFinal(), id: 'step_9' }], attempts: [calado(0)] };
+        for (const [nome, g] of [['de antes do replano', deAntes], ['do plano atual', atual]] as const) {
+            const secao = GoalExecutionLoop.secaoDoPlanoParaEtapa(g, g.currentPlan.at(-1), vazio(), 8000);
+            assert(secao.includes('cat a >> b') && secao.includes('(sem output)'), `${nome}: aparece na lista do que já foi feito`, secao);
+        }
+    }
+
+    console.log('\n=== S551-7 — os argumentos contam no orçamento da etapa ===');
+    {
+        const script = { command: 'x'.repeat(40_000) };
+        const naEtapa: any = { planGeneration: 0, currentPlan: [etapaFinal()], attempts: [tentativa('p', 0, 'step_1', 'exec_command', script, 'feito', { acaoAprovada: true })] };
+        const antes: any = { planGeneration: 0, currentPlan: [{ ...etapaFinal(), status: 'completed' }, { ...etapaFinal(), id: 'step_2' }], attempts: [tentativa('p', 0, 'step_1', 'exec_command', script, 'feito')] };
+        for (const [nome, g] of [['ação aprovada na etapa', naEtapa], ['passo anterior', antes]] as const) {
+            const secao = GoalExecutionLoop.secaoDoPlanoParaEtapa(g, g.currentPlan.at(-1), vazio(), 8000);
+            assert(secao.length <= 8000 && /argumentos cortados: mostrando \d+ de 4\d{4} caracteres/.test(secao) && secao.includes('feito'), `${nome}: cabe, com o corte declarado e o resultado junto`, secao.length);
+        }
+    }
+
+    console.log('\n=== S551-8 — o histórico de antes do replano não tira a conferência da resposta ===');
+    {
+        const julgar = async (evidencias: EvidenceItem[]) => {
+            const prompts: string[] = [];
+            const v = new ObserverValidator({ getBudgetAuxiliar: orcamentoDeTeste, chatWithFallback: async (m: Array<{ content: string }>) => {
+                prompts.push(m[0].content);
+                return { status: 'success', content: vereditoGrounding([{ afirmacao: 'x', confere: 'sim', evidencia: 'E1', trecho: trechoDaFonte(m) }]), attempts: [] };
+            } } as any, 'm');
+            return { estado: (await v.validateGrounding('Resposta.', evidencias)).state, prompt: prompts[0] ?? '' };
+        };
+        const velha = (id: string, letra: string, n: number): EvidenceItem => ({ id, tool: 'read', output: letra.repeat(n), deEstrategiaAnterior: true });
+        const atual: EvidenceItem = { id: 'E1', tool: 'weather', output: LONDRINA };
+        const r = await julgar([atual, velha('E2', 'Q', 35_000), velha('E3', 'W', 70_000), velha('E4', 'Z', 35_000)]);
+        assert(r.estado === 'VALIDATED' && r.prompt.length <= 60_000 && r.prompt.includes(LONDRINA), 'com histórico demais, a resposta continua sendo conferida', { e: r.estado, n: r.prompt.length });
+        assert(r.prompt.includes('Z'.repeat(35_000)) && !/WWWW|QQQQ/.test(r.prompt), 'entra o mais novo que cabe, inteiro; o que não cabe sai inteiro', r.prompt.length);
+        assert(/NÃO COUBERAM nesta conferência 2 resultado\(s\)/.test(r.prompt) && /E2 read/.test(r.prompt) && /E3 read/.test(r.prompt), 'e o juiz sabe o que ficou de fora', r.prompt.slice(-300));
+        const cabe = await julgar([atual, velha('E2', 'Q', 100)]);
+        assert(cabe.prompt.includes('Q'.repeat(100)) && !/NÃO COUBERAM/.test(cabe.prompt), 'cabendo tudo, vai tudo, sem aviso');
+        const semVez = await julgar([{ ...atual, output: 'k'.repeat(70_000) }, velha('E2', 'Q', 100)]);
+        assert(semVez.estado === 'UNVALIDATED' && semVez.prompt === '', 'evidência do plano atual nunca é cortada: não coube, não é julgada', semVez.estado);
+        const { vistos, agente } = agenteQueAnota();
+        const { loop, goalStore } = montar(agente);
+        const goal = makeGoal(goalStore, [etapaFinal()], { planGeneration: 2, attempts: registro() } as any);
+        await (loop as any).runLoop(goal, channelContext, undefined, 0, 2);
+        const ev = (vistos[0]?.evidencia ?? []) as EvidenceItem[];
+        assert(ev.length === 3 && ev.every(e => e.deEstrategiaAnterior === true), 'o objetivo diz ao juiz quais resultados são de antes do replano', ev);
+    }
+
+    console.log('\n=== S551-9 — plano só de consultas: a mensagem final traz todas, não só a última (Qwen4, 23/12/2026) ===');
+    {
+        const juntas = 'Curitiba 32 °C, 425 processos, Londrina 30 °C.';
+        const { loop } = montar({ process: async () => '' } as any);
+        const escolher = (attempts: any[], resumo?: string) => (loop as any).pickBestAvailableContent({ planGeneration: 0, currentPlan: [], attempts }, resumo);
+        const [c, e, l] = registro();
+        const generico = 'Todos os critérios do checklist foram satisfeitos.';
+        assert(escolher([c, e, l], juntas) === juntas, 'consulta + comando + consulta: sai a resposta que junta tudo', escolher([c, e, l], juntas));
+        assert(escolher([c, l], juntas) === `${CURITIBA}\n\n${LONDRINA}`, 'só textos prontos: saem os dois, na ordem', escolher([c, l], juntas));
+        assert(escolher([c, e, l], generico) === `${CURITIBA}\n\n${LONDRINA}`, 'sem resposta escrita: os textos prontos, todos', escolher([c, e, l], generico));
+        assert(escolher([e], generico) === undefined, 'saída crua de comando nunca vira resposta', escolher([e], generico));
+        const memoria = tentativa('m', 0, 'step_4', 'memory_write', {}, 'Nó atualizado.');
+        const agendado = tentativa('g', 0, 'step_5', 'schedule', {}, 'Agendado.', { alteracoes: ['agendamento criado'] });
+        assert(escolher([l, memoria, agendado], juntas) === LONDRINA, 'gravação depois da consulta não muda a resposta (S247)', escolher([l, memoria, agendado], juntas));
+        const refeita = { ...l, id: 'a9', output: 'Londrina agora: 31°C' };
+        assert(escolher([l, refeita], juntas) === 'Londrina agora: 31°C', 'passo refeito: vale a última execução', escolher([l, refeita], juntas));
+        const doAgente = tentativa('r', 0, 'step_4', 'agentloop', {}, RESPOSTA);
+        assert(escolher([c, e, l, doAgente], juntas) === RESPOSTA, 'com etapa de resposta, continua valendo a dela');
     }
 
     console.log(`S551 RESULTADO: ${passed} passou | ${failed} falhou`);

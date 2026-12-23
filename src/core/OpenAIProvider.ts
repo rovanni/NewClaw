@@ -152,7 +152,7 @@ export function toOpenAIMessage(m: LLMMessage): Record<string, unknown> {
         corpo.tool_calls = toolCalls.map(tc => ({
             id: tc.id,
             type: 'function',
-            function: { name: tc.name, arguments: JSON.stringify(tc.arguments ?? {}) },
+            function: { name: tc.name, arguments: corpoJsonDaChamada(tc.arguments ?? {}) },
         }));
     }
     return corpo;
