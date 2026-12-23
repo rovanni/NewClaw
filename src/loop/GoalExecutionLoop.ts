@@ -2075,6 +2075,16 @@ export class GoalExecutionLoop {
         return { action: 'earlyReturn', result: this.buildResult(goal, false, totalCycles, totalReplans, pergunta, state.saidasCompletas) };
     }
 
+    /** O resultado final quando o goal foi abandonado enquanto o laço esperava (validação ou replanejamento); undefined = segue. */
+    private resultadoSeAbandonado(goalId: string, totalCycles: number, totalReplans: number, state: GoalExecutionState): GoalResult | undefined {
+        const atual = this.goalStore.getById(goalId);
+        if (atual?.status !== 'abandoned') return undefined;
+        const motivo = this.goalStore.consumeAbandonReason(goalId) ?? 'Goal interrompido: nova mensagem do usuário recebida durante a validação.';
+        log.info(`[GoalLoop] goal=${goalId} foi abandonado durante a validação ou o replanejamento — saindo do loop (${motivo})`);
+        const explicacao = this.gracefulDelivery.buildFailureMessage(atual, state.cognitiveContext, motivo);
+        return this.buildResult(atual, false, totalCycles, totalReplans, explicacao, state.saidasCompletas);
+    }
+
     private async runValidationNotAchievedPhase(
         goal: Goal,
         validation: Awaited<ReturnType<typeof this.validateGoalCompletion>>,
@@ -2087,6 +2097,10 @@ export class GoalExecutionLoop {
         audioDeliveredKey: string,
         semProgressoNoUltimoReplano = false,
     ): Promise<ValidationPhaseResult> {
+        // Cancelado durante a validação: a chamada abortada volta como "sem veredito", e isso não é um julgamento do objetivo.
+        // Sai antes de registrar um bloqueio falso e de replanejar um pedido que o usuário mandou parar (VPS, 23/12/2026).
+        const abandonado = this.resultadoSeAbandonado(goal.id, totalCycles, totalReplans, state);
+        if (abandonado) return { action: 'earlyReturn', result: abandonado };
         // LLM diz que o objetivo ainda não foi atingido
         log.info(`[GoalLoop] goal=${goal.id} not yet complete: ${validation.reason}`);
         // ADR-057: com falta do usuário o goal não replaneja — o ciclo de vida dele ("blocked") é registrado em pararEPerguntar.
@@ -2780,6 +2794,9 @@ export class GoalExecutionLoop {
             }
             log.info(`[GoalLoop] goal=${currentGoal.id} final validation failed at MAX_CYCLES: ${validation.reason}`);
         }
+        // Cancelado na conferência final ou no último replanejamento: nada é entregue depois do cancelamento, e parar não é falha.
+        const abandonadoNoFim = this.resultadoSeAbandonado(currentGoal.id, totalCycles, totalReplans, state);
+        if (abandonadoNoFim) return abandonadoNoFim;
         // O motivo da saída é um FATO a registrar e a dizer: antes o goal ia para "failed" sem uma linha de log explicando
         // (teste real 16/10/2026: 22 min, 4 replanos, "executing → failed" com um passo ainda por fazer e nada dizendo por quê).
         const pendentes = this.getPendingSteps(currentGoal.currentPlan);

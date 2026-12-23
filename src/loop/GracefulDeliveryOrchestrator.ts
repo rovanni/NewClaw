@@ -36,6 +36,7 @@
 
 import { createLogger } from '../shared/AppLogger';
 import { Goal, StepCognitiveContext } from './GoalTypes';
+import { MOTIVO_CANCELADO_PELO_USUARIO } from '../shared/domainTypes';
 
 const log = createLogger('GracefulDeliveryOrchestrator');
 
@@ -176,26 +177,33 @@ export class GracefulDeliveryOrchestrator {
         const lines: string[] = [];
         const lastBlocker = goal.blockers[goal.blockers.length - 1];
 
+        // Parar a pedido não é falha (VPS, 23/12/2026: quem cancelou leu "Não consegui completar", uma falha de validação que
+        // era o próprio cancelamento, e o conselho de reformular o pedido). Ficam só os fatos: o que já saiu e o que existe.
+        const canceladoPeloUsuario = reason === MOTIVO_CANCELADO_PELO_USUARIO;
+
         // 0. Manchete de atenção, quando quem registrou o último bloqueio deu uma (`GoalBlocker.alerta`, ex.: limite de uso
         //    do provedor) — antes de tudo, para não passar despercebida.
-        if (lastBlocker?.alerta) lines.push(`⚠️ **${lastBlocker.alerta}**`, '');
+        if (lastBlocker?.alerta && !canceladoPeloUsuario) lines.push(`⚠️ **${lastBlocker.alerta}**`, '');
 
         // 1. O que o usuário JÁ recebeu (fato mais importante — o goal pode ter entregue arquivos
         //    válidos e só depois esbarrado num step adicional; reproduzido ao vivo em 09/07/2026).
         // A sentinela de dedup do áudio (S44) não é arquivo: ao usuário, é a resposta que ele ouviu (S455).
         const deliveredShown = delivered.map(a => a === AUDIO_DELIVERED_SENTINEL ? 'a resposta em áudio' : a);
-        lines.push(delivered.length > 0
+        if (canceladoPeloUsuario) {
+            lines.push(`Parei, como você pediu: "${goal.userIntent.slice(0, 150)}"${entendidoComo(goal)}.`);
+            if (delivered.length > 0) lines.push('', `Antes de parar, já tinha enviado: ${deliveredShown.join(', ')}.`);
+        } else lines.push(delivered.length > 0
             ? `Consegui gerar e enviar: ${deliveredShown.join(', ')}. Porém não finalizei o restante do pedido.`
             : `Não consegui completar: "${goal.userIntent.slice(0, 150)}"${entendidoComo(goal)}.`);
 
         // 2. Motivo específico do chamador.
         const reasonText = reason?.trim();
-        if (reasonText) {
+        if (reasonText && !canceladoPeloUsuario) {
             lines.push('', `**O que aconteceu:** ${reasonText}`);
         }
 
         // 3. Ferramentas realmente tentadas (toolsTried — nunca strategiesTried, ver S73).
-        if (goal.toolsTried.length > 0) {
+        if (goal.toolsTried.length > 0 && !canceladoPeloUsuario) {
             lines.push('', `Tentei: ${goal.toolsTried.join(', ')}.`);
         }
 
@@ -214,6 +222,11 @@ export class GracefulDeliveryOrchestrator {
         if (undelivered.length > 0) {
             lines.push('', '**Arquivos criados que NÃO foram enviados a você (podem estar incompletos):**');
             for (const a of undelivered) lines.push(`• \`${a}\``);
+        }
+
+        if (canceladoPeloUsuario) {
+            log.info(`[GracefulDelivery] goal=${goal.id} cancelado_pelo_usuario delivered=${delivered.length} undelivered=${undelivered.length}`);
+            return lines.join('\n').trim();
         }
 
         // 6. O que faltou (sem repetir o motivo) e o próximo passo.

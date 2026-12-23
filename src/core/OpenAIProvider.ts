@@ -1,4 +1,4 @@
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, OpenAIChatResponse, RawToolCall, ModelInfo, AttemptTelemetry, corpoJsonDaChamada } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, OpenAIChatResponse, RawToolCall, ModelInfo, AttemptTelemetry, corpoJsonDaChamada, resultadosOrfaosComoTexto } from './providerTypes';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { createLogger } from '../shared/AppLogger';
 import { guessCapabilities } from './modelCapabilityHeuristics';
@@ -300,7 +300,7 @@ export class OpenAIProvider implements ILLMProvider {
                 // Imagem viaja dentro de `content` (ver toOpenAIContent) — um campo
                 // `images` solto seria ignorado pelo servidor, e a visão responderia
                 // sobre uma imagem que nunca chegou.
-                messages: normalizeSystemMessages(messages).map(toOpenAIMessage),
+                messages: normalizeSystemMessages(resultadosOrfaosComoTexto(messages)).map(toOpenAIMessage),
                 tools: tools ? tools.map(t => ({
                     type: 'function',
                     function: { name: t.name, description: t.description, parameters: t.parameters }

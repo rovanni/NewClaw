@@ -21,6 +21,9 @@ export type GoalStatus =
     | 'failed'       // budget esgotado, sem progresso possível
     | 'abandoned';   // cancelado pelo usuário ou TTL expirado
 
+/** Motivo gravado quando o usuário manda parar (`cancelActiveGoal`). Comparado por identidade: parar a pedido não é falha. */
+export const MOTIVO_CANCELADO_PELO_USUARIO = 'Goal interrompido: cancelado explicitamente pelo usuário.';
+
 // ── Blockers ──────────────────────────────────────────────────────────────────
 
 export type BlockerKind =

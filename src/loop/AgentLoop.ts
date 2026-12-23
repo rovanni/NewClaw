@@ -27,7 +27,7 @@ import { AgentStateManager } from '../core/AgentStateManager';
 import { extractText } from './ResponseAdapter';
 import { ehJsonInterno } from '../shared/protocolJson';
 import { AuthorizationManager, textoOuLiteral } from './AuthorizationManager';
-import { ProtocolParser } from './ProtocolParser';
+import { ProtocolParser, detectDegeneratedOutput } from './ProtocolParser';
 import { createLogger } from '../shared/AppLogger';
 import { intervaloDoRelatoMs, montarRelatoDoTurno } from './relatoDeProgresso';
 import { gravarEfeito } from '../shared/evaluatorFlightRecorder';
@@ -814,8 +814,7 @@ export class AgentLoop {
         }
 
         if (ctx.resultadosAntes?.length || isApproved) {
-            const teto = typeof this.providerFactory.tetoDeEntrada === 'function'
-                ? await this.providerFactory.tetoDeEntrada(profile.model).then(t => t.chars, () => DECISION_PROMPT_MAX_CHARS) : DECISION_PROMPT_MAX_CHARS;
+            const teto = await AgentLoop.tetoDoPrompt(this.providerFactory, profile.model);
             const campo = result.success ? 'toolResult' : 'error';
             const daAcao = isApproved ? [{ ferramenta: ctx.step, resultado: String(contextPayload[campo] ?? '') }] : [];
             const usados = systemInstruction.length + tarefa.length + JSON.stringify({ ...contextPayload, [campo]: '' }, null, 2).length + 200;
@@ -845,6 +844,50 @@ export class AgentLoop {
             log.error('[WF] resumeFromWorkflow LLM error:', err);
             return comRecibo(`${desfecho}\n\n⚠️ Erro ao gerar resposta.`);
         }
+    }
+
+    /** Teto de entrada (caracteres) do modelo que vai escrever a resposta; sem janela medida, o padrão conservador. */
+    private static async tetoDoPrompt(provedores: ProviderFactory | undefined, modelo: string | undefined): Promise<number> {
+        if (typeof provedores?.tetoDeEntrada !== 'function') return DECISION_PROMPT_MAX_CHARS;
+        return provedores.tetoDeEntrada(modelo).then(t => t.chars, () => DECISION_PROMPT_MAX_CHARS);
+    }
+
+    /**
+     * O que as ferramentas devolveram neste turno, para quem escreve a resposta final (Informação Completa para Decidir).
+     *
+     * Antes a síntese recebia só o ÚLTIMO resultado, até 1.200 caracteres. Teste real na VPS (23/12/2026): a comparação de uma
+     * playlist terminou (73 faixas, 23 faltantes), o último comando do turno era outro, e a resposta disse "a comparação não foi
+     * executada"; o juiz reprovou e o objetivo recomeçou. A fonte é o registro do turno, o mesmo que o juiz lê. Tudo vai inteiro
+     * quando cabe na janela do modelo; quando não, com o corte declarado.
+     */
+    private static resultadosParaSintese(trace: ExecutionTrace, loopMessages: LLMMessage[], disponivel: number): LLMMessage[] {
+        const registrados = trace.steps?.length ? AgentLoop.evidencesFromTrace(trace) : [];
+        const itens = registrados.length > 0
+            ? registrados.map(e => ({ ferramenta: e.tool, ...(e.input ? { argumentos: e.input } : {}), resultado: e.output, ...(e.falhou ? { falhou: true as const } : {}) }))
+            : loopMessages.filter(m => m.role === 'tool' && m.content?.trim()).map(m => ({ ferramenta: '', resultado: m.content ?? '' }));
+        if (itens.length === 0) return [];
+        return AgentLoop.resultadosQueCabem(itens, disponivel).map((r, i) => ({
+            role: 'tool' as const,
+            content: r.ferramenta
+                ? `[Resultado ${i + 1} de ${itens.length} — ${r.ferramenta}${r.falhou ? ' — FALHOU' : ''}]${r.argumentos ? `\nChamada: ${r.argumentos}` : ''}\n${r.resultado}`
+                : r.resultado,
+        }));
+    }
+
+    /**
+     * O texto que acompanha uma chamada nativa de ferramenta, como ele volta ao modelo no histórico. Vai inteiro até o tamanho de
+     * uma saída normal: a parte da janela reservada para a saída (um terço da capacidade de entrada — `caracteresQueCabem`), no
+     * máximo o teto padrão de um prompt. Acima disso, ou em repetição, é contido, com o corte declarado. Teste real (23/12/2026):
+     * 307.311 caracteres num só passo levaram o contexto das chamadas seguintes de 19 mil para 97 mil tokens.
+     * A chamada de ferramenta segue intacta. A repetição é procurada nas duas pontas: no texto todo, a busca seria lenta demais.
+     */
+    private static readonly TRECHO_CONFERIDO = 8000;
+    private static textoJuntoDaChamada(conteudo: string, capacidade: number): string {
+        const trecho = AgentLoop.TRECHO_CONFERIDO;
+        if (detectDegeneratedOutput(conteudo.slice(0, trecho))) return `[texto que acompanhava a chamada descartado: saída repetitiva ou corrompida, ${conteudo.length} caracteres]`;
+        const degenerouNoFim = conteudo.length > trecho && detectDegeneratedOutput(conteudo.slice(-trecho)) !== null;
+        const max = degenerouNoFim ? trecho : Math.min(DECISION_PROMPT_MAX_CHARS, Math.floor(capacidade / 3));
+        return conteudo.length > max ? `${conteudo.slice(0, max)}\n[texto cortado: mostrando ${max} de ${conteudo.length} caracteres; a chamada de ferramenta foi executada normalmente]` : conteudo;
     }
 
     /** Os resultados inteiros quando cabem; senão, cada um até o limite comum, com o corte declarado (Informação Completa). */
@@ -1015,8 +1058,9 @@ export class AgentLoop {
         for (let i = 0; i < steps.length; i++) {
             const step = steps[i];
             if (step.type !== 'tool_result') continue;
-            const d = step.data as { tool: string; success?: boolean; output?: string; error?: string };
-            const output = d.success === false ? String(d.error ?? '') : String(d.output ?? '');
+            const d = step.data as { tool: string; success?: boolean; output?: string; error?: string; deliveryFacts?: string[] };
+            // Com os fatos da entrega (ADR-007), como o modelo recebeu: sem eles a resposta final deixava de contar o fato.
+            const output = d.success === false ? String(d.error ?? '') : toolResultForModel({ success: true, output: String(d.output ?? ''), deliveryFacts: d.deliveryFacts });
             if (!output) continue;
 
             let input: string | undefined;
@@ -2895,6 +2939,7 @@ export class AgentLoop {
                 : `[ENTREGA PENDENTE] Você criou o(s) arquivo(s): ${writtenPaths.join(', ')}\nO usuário ainda NÃO recebeu nada. USE send_document para entregar AGORA. Para arquivos .html, você pode enviá-los diretamente com send_document ou converter para PDF com bash scripts/html2pdf.sh antes. A tarefa SÓ está concluída quando o arquivo for enviado.`;
             log.info(`[${this.ts()}] [DELIVERY-GUARD] ${unexecutedScriptPaths.length > 0 ? 'Script created but not executed' : 'File created but not sent'} — re-entering loop: ${(unexecutedScriptPaths.length > 0 ? unexecutedScriptPaths : writtenPaths).join(', ')}`);
             loopMessages.push({ role: 'system', content: guardMessage });
+            const capacidade = await AgentLoop.tetoDoPrompt(this.providerFactory, chatProfile.model);
             // Re-enter the main loop for delivery/execution steps
             while (stepCount < deliveryStepCap) {
                 stepCount++;
@@ -2906,7 +2951,7 @@ export class AgentLoop {
                 if (deliveryResponse.status === 'cancelled') { move('CANCEL', { step: stepCount }); /* removed: this.activeTurns.delete(conversationId); */ return { earlyReturn: true, result: { text: 'Operação cancelada.' } }; }
                 if (deliveryResponse.status === 'timeout' || deliveryResponse.status === 'error') break;
 
-                loopMessages.push({ role: 'assistant', content: deliveryResponse.content, toolCalls: deliveryResponse.toolCalls });
+                loopMessages.push({ role: 'assistant', content: deliveryResponse.toolCalls?.length ? AgentLoop.textoJuntoDaChamada(deliveryResponse.content ?? '', capacidade) : deliveryResponse.content, toolCalls: deliveryResponse.toolCalls });
 
                 if (deliveryResponse.toolCalls && deliveryResponse.toolCalls.length > 0) {
                     for (const toolCall of deliveryResponse.toolCalls) {
@@ -2924,6 +2969,10 @@ export class AgentLoop {
                         log.info(`[${this.ts()}] [DELIVERY] ${result.finalToolName} -> ${result.result.success ? '✓' : '✗'}`);
                         loopMessages.push({ role: 'tool', content: toolResultForModel(result.result), tool_call_id: toolCall.id });
                         cycleHistory.push({ step: stepCount, tool: toolCall.name, input: JSON.stringify(toolCall.arguments), status: result.result.success ? 'success' : 'error' });
+                        // No registro do turno, como os outros caminhos: sem isto o juiz e a resposta final não viam o que rodou aqui.
+                        traceManager.addStep(trace, 'tool_call', { tool: result.finalToolName, input: result.finalArgs ?? toolCall.arguments });
+                        traceManager.addStep(trace, 'tool_result', { tool: result.finalToolName, success: result.result.success, output: result.result.output, error: result.result.error, ...(result.result.deliveryFacts?.length ? { deliveryFacts: result.result.deliveryFacts } : {}), ...(result.result.alteracao ? { alteracao: result.result.alteracao } : {}), ...(result.result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
+                        this.registrarAlteracao(conversationId, result.result);
                         // Mesmo fix dos caminhos nativo/json_action acima — este é justamente o
                         // caminho que despacha send_audio/send_document/send_image/send_video
                         // (terminalTools abaixo), então é o mais relevante dos três para o gap
@@ -3097,50 +3146,28 @@ export class AgentLoop {
                     ? dedupSynthesisBody
                     : `Você executou as seguintes ações:\n${toolSummary}\n\nConfirme ao usuário O QUE foi realizado, com detalhes específicos. Não diga "vou fazer" — você JÁ fez.\n\nREGRA ABSOLUTA — NÃO AFIRME AÇÕES NÃO EXECUTADAS: Se uma ação não consta como executada com sucesso acima, NÃO afirme que ela foi feita.${budgetNotice}`;
 
-            // Trim context for synthesis: the full step history (15+ tool rounds) causes the model
-            // to produce massive thinking without content and time out at MAX_TIMEOUT (420s).
-            // For info-retrieval, include ALL tool outputs (budget 2400 chars) so the LLM has actual
-            // data to synthesize — not just the last result (which may be an error).
-            // For other cases, include only the last tool output to keep context lean.
+            // Síntese com o system, o pedido e TODOS os resultados do turno (sem as idas e vindas do laço).
+            // Usa o perfil 'execution' (MODEL_EXECUTION; sem configuração, herda o modelo do chat — issue 068) em vez
+            // de chatProfile para síntese: permite um modelo próprio para contexto grande, onde um modelo de chat pode
+            // produzir só thinking sem content (chain-of-thought vazando para o usuário).
+            const synthesisProfile = this.profileRegistry.getProfileByCategory('execution') ?? chatProfile;
             const _synthLastUser = loopMessages.findLast(m => m.role === 'user');
-            const _synthLastTool = loopMessages.findLast(m => m.role === 'tool');
-            const synthToolMessages: LLMMessage[] = [];
-            if (isInfoRetrieval) {
-                const toolMsgs = loopMessages.filter(m => m.role === 'tool');
-                let budgetLeft = 2400;
-                for (const tm of toolMsgs) {
-                    const full = tm.content ?? '';
-                    const content = full.slice(0, budgetLeft);
-                    if (content.trim()) {
-                        synthToolMessages.push({ role: 'tool' as const, content, tool_call_id: tm.tool_call_id });
-                        budgetLeft -= Math.min(full.length, budgetLeft);
-                    }
-                    if (budgetLeft <= 0) break;
-                }
-            } else if (_synthLastTool) {
-                synthToolMessages.push({
-                    role: 'tool' as const,
-                    content: (_synthLastTool.content ?? '').slice(0, 1200) +
-                        ((_synthLastTool.content?.length ?? 0) > 1200 ? '\n...[truncated]' : ''),
-                    tool_call_id: _synthLastTool.tool_call_id,
-                });
-            }
+            const synthInstrucao = `SÍNTESE FINAL OBRIGATÓRIA — RESPONDA EM TEXTO PURO (NÃO use JSON, NÃO use formato action/thought):\n\n${synthesisBody}\n\nResponda DIRETAMENTE em linguagem natural.`;
+            const synthToolMessages = AgentLoop.resultadosParaSintese(trace, loopMessages,
+                await AgentLoop.tetoDoPrompt(this.providerFactory, synthesisProfile.model)
+                - (loopMessages[0]?.content?.length ?? 0) - (_synthLastUser?.content?.length ?? 0) - synthInstrucao.length);
             const synthMessages: LLMMessage[] = [
                 loopMessages[0],
                 ...(_synthLastUser ? [_synthLastUser] : []),
                 ...synthToolMessages,
                 {
                     role: 'system' as const,
-                    content: `SÍNTESE FINAL OBRIGATÓRIA — RESPONDA EM TEXTO PURO (NÃO use JSON, NÃO use formato action/thought):\n\n${synthesisBody}\n\nResponda DIRETAMENTE em linguagem natural.`,
+                    content: synthInstrucao,
                 },
             ];
 
             move('LLM_REQUEST', { step: stepCount, phase: 'synthesis' });
             log.info(`[${this.ts()}] [SYNTHESIS] Trimmed context: ${loopMessages.length} → ${synthMessages.length} messages`);
-            // Usa o perfil 'execution' (MODEL_EXECUTION; sem configuração, herda o modelo do chat — issue 068) em vez
-            // de chatProfile para síntese: permite um modelo próprio para contexto grande, onde um modelo de chat pode
-            // produzir só thinking sem content (chain-of-thought vazando para o usuário).
-            const synthesisProfile = this.profileRegistry.getProfileByCategory('execution') ?? chatProfile;
             // Campanha "Ollama API error: 404" (Fase 3, S264): esta chamada não logava qual perfil
             // usava antes de tentar — a causa raiz real (par model/provider inconsistente vindo de
             // 'execution', não da categoria da chamada principal) ficava invisível nos logs até
@@ -3190,19 +3217,15 @@ export class AgentLoop {
 
         log.info(`[${this.ts()}] [FALLBACK] Generating final synthesis...`);
         move('SYNTHESIS_REQUIRED', { step: stepCount, reason: 'fallback' });
-        // Same trim as post-loop synthesis to prevent thinking timeout on large contexts.
-        // Include last tool output (truncated) so the model has real data to reference.
+        // Mesma regra da síntese acima: todos os resultados do turno, não só o último.
         const _fbLastUser = loopMessages.findLast(m => m.role === 'user');
-        const _fbLastTool = loopMessages.findLast(m => m.role === 'tool');
+        const fbResultados = AgentLoop.resultadosParaSintese(trace, loopMessages,
+            await AgentLoop.tetoDoPrompt(this.providerFactory, chatProfile.model)
+            - (loopMessages[0]?.content?.length ?? 0) - (_fbLastUser?.content?.length ?? 0) - 1000);
         const fallbackSynthMessages: LLMMessage[] = [
             loopMessages[0],
             ...(_fbLastUser ? [_fbLastUser] : []),
-            ...(_fbLastTool ? [{
-                role: 'tool' as const,
-                content: (_fbLastTool.content ?? '').slice(0, 1200) +
-                    ((_fbLastTool.content?.length ?? 0) > 1200 ? '\n...[truncated]' : ''),
-                tool_call_id: _fbLastTool.tool_call_id,
-            }] : []),
+            ...fbResultados,
             {
                 role: 'system' as const,
                 content: 'FINALIZAÇÃO OBRIGATÓRIA — RESPONDA EM TEXTO PURO (NÃO use JSON): Forneça uma resposta honesta agora. Se não obteve dados suficientes, admita a limitação claramente. Responda diretamente em linguagem natural.',
@@ -3501,7 +3524,7 @@ export class AgentLoop {
                 // (as tools retornam `{ success: false, output: '', error }`), então gravar só
                 // `output` registrava QUE falhou e perdia o PORQUÊ — e o GoalExecutionLoop, sem o
                 // motivo, acabava reusando a resposta ao usuário como se fosse erro.
-                traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
+                traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.deliveryFacts?.length ? { deliveryFacts: result.deliveryFacts } : {}), ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
                 this.registrarAlteracao(conversationId, result);
                 this.decisionMemory.recordFromLoop(resolvedToolName, result.success, toolDuration, userText);
                 this.skillLearner.recordPattern(resolvedToolName, result.success, toolDuration, intentDecision.topicSlug);
@@ -3961,7 +3984,7 @@ export class AgentLoop {
         traceManager.addStep(trace, 'tool_call', { tool: resolvedToolName, input: resolvedArgs });
         // ADR-011 — mesma razão do caminho json_action acima: sem `error`, o trace registra a
         // falha e perde o motivo, que só existe em `ToolResult.error`.
-        traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
+        traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.deliveryFacts?.length ? { deliveryFacts: result.deliveryFacts } : {}), ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
         this.registrarAlteracao(conversationId, result);
         this.decisionMemory.recordFromLoop(resolvedToolName, result.success, toolDuration, userText);
         this.skillLearner.recordPattern(resolvedToolName, result.success, toolDuration, intentDecision.topicSlug);
@@ -5155,7 +5178,7 @@ export class AgentLoop {
             if (isDegenerated) {
                 log.warn(`[${this.ts()}] [DEGENERATION-GUARD] Resposta degenerada descartada (reason=${String(structured?.metadata?.degenerationReason ?? 'unknown')}, len=${response.content?.length ?? 0})`);
             } else {
-                loopMessages.push({ role: 'assistant', content: response.content, toolCalls: response.toolCalls });
+                loopMessages.push({ role: 'assistant', content: hasNativeToolCalls ? AgentLoop.textoJuntoDaChamada(response.content ?? '', capacidadeDeContexto) : response.content, toolCalls: response.toolCalls });
             }
 
             const wantsTool = structured?.type === 'tool_call' || (atomicData?.action?.type === 'tool' && atomicData?.action?.name);
