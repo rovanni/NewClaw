@@ -875,17 +875,19 @@ export class AgentLoop {
     }
 
     /**
-     * Texto que acompanha uma chamada nativa de ferramenta: é raciocínio do modelo, não dado. Mesmo orçamento do raciocínio no
-     * CognitiveWorkspace (2.000 tokens). Teste real (23/12/2026): 307.311 caracteres num só passo levaram o contexto das chamadas
-     * seguintes de 19 mil para 97 mil tokens. A chamada de ferramenta segue intacta; só o texto é contido, com o corte declarado.
+     * O texto que acompanha uma chamada nativa de ferramenta, como ele volta ao modelo no histórico. Vai inteiro até o tamanho de
+     * uma saída normal: a parte da janela reservada para a saída (um terço da capacidade de entrada — `caracteresQueCabem`), no
+     * máximo o teto padrão de um prompt. Acima disso, ou em repetição, é contido, com o corte declarado. Teste real (23/12/2026):
+     * 307.311 caracteres num só passo levaram o contexto das chamadas seguintes de 19 mil para 97 mil tokens.
+     * A chamada de ferramenta segue intacta. A repetição é procurada nas duas pontas: no texto todo, a busca seria lenta demais.
      */
-    private static readonly MAX_TEXTO_JUNTO_DA_CHAMADA = 8000;
-    private static textoJuntoDaChamada(conteudo: string): string {
-        const max = AgentLoop.MAX_TEXTO_JUNTO_DA_CHAMADA;
-        const inicio = conteudo.slice(0, max);
-        const motivo = detectDegeneratedOutput(inicio);
-        if (motivo) return `[texto que acompanhava a chamada descartado: saída repetitiva ou corrompida, ${conteudo.length} caracteres]`;
-        return conteudo.length > max ? `${inicio}\n[texto cortado: mostrando ${max} de ${conteudo.length} caracteres; a chamada de ferramenta foi executada normalmente]` : conteudo;
+    private static readonly TRECHO_CONFERIDO = 8000;
+    private static textoJuntoDaChamada(conteudo: string, capacidade: number): string {
+        const trecho = AgentLoop.TRECHO_CONFERIDO;
+        if (detectDegeneratedOutput(conteudo.slice(0, trecho))) return `[texto que acompanhava a chamada descartado: saída repetitiva ou corrompida, ${conteudo.length} caracteres]`;
+        const degenerouNoFim = conteudo.length > trecho && detectDegeneratedOutput(conteudo.slice(-trecho)) !== null;
+        const max = degenerouNoFim ? trecho : Math.min(DECISION_PROMPT_MAX_CHARS, Math.floor(capacidade / 3));
+        return conteudo.length > max ? `${conteudo.slice(0, max)}\n[texto cortado: mostrando ${max} de ${conteudo.length} caracteres; a chamada de ferramenta foi executada normalmente]` : conteudo;
     }
 
     /** Os resultados inteiros quando cabem; senão, cada um até o limite comum, com o corte declarado (Informação Completa). */
@@ -1056,8 +1058,9 @@ export class AgentLoop {
         for (let i = 0; i < steps.length; i++) {
             const step = steps[i];
             if (step.type !== 'tool_result') continue;
-            const d = step.data as { tool: string; success?: boolean; output?: string; error?: string };
-            const output = d.success === false ? String(d.error ?? '') : String(d.output ?? '');
+            const d = step.data as { tool: string; success?: boolean; output?: string; error?: string; deliveryFacts?: string[] };
+            // Com os fatos da entrega (ADR-007), como o modelo recebeu: sem eles a resposta final deixava de contar o fato.
+            const output = d.success === false ? String(d.error ?? '') : toolResultForModel({ success: true, output: String(d.output ?? ''), deliveryFacts: d.deliveryFacts });
             if (!output) continue;
 
             let input: string | undefined;
@@ -2936,6 +2939,7 @@ export class AgentLoop {
                 : `[ENTREGA PENDENTE] Você criou o(s) arquivo(s): ${writtenPaths.join(', ')}\nO usuário ainda NÃO recebeu nada. USE send_document para entregar AGORA. Para arquivos .html, você pode enviá-los diretamente com send_document ou converter para PDF com bash scripts/html2pdf.sh antes. A tarefa SÓ está concluída quando o arquivo for enviado.`;
             log.info(`[${this.ts()}] [DELIVERY-GUARD] ${unexecutedScriptPaths.length > 0 ? 'Script created but not executed' : 'File created but not sent'} — re-entering loop: ${(unexecutedScriptPaths.length > 0 ? unexecutedScriptPaths : writtenPaths).join(', ')}`);
             loopMessages.push({ role: 'system', content: guardMessage });
+            const capacidade = await AgentLoop.tetoDoPrompt(this.providerFactory, chatProfile.model);
             // Re-enter the main loop for delivery/execution steps
             while (stepCount < deliveryStepCap) {
                 stepCount++;
@@ -2947,7 +2951,7 @@ export class AgentLoop {
                 if (deliveryResponse.status === 'cancelled') { move('CANCEL', { step: stepCount }); /* removed: this.activeTurns.delete(conversationId); */ return { earlyReturn: true, result: { text: 'Operação cancelada.' } }; }
                 if (deliveryResponse.status === 'timeout' || deliveryResponse.status === 'error') break;
 
-                loopMessages.push({ role: 'assistant', content: deliveryResponse.toolCalls?.length ? AgentLoop.textoJuntoDaChamada(deliveryResponse.content ?? '') : deliveryResponse.content, toolCalls: deliveryResponse.toolCalls });
+                loopMessages.push({ role: 'assistant', content: deliveryResponse.toolCalls?.length ? AgentLoop.textoJuntoDaChamada(deliveryResponse.content ?? '', capacidade) : deliveryResponse.content, toolCalls: deliveryResponse.toolCalls });
 
                 if (deliveryResponse.toolCalls && deliveryResponse.toolCalls.length > 0) {
                     for (const toolCall of deliveryResponse.toolCalls) {
@@ -2967,7 +2971,7 @@ export class AgentLoop {
                         cycleHistory.push({ step: stepCount, tool: toolCall.name, input: JSON.stringify(toolCall.arguments), status: result.result.success ? 'success' : 'error' });
                         // No registro do turno, como os outros caminhos: sem isto o juiz e a resposta final não viam o que rodou aqui.
                         traceManager.addStep(trace, 'tool_call', { tool: result.finalToolName, input: result.finalArgs ?? toolCall.arguments });
-                        traceManager.addStep(trace, 'tool_result', { tool: result.finalToolName, success: result.result.success, output: result.result.output, error: result.result.error, ...(result.result.alteracao ? { alteracao: result.result.alteracao } : {}), ...(result.result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
+                        traceManager.addStep(trace, 'tool_result', { tool: result.finalToolName, success: result.result.success, output: result.result.output, error: result.result.error, ...(result.result.deliveryFacts?.length ? { deliveryFacts: result.result.deliveryFacts } : {}), ...(result.result.alteracao ? { alteracao: result.result.alteracao } : {}), ...(result.result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
                         // Mesmo fix dos caminhos nativo/json_action acima — este é justamente o
                         // caminho que despacha send_audio/send_document/send_image/send_video
                         // (terminalTools abaixo), então é o mais relevante dos três para o gap
@@ -3519,7 +3523,7 @@ export class AgentLoop {
                 // (as tools retornam `{ success: false, output: '', error }`), então gravar só
                 // `output` registrava QUE falhou e perdia o PORQUÊ — e o GoalExecutionLoop, sem o
                 // motivo, acabava reusando a resposta ao usuário como se fosse erro.
-                traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
+                traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.deliveryFacts?.length ? { deliveryFacts: result.deliveryFacts } : {}), ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
                 this.registrarAlteracao(conversationId, result);
                 this.decisionMemory.recordFromLoop(resolvedToolName, result.success, toolDuration, userText);
                 this.skillLearner.recordPattern(resolvedToolName, result.success, toolDuration, intentDecision.topicSlug);
@@ -3979,7 +3983,7 @@ export class AgentLoop {
         traceManager.addStep(trace, 'tool_call', { tool: resolvedToolName, input: resolvedArgs });
         // ADR-011 — mesma razão do caminho json_action acima: sem `error`, o trace registra a
         // falha e perde o motivo, que só existe em `ToolResult.error`.
-        traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
+        traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.deliveryFacts?.length ? { deliveryFacts: result.deliveryFacts } : {}), ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
         this.registrarAlteracao(conversationId, result);
         this.decisionMemory.recordFromLoop(resolvedToolName, result.success, toolDuration, userText);
         this.skillLearner.recordPattern(resolvedToolName, result.success, toolDuration, intentDecision.topicSlug);
@@ -5173,7 +5177,7 @@ export class AgentLoop {
             if (isDegenerated) {
                 log.warn(`[${this.ts()}] [DEGENERATION-GUARD] Resposta degenerada descartada (reason=${String(structured?.metadata?.degenerationReason ?? 'unknown')}, len=${response.content?.length ?? 0})`);
             } else {
-                loopMessages.push({ role: 'assistant', content: hasNativeToolCalls ? AgentLoop.textoJuntoDaChamada(response.content ?? '') : response.content, toolCalls: response.toolCalls });
+                loopMessages.push({ role: 'assistant', content: hasNativeToolCalls ? AgentLoop.textoJuntoDaChamada(response.content ?? '', capacidadeDeContexto) : response.content, toolCalls: response.toolCalls });
             }
 
             const wantsTool = structured?.type === 'tool_call' || (atomicData?.action?.type === 'tool' && atomicData?.action?.name);

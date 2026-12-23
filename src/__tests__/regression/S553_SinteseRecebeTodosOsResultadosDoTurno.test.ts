@@ -122,19 +122,36 @@ async function main(): Promise<void> {
         const ev = (AgentLoop as any).evidencesFromTrace(trace) as Array<{ tool: string; input?: string; output: string; falhou?: true }>;
         assert(ev.length === 1 && ev[0].output === 'RELATORIO PRONTO', 'o juiz e a resposta veem o que rodou na entrega', ev);
         assert(!!ev[0]?.input?.includes('gera.py'), 'com os argumentos');
-        assert((mensagens.find(x => x.role === 'assistant')?.content?.length ?? 0) < 9_000, 'o texto gigante junto da chamada não entra inteiro');
+        assert((mensagens.find(x => x.role === 'assistant')?.content?.length ?? 0) < 21_000, 'o texto gigante junto da chamada não entra inteiro');
         const erro = await entregar({ success: false, output: '', error: 'script quebrou' });
         const evErro = (AgentLoop as any).evidencesFromTrace(erro.trace);
         assert(evErro.length === 1 && evErro[0].falhou === true && evErro[0].output === 'script quebrou', 'a falha entra como falha', evErro);
     }
 
+    console.log('\n=== S553-4b — fato da entrega (ADR-007) chega à resposta final e ao juiz ===');
+    {
+        const FATO = 'A voz foi sintetizada por um serviço de terceiros.';
+        const { trace } = await entregar({ success: true, output: 'texto falado', deliveryFacts: [FATO] });
+        const [m] = await sintetizar(200_000, ['Enviei o áudio com o resumo; a voz veio de um serviço de terceiros.'], trace.steps);
+        assert(ferramentas(m).some(x => x.includes('texto falado') && x.includes(FATO)), 'o fato vai junto do conteúdo', ferramentas(m));
+        assert(trace.steps.some(s => s.type === 'tool_result' && s.data.output === 'texto falado'), 'no registro, o conteúdo segue separado do fato', trace.steps);
+        const fonte = fs.readFileSync(path.join(__dirname, '../../loop/AgentLoop.ts'), 'utf-8');
+        assert((fonte.match(/addStep\(trace, 'tool_result', \{ tool: resolvedToolName.*deliveryFacts: result\.deliveryFacts/g) ?? []).length === 2, 'os dois caminhos do laço principal também gravam o fato');
+    }
+
     console.log('\n=== S553-5 — texto que acompanha a chamada nativa ===');
     {
-        const conter = (t: string): string => (AgentLoop as any).textoJuntoDaChamada(t);
+        const conter = (t: string, capacidade = 2_359_296): string => (AgentLoop as any).textoJuntoDaChamada(t, capacidade);
         assert(conter('Vou ler o arquivo antes de comparar.') === 'Vou ler o arquivo antes de comparar.', 'texto normal passa igual');
         const variado = Array.from({ length: 40_000 }, (_, i) => `palavra${i}`).join(' ');
         const c = conter(variado);
-        assert(c.length < 9_000 && c.includes(`de ${variado.length} caracteres`), 'texto gigante é cortado e o corte é dito', c.length);
+        assert(c.length < 61_000 && c.includes(`de ${variado.length} caracteres`), 'texto gigante é cortado e o corte é dito', c.length);
+        const relatorio = variado.slice(0, 12_000);
+        assert(conter(relatorio) === relatorio, 'um relatório de 12 mil caracteres vai inteiro numa janela grande');
+        assert(conter(relatorio, 73_728) === relatorio, 'e também na janela padrão');
+        assert(conter(relatorio, 12_000).includes('mostrando 4000 de 12000'), 'numa janela pequena, o limite acompanha a janela');
+        const fimRepetido = conter(relatorio + ' ' + 'vou tentar de novo '.repeat(20_000));
+        assert(fimRepetido.length < 9_000 && fimRepetido.startsWith(relatorio.slice(0, 7_000)), 'repetição só no fim: fica o começo, sem a repetição', fimRepetido.length);
         const repetido = conter('vou tentar de novo '.repeat(20_000));
         assert(repetido.length < 200 && repetido.includes('descartado'), 'texto em repetição não volta ao modelo', repetido.slice(0, 80));
         const fonte = fs.readFileSync(path.join(__dirname, '../../loop/AgentLoop.ts'), 'utf-8');
