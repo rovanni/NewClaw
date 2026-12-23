@@ -202,7 +202,7 @@ async function main(): Promise<void> {
         ts: () => '',
     };
     await escrita.execute({ action: 'create', id: 'slides_c', type: 'fact', name: 'Slides da aula', content: 'Slides da aula de redes, cópia' });
-    const pedido8 = proto.pedirAutorizacao.call(fakePedido, 'conv-h', 'memory_write', { action: 'merge', id: 'slides_a', merge_ids: ['slides_c'] }, 'junte os slides', { intent: 'memory' }, 1, () => {});
+    const pedido8 = proto.pedirAutorizacao.call(fakePedido, 'conv-h', 'memory_write', { action: 'merge', id: 'slides_a', merge_ids: ['slides_c'] }, 'junte os slides', { intent: 'memory' }, 1, { steps: [] }, () => {});
     const txn8 = wf8.getPendingByConversation('conv-h')[0];
     assert(pedido8.options?.length === 2 && JSON.stringify(txn8?.continuationCtx.alteracoesAntes) === JSON.stringify(estado8.alteracoes),
         'a transação guarda o que o turno já tinha mudado', txn8?.continuationCtx);
