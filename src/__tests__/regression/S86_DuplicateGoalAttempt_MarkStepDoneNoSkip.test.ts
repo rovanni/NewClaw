@@ -4,8 +4,8 @@
  *
  * Prova que `markStepDone()`, quando chamado num call site que JÁ passou por `executeStep()`
  * para o mesmo `planStepId` na mesma execução do goal, não grava mais um SEGUNDO `GoalAttempt`
- * para a mesma execução lógica de step — e que `retryBudget` (decrementado a cada
- * `GoalStore.addAttempt()`, `GoalStore.ts:300`) deixa de ser consumido em dobro nesses casos.
+ * para a mesma execução lógica de step. `retryBudget` não muda nesses casos: só a repetição de
+ * uma etapa o gasta (S558); até 23/12/2026, cada `GoalStore.addAttempt()` descontava 1.
  *
  *   S86.1 — envio diferido bem-sucedido (`GoalExecutionLoop.ts` ~751): `executeStep()` grava o
  *           attempt real (`result:'success'`); `markStepDone(..., 'skip')` não grava um segundo.
@@ -91,7 +91,7 @@ function makeGoal(store: GoalStore, currentPlan: PlanStep[]) {
 const channelContext: ChannelContext = { channel: 'test', chatId: 'test-user' };
 
 async function main() {
-    console.log('\n=== S86.1 — envio diferido bem-sucedido: 1 GoalAttempt para 1 step, retryBudget -1 ===');
+    console.log('\n=== S86.1 — envio diferido bem-sucedido: 1 GoalAttempt para 1 step, retryBudget intacto ===');
     {
         ToolRegistry.register({
             name: 'send_document',
@@ -120,8 +120,8 @@ async function main() {
             attemptsForStep
         );
         assert(
-            stored.retryBudget === retryBudgetBefore - 1,
-            `retryBudget decrementado em 1 (ANTES da correção: 2) para 1 execução lógica de step — antes=${retryBudgetBefore}, depois=${stored.retryBudget}`,
+            stored.retryBudget === retryBudgetBefore,
+            `retryBudget intacto: nenhuma etapa foi repetida — antes=${retryBudgetBefore}, depois=${stored.retryBudget}`,
             { retryBudgetBefore, retryBudgetAfter: stored.retryBudget }
         );
     }
@@ -163,8 +163,8 @@ async function main() {
                 attemptsForStep
             );
             assert(
-                stored.retryBudget === retryBudgetBefore - 1,
-                `retryBudget decrementado em 1 (ANTES da correção: 2) para 1 execução lógica de step — antes=${retryBudgetBefore}, depois=${stored.retryBudget}`,
+                stored.retryBudget === retryBudgetBefore,
+                `retryBudget intacto: nenhuma etapa foi repetida — antes=${retryBudgetBefore}, depois=${stored.retryBudget}`,
                 { retryBudgetBefore, retryBudgetAfter: stored.retryBudget }
             );
         } finally {
@@ -206,8 +206,8 @@ async function main() {
             attemptsForStep
         );
         assert(
-            stored.retryBudget === retryBudgetBefore - 1,
-            `retryBudget decrementado em 1 nesta chamada de resumeGoal() (só 1 addAttempt novo — o attempt 'failure' já existia antes) — antes=${retryBudgetBefore}, depois=${stored.retryBudget}`,
+            stored.retryBudget === retryBudgetBefore,
+            `retryBudget intacto: retomar depois da aprovação não é repetir a etapa — antes=${retryBudgetBefore}, depois=${stored.retryBudget}`,
             { retryBudgetBefore, retryBudgetAfter: stored.retryBudget }
         );
     }
