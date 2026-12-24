@@ -140,7 +140,7 @@ console.log('\n=== S70-5 — SessionAutoCleaner enxerga arquivos file-safe e os 
 console.log('\n=== S70-6 — Scheduler (AgentController) propaga o channel real da tarefa agendada pro AgentLoop ===');
 {
     const src = readSrc('core/AgentController.ts');
-    const match = src.match(/const result = await this\.agentLoop\.process\(([^)]*)\);/);
+    const match = src.match(/const result = await executarNaConversa\(.*?\(\) => this\.agentLoop\.process\(([^)]*)\)\);/);
     assert(match !== null, 'chamada a agentLoop.process() no handler de SCHEDULER_TRIGGER encontrada');
     if (match) {
         assert(

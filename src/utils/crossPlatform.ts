@@ -461,11 +461,11 @@ export function sleepSync(ms: number): void {
  * "workspace/x", "workspace\x") — os caminhos relativos já SÃO a partir do workspace. Uma regra só, para read/write
  * (resolvePath) e para a pasta de trabalho do exec_command: antes só "workspace/" (barra normal) era reconhecido, e no Windows
  * o modelo escreve "workspace\x" ou passa workdir "workspace" — virava workspace\workspace\… (teste real 16/10/2026; a pasta
- * workspace\workspace existia vazia desde 23/09, criada por esse mesmo engano).
+ * workspace\workspace existia vazia desde 23/09, criada por esse mesmo engano). "./workspace" é o mesmo caminho (24/12/2026).
  */
 export function semPrefixoDoWorkspace(caminho: string): string {
     if (path.isAbsolute(caminho) || caminho.startsWith('/') || caminho.startsWith('\\')) return caminho;
-    const m = /^workspace(?:[\\/]+|$)/.exec(caminho);
+    const m = /^(?:\.[\\/]+)*workspace(?:[\\/]+|$)/.exec(caminho);
     return m ? caminho.slice(m[0].length) : caminho;
 }
 

@@ -70,6 +70,8 @@ import { promptRegistry } from './PromptRegistry';
 import { ConfidenceClassifier } from './ConfidenceClassifier';
 import { SessionAutoCleaner } from '../session/SessionAutoCleaner';
 import { MemoryCurator } from '../memory/MemoryCurator';
+import { ResultadosDeFerramenta, registrarDiaDeUso, usarResultadosDeFerramenta } from '../memory/ResultadosDeFerramenta';
+import { executarNaConversa } from '../shared/turnCancellation';
 import { LifecycleManager } from './LifecycleManager';
 import { getEventLoopMonitor } from '../shared/EventLoopMonitor';
 import type { NewClawConfig } from './agentControllerTypes';
@@ -173,6 +175,8 @@ export class AgentController {
 
         const dbPath = './data/newclaw.db';
         this.db = openDatabase(dbPath);
+        // ADR-061: antes de qualquer ferramenta rodar.
+        usarResultadosDeFerramenta(new ResultadosDeFerramenta(this.db));
 
         // WorkflowEngine com SQLite — sobrevive a restart, sem transações zumbi
         this.workflowEngine = new WorkflowEngine(this.db);
@@ -607,7 +611,7 @@ export class AgentController {
                     correlationId: `${conversa}-ocorrencia-${pedido.ocorrencia.id}`,
                     ferramentasPermitidas: pedido.ferramentasPermitidas,
                 };
-                const r = await this.agentLoop.process(conversa, pedido.prompt, conversa, contexto);
+                const r = await executarNaConversa(`${contexto.channel}:${conversa}`, () => this.agentLoop.process(conversa, pedido.prompt, conversa, contexto));
                 if (typeof r === 'string') return r.trim() ? { ok: true, texto: r } : { ok: false, motivo: 'texto vazio' };
                 if (r.providerFailure) return { ok: false, motivo: `provedor sem resposta (${r.providerFailure.status})` };
                 if (r.groundingBlock) return { ok: false, motivo: 'a barreira de groundedness não autorizou o texto' };
@@ -727,7 +731,7 @@ export class AgentController {
                 // A entrega final (sendToChat abaixo) já usava o channel real corretamente —
                 // essa era exatamente a assimetria leitura/escrita que a auditoria pediu pra achar.
                 const schedulerContext: ChannelContext = { channel, chatId, userId: chatId, correlationId: event.correlationId };
-                const result = await this.agentLoop.process(chatId, prompt, chatId, schedulerContext);
+                const result = await executarNaConversa(composeSessionKey({ channel, userId: chatId }), () => this.agentLoop.process(chatId, prompt, chatId, schedulerContext));
                 await entregar(typeof result === 'string' ? result : result.text, typeof result === 'string' ? undefined : result.options);
                 this._eventBus.emitAppEvent({
                     type: EventTypes.SCHEDULER_COMPLETED,
@@ -942,7 +946,8 @@ export class AgentController {
             const sessionKey = { channel, userId };
             const sid = composeSessionKey(sessionKey);
 
-            await this.sessionManager.withMutex(sid, async () => {
+            registrarDiaDeUso();   // ADR-061: responder a um pedido de aprovação também é usar o NewClaw
+            await this.sessionManager.withMutex(sid, () => executarNaConversa(sid, async () => {
                 const result = await this.workflowEngine.resume(txnId, decision, (name) => ToolRegistry.get(name));
                 // Resolvida ou expirada, a transação acabou: a pendência dela sai do AgentLoop em qualquer caminho (S456).
                 this.agentLoop.esquecerAutorizacao(txnId);
@@ -969,7 +974,7 @@ export class AgentController {
                 await this.sessionManager.recordAssistantMessage(sessionKey, responseText, { model: 'workflow' }, delivered?.attachments).catch(err =>
                     log.error('[WF] record_workflow_response_failed', err)
                 );
-            });
+            }));
         };
     }
 

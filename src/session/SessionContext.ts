@@ -24,6 +24,9 @@ import { LLMMessage } from '../core/ProviderFactory';
 import { createLogger } from '../shared/AppLogger';
 import { pedidoFalado } from '../channels/ChannelAdapter';
 import { REGRA_DA_RESPOSTA_FALADA } from '../loop/agentPrompts';
+import { composeSessionKey } from './SessionKeyFactory';
+import { blocoDosResultadosGuardados } from '../memory/ResultadosDeFerramenta';
+import { passoDoTurno } from '../shared/turnCancellation';
 import { orcamentoDoHistorico, type JanelaMedida } from './orcamentoDoHistorico';
 const log = createLogger('SessionContext');
 
@@ -191,6 +194,7 @@ export class SessionContext {
             preferencesBlock: preferencesBlock || undefined,
             skillsIndexBlock: indiceDeSkills || undefined,
             stateBlock,
+            resultadosBlock: blocoDosResultadosGuardados(composeSessionKey(key), passoDoTurno()?.goalId) || undefined,
             skillsBlock: skillsBlock ? `[HABILIDADES]\n${skillsBlock}` : undefined,
             checkpointBlock: checkpointSummary || undefined,
             recentMessages: transcriptMessages

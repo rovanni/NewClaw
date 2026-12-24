@@ -31,6 +31,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { resultadoNoRastro } from '../../loop/agentLoopTypes';
 
 let passed = 0;
 let failed = 0;
@@ -115,11 +116,9 @@ console.log('\n=== S219-4 — fast path registra falha no trace (ADR-011 §9) ==
     // O fast path deve gravar tool_call + tool_result ANTES de retornar null na falha.
     // Verificação: o padrão ADR-011 §9 deve existir no código.
     
-    // Deve haver addStep para tool_result com success: false (falha) no AgentLoop
-    // Contamos os sítios com success: false — antes era 0 no fast path, agora é 1
-    const failureResultSteps = (agentLoopSrc.match(/addStep\(trace.*?'tool_result'.*?success:\s*false/g) ?? []);
-    assert(failureResultSteps.length >= 1, 
-        `fast path grava tool_result com success=false (${failureResultSteps.length} sítio(s))`);
+    // Desde 24/12/2026 (S563) o registro é montado por `resultadoNoRastro`, igual em todos os despachos: aqui, que ele diz a falha.
+    const falha = resultadoNoRastro('read', { success: false, output: '', error: 'não achou' });
+    assert(falha.success === false && falha.error === 'não achou', `o registro da falha tem success=false e o erro (${JSON.stringify(falha)})`);
     
     // Deve haver o comentário ADR-011 §9 que marca a mudança
     assert(/ADR-011.*fast path registra a falha/.test(agentLoopSrc),
@@ -131,7 +130,7 @@ console.log('\n=== S219-4 — fast path registra falha no trace (ADR-011 §9) ==
     if (fastPathFailBlock) {
         assert(/tool_call/.test(fastPathFailBlock[0]),
             'fast path grava tool_call antes de return null');
-        assert(/tool_result/.test(fastPathFailBlock[0]),
+        assert(/'tool_result', resultadoNoRastro\(toolName, toolResult\)/.test(fastPathFailBlock[0]),
             'fast path grava tool_result antes de return null');
     }
 }

@@ -17,7 +17,7 @@
  */
 
 import { createLogger } from '../shared/AppLogger';
-import { ehJsonInterno, parseProtocolJson, type ParsedLLMResponse } from '../shared/protocolJson';
+import { ehMensagemInterna, parseProtocolJson, type ParsedLLMResponse } from '../shared/protocolJson';
 
 // ── Protocol Types (inlined from ProtocolTypes.ts) ────────────────────────────
 
@@ -346,7 +346,7 @@ export class ProtocolParser {
         try {
             // Protocolo malformado (thought/action) também não: o trecho casado para na primeira aspa e o texto entregue vem de
             // outra leitura — vai para a recuperação, que pede a resposta de novo.
-            if (!/"type"\s*:\s*"tool"/.test(content) && !ehJsonInterno(content)) {
+            if (!/"type"\s*:\s*"tool"/.test(content) && !ehMensagemInterna(content)) {
                 const contentMatch = content.match(/"content"\s*:\s*"([^"]*(?:""[^"]*)*)"/);
                 if (contentMatch?.[1]) {
                     return {
@@ -538,7 +538,7 @@ export class ProtocolParser {
 
         // Guard: se o conteúdo parece JSON interno do protocolo (thought/action vazado),
         // inclusive fora de code fences no meio/fim do texto, não enviar ao usuário.
-        const looksLikeInternalJson = ehJsonInterno(trimmed);
+        const looksLikeInternalJson = ehMensagemInterna(trimmed);
 
         // Guard: detecta raciocínio interno auto-referencial do LLM (chain-of-thought leak).
         // Esses padrões indicam que o LLM está pensando em voz alta sobre o que deve fazer,

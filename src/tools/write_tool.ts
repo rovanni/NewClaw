@@ -11,6 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import { resolvePath, selfEditError } from '../utils/crossPlatform';
 import { errorMessage } from '../shared/errors';
+import { lerArquivoDeTexto } from '../shared/arquivoDeTexto';
 import { createLogger } from '../shared/AppLogger';
 import { PLACEHOLDER_ARG_PATTERN as PATH_PLACEHOLDER_PATTERN } from '../shared/placeholderPatterns';
 import { padroesDeMoldePara } from '../shared/contentStubPatterns';
@@ -97,14 +98,14 @@ export class WriteTool implements ToolExecutor {
 
             // H4: captura tamanho anterior para detectar sobrescrita destrutiva
             const existed = fs.existsSync(finalPath);
-            const charsBefore = existed ? fs.readFileSync(finalPath, 'utf-8').length : 0;
+            const charsBefore = existed ? lerArquivoDeTexto(finalPath).texto.length : 0;
             const chars = content.length;
 
             // H4: bloqueia sobrescrita que destruiria >50% do conteúdo existente.
             // Exceção: se o conteúdo EXISTENTE é ele próprio um stub/placeholder, não há conteúdo real
             // a proteger — a sobrescrita (mesmo com conteúdo menor) é sempre preferível a preservar um stub.
             if (existed && charsBefore > 0 && chars < charsBefore * 0.5) {
-                const existingContent = fs.readFileSync(finalPath, 'utf-8');
+                const existingContent = lerArquivoDeTexto(finalPath).texto;
                 const existingIsStub = padroesDeMolde.some(p => p.test(existingContent))
                     || (charsBefore <= 300 && /^\[.*\]$/.test(existingContent.trim()));
                 if (existingIsStub) {

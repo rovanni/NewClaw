@@ -27,6 +27,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { resultadoNoRastro } from '../../loop/agentLoopTypes';
 
 let passed = 0;
 let failed = 0;
@@ -48,19 +49,17 @@ console.log('\n=== S218-1 — o produtor grava o erro no trace ===');
     // e grava `error` — os sítios com `error` passam a 4.
     assert(resultSteps.length === 6, 'seis sítios de tool_result (fast path registra falha + sucesso, dois dispatches normais, envio adiado, fase de entrega)', resultSteps.length);
 
-    const comErro = resultSteps.filter(s => /error:\s*(?:result\.error|toolResult\.error|result\.result\.error)/.test(s));
-    assert(comErro.length === 4, 'os quatro sítios que podem falhar gravam `error` (inclui fast path failure — ADR-011 §9)', comErro.length);
+    // Atualizado DE PROPÓSITO em 24/12/2026 (S563): os cinco despachos gravam pela mesma função, `resultadoNoRastro`, em vez de cinco
+    // cópias do mesmo objeto (o fast path não levava o fato da entrega). O sexto, o envio adiado, não tem resultado: só registra.
+    const pelaFuncao = resultSteps.filter(s => /'tool_result', resultadoNoRastro\(\w+(?:\.finalToolName)?, (?:result|toolResult|result\.result)\)/.test(s));
+    assert(pelaFuncao.length === 5, 'os cinco despachos gravam o resultado pela mesma função (inclui os dois do fast path — ADR-011 §9)', resultSteps);
 
-    // O quarto é o fast path SUCCESS: grava `success: true` fixo, sem erro.
-    const fastPathSuccess = resultSteps.find(s => /success:\s*true/.test(s) && !/error:/.test(s));
-    assert(!!fastPathSuccess, 'o sítio do fast path success com success fixo em true', resultSteps);
-    assert(!!fastPathSuccess && !/error:/.test(fastPathSuccess), 'fast path success não finge ter erro que não existe');
-
-    // Trava a razão de o erro não vir do output: numa falha ele é vazio.
-    assert(
-        /error:\s*result\.error/.test(agentLoopSrc) && !/error:\s*result\.output/.test(agentLoopSrc),
-        'o erro vem de ToolResult.error, nunca derivado de output (ADR-011 §7.1)',
-    );
+    // O erro não vem do output: numa falha ele costuma ser vazio.
+    const falha = resultadoNoRastro('exec_command', { success: false, output: 'texto da saída', error: 'causa' });
+    assert(falha.success === false && falha.error === 'causa', 'a falha grava o erro de ToolResult.error (ADR-011 §7.1)', falha);
+    assert(resultadoNoRastro('exec_command', { success: false, output: 'texto da saída' }).error === undefined, 'sem erro declarado, nada é derivado do output');
+    const certo = resultadoNoRastro('read', { success: true, output: 'conteúdo' });
+    assert(certo.success === true && certo.output === 'conteúdo' && certo.error === undefined, 'o sucesso não finge ter erro que não existe', certo);
 }
 
 console.log('\n=== S218-2 — o consumidor extrai as falhas do mesmo trace ===');

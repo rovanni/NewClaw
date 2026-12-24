@@ -136,7 +136,7 @@ console.log('\n=== S36-4 — AgentLoop: texto real do erro chega ao LLM nos 2 ca
     assert(motivoDaFalhaParaOModelo({ success: false, output: '', error: edgeTtsError }) === edgeTtsError, 'erro real do edge-tts (ENOENT) chega inteiro ao LLM');
     assert(motivoDaFalhaParaOModelo({ success: false, output: '', error: weatherError }) === weatherError, 'erro real do weather (Cidade não informada) chega inteiro ao LLM');
     const longo = 'x'.repeat(LIMITE_DO_ERRO_PARA_O_MODELO + 50);
-    assert(/\[… erro cortado pelo sistema: primeiros \d+ de \d+ caracteres\]$/.test(motivoDaFalhaParaOModelo({ success: false, output: '', error: longo })), 'erro acima do teto: o corte é declarado com os números');
+    assert(/\[… erro cortado pelo sistema: começo e fim, \d+ de \d+ caracteres\]$/.test(motivoDaFalhaParaOModelo({ success: false, output: '', error: longo })), 'erro acima do teto: o corte é declarado com os números');
     assert(motivoDaFalhaParaOModelo({ success: false, output: '' }) === 'sem detalhes do erro retornados pela ferramenta', 'sem texto de erro: diz que não veio detalhe');
 }
 

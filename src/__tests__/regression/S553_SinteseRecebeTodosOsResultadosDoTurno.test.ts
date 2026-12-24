@@ -20,6 +20,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { AgentLoop } from '../../loop/AgentLoop';
+import { resultadoNoRastro } from '../../loop/agentLoopTypes';
 import { OpenAIProvider } from '../../core/OpenAIProvider';
 import { AnthropicProvider } from '../../core/AnthropicProvider';
 
@@ -45,7 +46,7 @@ const STEPS = [
 ];
 const HISTORICO = [1, 2, 3].map(step => ({ step, tool: 'exec_command', input: '{}', status: step === 2 ? 'error' : 'success' }));
 
-async function sintetizar(teto: number, respostas: string[], steps: Passo[] = STEPS): Promise<Msg[][]> {
+async function sintetizar(teto: number, respostas: string[], steps: Passo[] = STEPS, entregues: string[] = []): Promise<Msg[][]> {
     const chamadas: Msg[][] = [];
     const fake: any = Object.create((AgentLoop as any).prototype);
     fake.ts = () => 'T';
@@ -53,7 +54,7 @@ async function sintetizar(teto: number, respostas: string[], steps: Passo[] = ST
     fake.providerFactory = { tetoDeEntrada: async () => ({ chars: teto, origem: 'teste' }) };
     fake.profileRegistry = { getProfileByCategory: () => ({ category: 'execution', model: 'm', provider: 'ollama' }) };
     fake.callLLMWithFallback = async (m: Msg[]) => { chamadas.push(m); return { status: 'success', content: respostas[chamadas.length - 1] ?? '', attempts: [] }; };
-    fake.commitResponse = async (t: string) => t;
+    fake.commitResponse = async (t: string) => { entregues.push(t); return t; };
     fake.persistTrace = () => undefined;
     const mensagens: Msg[] = [
         { role: 'system', content: 'SISTEMA' }, { role: 'user', content: 'quais músicas faltam?' },
@@ -107,6 +108,17 @@ async function main(): Promise<void> {
         assert(!m.some(x => /cortado para caber/.test(x.content ?? '')), 'nada é cortado quando cabe');
     }
 
+    console.log('\n=== S553-1b — a síntese que inventa um resultado de ferramenta é pedida de novo (24/12/2026) ===');
+    {
+        const inventado = '[Resultado 4 de 4 — read_document]\nChamada: {"filename":"x.txt"}\nSeção 1081: linha que nenhuma ferramenta devolveu.';
+        const entregues: string[] = [];
+        const m = await sintetizar(200_000, [inventado, 'Faltam 73 músicas da playlist.'], STEPS, entregues);
+        assert(m.length === 2 && entregues.join() === 'Faltam 73 músicas da playlist.', 'a resposta entregue é a da segunda síntese', entregues);
+        const nenhuma: string[] = [];
+        await sintetizar(200_000, [inventado, inventado], STEPS, nenhuma);
+        assert(nenhuma.length === 1 && !nenhuma[0].includes('1081') && !nenhuma[0].includes('[Resultado'), 'inventou de novo: sai só o que se sabe que aconteceu', nenhuma);
+    }
+
     console.log('\n=== S553-2 — janela pequena: corte por igual, declarado, dentro do teto ===');
     {
         const [m] = await sintetizar(4_000, ['Resposta parcial, com o corte dito ao usuário no texto.']);
@@ -146,7 +158,11 @@ async function main(): Promise<void> {
         assert(ferramentas(m).some(x => x.includes('texto falado') && x.includes(FATO)), 'o fato vai junto do conteúdo', ferramentas(m));
         assert(trace.steps.some(s => s.type === 'tool_result' && s.data.output === 'texto falado'), 'no registro, o conteúdo segue separado do fato', trace.steps);
         const fonte = fs.readFileSync(path.join(__dirname, '../../loop/AgentLoop.ts'), 'utf-8');
-        assert((fonte.match(/addStep\(trace, 'tool_result', \{ tool: resolvedToolName.*deliveryFacts: result\.deliveryFacts/g) ?? []).length === 2, 'os dois caminhos do laço principal também gravam o fato');
+        // Os despachos gravam por uma função só: basta que ela leve o fato e que ninguém volte a montar o registro à mão.
+        const registro = resultadoNoRastro('send_audio', { success: true, output: 'texto falado', deliveryFacts: [FATO] });
+        assert(JSON.stringify(registro.deliveryFacts) === JSON.stringify([FATO]), 'o registro do rastro leva o fato', registro);
+        assert((fonte.match(/addStep\(trace, 'tool_result', resultadoNoRastro\(/g) ?? []).length === 5
+            && (fonte.match(/addStep\(trace, 'tool_result', \{/g) ?? []).length === 1, 'os cinco despachos gravam por ela; à mão, só o envio adiado, que não tem resultado');
     }
 
     console.log('\n=== S553-5 — texto que acompanha a chamada nativa ===');

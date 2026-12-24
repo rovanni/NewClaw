@@ -106,14 +106,18 @@ export function extractStaticContent(html: string, options: StaticExtractionOpti
         .replace(/<[^>]+>/g, ' ');
 
     text = decodeHtmlEntities(text);
-    const lines = text
+    return cortarPagina(text
         .split('\n')
         .map(cleanLine)
         .filter(line => line.length >= options.minLineLength)
-        .filter(line => !isBoilerplateLine(line));
+        .filter(line => !isBoilerplateLine(line))
+        .join('\n'), options);
+}
 
-    // O que passa de `maxLines` ou `maxChars` sai com o corte declarado e o tamanho do texto inteiro da página.
-    const total = lines.join('\n').length;
+/** O texto de uma página nos limites: o que passa de `maxLines` ou `maxChars` sai com o corte declarado e o tamanho do inteiro. */
+export function cortarPagina(texto: string, options: Pick<StaticExtractionOptions, 'maxChars' | 'maxLines'>): string {
+    const lines = texto.split('\n');
+    const total = texto.length;
     const mostrado = lines.slice(0, options.maxLines).join('\n');
     if (mostrado.length === total) return truncateToChars(mostrado, options.maxChars);
     const comDeclaracao = mostrado + declaracaoDeCorte(mostrado.length, total);

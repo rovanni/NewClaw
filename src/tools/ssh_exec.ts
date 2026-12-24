@@ -12,15 +12,19 @@ import { resolveHost, isDestructive } from './server_config';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
+import { mascararSegredos } from '../shared/segredos';
 
 const log = createLogger('SshExecTool');
 
 /** Quanto da saída do comando remoto vai ao agente; acima disso ficam o começo e o fim, com o corte declarado. */
 const MAX_SAIDA_CHARS = 8000;
 
-function saidaParaOAgente(saida: string): string {
-    if (saida.length > MAX_SAIDA_CHARS) log.info(`[SAIDA-CORTADA] tool=ssh_exec limite=${MAX_SAIDA_CHARS} original=${saida.length}`);
-    return mensagemNoLimite(saida, MAX_SAIDA_CHARS);
+/** A saída que o agente vê e, quando ela foi cortada, a inteira para guardar (ADR-061). Mascarada antes do corte, como no `exec_command`. */
+function saidaParaOAgente(bruta: string): { output: string; textoInteiro?: ToolResult['textoInteiro'] } {
+    const saida = mascararSegredos(bruta);
+    if (saida.length <= MAX_SAIDA_CHARS) return { output: saida };
+    log.info(`[SAIDA-CORTADA] tool=ssh_exec limite=${MAX_SAIDA_CHARS} original=${saida.length}`);
+    return { output: mensagemNoLimite(saida, MAX_SAIDA_CHARS), textoInteiro: { texto: saida } };
 }
 
 /** Default SSH key path (ed25519 preferred, falls back to rsa) */
@@ -120,7 +124,7 @@ export class SshExecTool implements ToolExecutor {
                 });
             });
 
-            return { success: true, output: saidaParaOAgente(output.trim()) };
+            return { success: true, ...saidaParaOAgente(output.trim()), exitCode: 0 };
         } catch (error) {
             const e = error as NodeJS.ErrnoException & { combinedOutput?: string };
             const msg = errorMessage(error) || String(error);
@@ -154,7 +158,7 @@ export class SshExecTool implements ToolExecutor {
             // sucesso silencioso (Sprint 0.10, achado L31).
             if (e.combinedOutput) {
                 const saida = saidaParaOAgente(e.combinedOutput);
-                return { success: false, output: saida, error: saida };
+                return { success: false, ...saida, error: saida.output };
             }
 
             return { success: false, output: '', error: `SSH to ${sshTarget} failed: ${msg}` };

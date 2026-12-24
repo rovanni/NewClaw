@@ -161,6 +161,8 @@ export class ContextBudget {
         /** ADR-059: a lista de títulos das skills, fixa no começo (o corpo vem por `carregar_ferramenta`). */
         skillsIndexBlock?: string;
         stateBlock?: string;
+        /** ADR-061: os resultados já obtidos na conversa. Sem teto próprio: a lista já nasce com tamanho conhecido. */
+        resultadosBlock?: string;
         memoryBlock?: string;
         skillsBlock?: string;
         checkpointBlock?: string;
@@ -191,6 +193,11 @@ export class ContextBudget {
             const state = truncateToTokens(params.stateBlock, this.config.stateMaxTokens);
             blocks.push({ role: 'system', content: state, priority: 8 });
             totalTokens += estimateTokens(state);
+        }
+
+        if (params.resultadosBlock) {
+            blocks.push({ role: 'system', content: params.resultadosBlock, priority: 6 });
+            totalTokens += estimateTokens(params.resultadosBlock);
         }
 
         if (params.memoryBlock) {

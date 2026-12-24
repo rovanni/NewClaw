@@ -52,8 +52,9 @@ const INSTRUCAO_DE_DESFAZER_COFRE = /\/segredo_apagar\b/i;
  * `:(?!\/\/)` evita partir URLs (`http://`, `https://`) no `:` do esquema quando aparecem após um rótulo (S497).
  * Uma pontuação de fim de frase logo depois do rótulo não o encerra: "errei a senha. A certa é X" (ADR-057, etapa 4 com o
  * Qwen4, 15/12/2026 — a resposta à pergunta pela senha ficou em claro no histórico e no log).
+ * O marcador do cofre não é um valor: em "senha <SEGREDO:nome>", nem ele nem o nome dentro dele.
  */
-const VALOR_ROTULADO = /\b(?:senhas?|password|passwd|pwd|contrase(?:ñ|n)as?|claves?|chaves?|token|api[ _-]?key|secret)\b[.,;!?]?(?:\s+[^\s:=]+){0,6}?(?:\s*(?::(?!\/\/)|=)|\s+(?:é|e|is|es|será|são|son))\s*["'`]?([^\s"'`]{6,})/gi;
+const VALOR_ROTULADO = /\b(?:senhas?|password|passwd|pwd|contrase(?:ñ|n)as?|claves?|chaves?|token|api[ _-]?key|secret)\b[.,;!?]?(?:\s+[^\s:=]+){0,6}?(?:\s*(?::(?!\/\/)|=)|\s+(?:é|e|is|es|será|são|son))\s*["'`]?(?!<SEGREDO:)(?<!<SEGREDO:)([^\s"'`]{6,})/gi;
 
 /**
  * Depois que o assistente pediu a credencial, o rótulo vem da pergunta: "a certa é X", "nova: X", "it is X". Só o valor depois
@@ -68,7 +69,7 @@ const VALOR_APOS_VERBO_NA_RESPOSTA = /(?:(?:^|\s)(?:é|is|es|será|son)\s+|:\s+|
  * a senha de uma VM digitada assim ficou em log, banco e workspace). Só a palavra IMEDIATAMENTE seguinte conta: com palavras no
  * meio ("a senha do servidor X") qualquer palavra viraria valor; esse caso continua exigindo sinal ou verbo (VALOR_ROTULADO).
  */
-const VALOR_COLADO_NO_ROTULO = /\b(?:senhas?|password|passwd|pwd|contrase(?:ñ|n)as?|token|api[ _-]?key|secret)\s+["'`]?([^\s"'`]{6,})/gi;
+const VALOR_COLADO_NO_ROTULO = /\b(?:senhas?|password|passwd|pwd|contrase(?:ñ|n)as?|token|api[ _-]?key|secret)\s+["'`]?(?!<SEGREDO:)(?<!<SEGREDO:)([^\s"'`]{6,})/gi;
 
 /**
  * Token privado dentro de um link — quem tem o link tem o acesso (S459, achado A3: o link `.../private-<token>/basic.ics` de
@@ -174,6 +175,89 @@ export function mascararProfundo<T>(x: T, conhecidos: SegredoConhecido[] = segre
         return o as T;
     }
     return x;
+}
+
+/** Sem espaço: as regras seguintes leem o marcador inteiro como um valor só e não o trocam de novo. */
+export const CREDENCIAL_OCULTADA = '<CREDENCIAL_OCULTADA>';
+
+/** `Authorization: Bearer X`, em cabeçalho, JSON ou linha de comando. */
+const CABECALHO_DE_AUTORIZACAO = /\b((?:proxy-)?authorization["']?[ \t]{0,4}[:=][ \t]{0,4}["']?(?:(?:bearer|basic|digest|token|apikey)[ \t]{1,4})?)([^\s"',;]{8,})/gi;
+const PORTADOR = /\b(bearer[ \t]{1,4})([A-Za-z0-9._~+/=-]{16,})/gi;
+/** `Cookie: a=b; c=d` e `Set-Cookie: a=b; Path=/`: a linha inteira depois do nome do cabeçalho. Sem `=` é prosa. */
+const CABECALHO_DE_COOKIE = /\b((?:set-)?cookie["']?[ \t]{0,4}:[ \t]{0,4}["']?)([^\s"'=;]{1,200}=[^\r\n"']+)/gi;
+/** `usuario:senha@host` na autoridade de um endereço de qualquer esquema (http, postgres, ftp…). */
+const SENHA_NO_ENDERECO = /(:\/\/[^\s/:@"']{1,200}:)([^\s/@"']{1,200})(?=@)/g;
+/**
+ * `DB_PASSWORD=x`, `"api_key": "x"`: o rótulo colado a outras palavras ou entre aspas, que `VALOR_ROTULADO` não alcança. Sem o
+ * `<` antes do campo: `<SEGREDO:nome>` tem esse formato, e o marcador do cofre seria trocado.
+ */
+const CAMPO_E_VALOR = /(?<![A-Za-z0-9_.<-])([A-Za-z0-9_.-]{1,80})(["']?[ \t]{0,4}[:=][ \t]{0,4}["']?)([^\s"',;]{6,512})/g;
+/** `<password>x</password>`: o mesmo em XML. */
+const CAMPO_EM_XML = /(?<=<)([A-Za-z0-9_.-]{1,80})(>)([^\s<]{6,512})(?=<)/g;
+/** `author` contém "auth", e um número depois de "tokens" é uma contagem, não um acesso. */
+const CAMPO_SEM_CREDENCIAL = /author|tokens$/i;
+/** Código que busca a credencial em outro lugar (`process.env.X`, `getToken()`): o valor não está no texto. */
+const REFERENCIA_NO_CODIGO = /^(?:process\.env|os\.environ|import\.meta\.env)\b|^[A-Za-z_$][\w$.]{0,80}\(\)/;
+
+/** O trecho da mesma linha em volta da posição `i`, até 200 caracteres para cada lado (uma linha pode ter o texto inteiro). */
+function vizinhancaNaLinha(texto: string, i: number): string {
+    const antes = texto.slice(Math.max(0, i - 200), i), depois = texto.slice(i, i + 200);
+    const fim = depois.indexOf('\n');
+    return antes.slice(antes.lastIndexOf('\n') + 1) + (fim < 0 ? depois : depois.slice(0, fim));
+}
+
+/** Troca cada bloco de chave privada. Por busca do fim, não por regex: vários começos sem fim custariam o texto inteiro cada um. */
+function semChavesPrivadas(texto: string, ocultar: () => string): string {
+    const comeco = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/g;
+    const partes: string[] = [];
+    let ate = 0;
+    for (let m = comeco.exec(texto); m; m = comeco.exec(texto)) {
+        const fim = texto.indexOf('-----END ', comeco.lastIndex);
+        // Sem o fim, o texto foi cortado no meio da chave: o que resta dele é a chave.
+        const fecha = fim < 0 ? -1 : texto.indexOf('-----', fim + '-----END '.length);
+        const depois = fecha < 0 ? texto.length : fecha + 5;
+        partes.push(texto.slice(ate, m.index), ocultar());
+        ate = comeco.lastIndex = depois;
+    }
+    return ate === 0 ? texto : partes.join('') + texto.slice(ate);
+}
+
+/**
+ * ADR-061: o texto que vai ficar guardado, sem as credenciais que o cofre NÃO conhece (as conhecidas já viraram marcador em
+ * `mascararSegredos`). Reconhece os mesmos formatos e rótulos da entrada da pessoa, e mais os que só uma saída de ferramenta
+ * tem: cabeçalhos, cookies, senha em endereço, campo de configuração. Nada vai ao cofre. Pode ocultar um texto comum com cara
+ * de senha: o total ocultado é informado a quem lê, nunca calado. Uma senha sem formato e sem rótulo passa.
+ */
+export function ocultarCredenciais(texto: string): { texto: string; ocultadas: number } {
+    let ocultadas = 0;
+    const ocultar = (): string => { ocultadas++; return CREDENCIAL_OCULTADA; };
+    const jaMascarado = (v: string): boolean => v.includes('<SEGREDO:') || v.includes(CREDENCIAL_OCULTADA);
+    const ehCredencial = (bruto: string, v: string): boolean => !jaMascarado(v) && !REFERENCIA_NO_CODIGO.test(bruto) && temCaraDeSenha(v);
+    const trocarValor = (antes: string, valor: string): string => (jaMascarado(valor) ? antes + valor : antes + ocultar());
+
+    let r = semChavesPrivadas(texto, ocultar);
+    for (const f of FORMATOS_DE_CREDENCIAL) {
+        if (f.source.startsWith('-----BEGIN')) continue;   // já trocado acima
+        r = r.replace(new RegExp(f.source, f.flags.includes('g') ? f.flags : f.flags + 'g'), ocultar);
+    }
+    for (const f of TOKEN_EM_LINK) r = r.replace(f, (m: string, v: string) => trocarValor(m.slice(0, m.length - v.length), v));
+    for (const f of [CABECALHO_DE_AUTORIZACAO, PORTADOR, CABECALHO_DE_COOKIE, SENHA_NO_ENDERECO]) {
+        r = r.replace(f, (_m, antes: string, v: string) => trocarValor(antes, v));
+    }
+    for (const f of [CAMPO_E_VALOR, CAMPO_EM_XML]) r = r.replace(f, (m, campo: string, sinal: string, bruto: string) => {
+        const v = semPontuacaoNoFim(bruto);
+        return NOME_SENSIVEL.test(campo) && !CAMPO_SEM_CREDENCIAL.test(campo) && !NAO_E_VALOR_SECRETO.test(campo) && ehCredencial(bruto, v)
+            ? campo + sinal + ocultar() + bruto.slice(v.length) : m;
+    });
+    for (const f of [VALOR_ROTULADO, VALOR_COLADO_NO_ROTULO]) {
+        r = r.replace(f, (m: string, bruto: string) => {
+            const v = semPontuacaoNoFim(bruto);
+            return ehCredencial(bruto, v) ? m.slice(0, m.length - bruto.length) + ocultar() + bruto.slice(v.length) : m;
+        });
+    }
+    const antesDaSenhaDeApp = r;
+    r = r.replace(SENHA_DE_APP, (m, i: number) => (PALAVRA_DE_CREDENCIAL.test(vizinhancaNaLinha(antesDaSenhaDeApp, i)) ? ocultar() : m));
+    return { texto: r, ocultadas };
 }
 
 /**

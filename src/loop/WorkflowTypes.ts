@@ -5,6 +5,7 @@
  * eventos tipados com IDs rastreáveis, eliminando a dependência de replay
  * episódico para continuação pós-autorização.
  */
+import type { ReferenciaDoResultado } from '../shared/domainTypes';
 
 export type WorkflowStatus =
     | 'pending_auth'
@@ -100,6 +101,9 @@ export interface AcaoAprovada {
     args: Record<string, unknown>;
     /** ID do pedido de aprovação (`AuthTransaction.id`): liga o que rodou ao pedido que a pessoa aprovou. */
     pedidoId?: string;
+    /** ADR-061: onde ficou guardado o resultado inteiro da chamada. */
+    resultado?: ReferenciaDoResultado;
+    exitCode?: number;
 }
 
 /**

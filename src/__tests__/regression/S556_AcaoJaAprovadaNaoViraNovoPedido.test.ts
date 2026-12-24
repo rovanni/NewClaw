@@ -276,7 +276,9 @@ async function main(): Promise<void> {
         assert(/Arquivos gravados\/produzidos: .*vendas\.csv/.test(visto), 'o arquivo gravado antes do pedido', visto.slice(0, 900));
         const alheia = await rodar(() => RESPOSTA, { plano, tentativas: [{ id: 'a1', planStepId: 'step_1', toolName: 'exec_command', args: COMANDO.input, result: 'success', output: 'TOTAL 1.0',
             durationMs: 1, executedAt: Date.now(), planGeneration: 7, acaoAprovada: true }] });
-        assert(/Ferramentas chamadas: nenhuma/.test(alheia.julgamentos[0] ?? '') && !alheia.julgamentos[0].includes('TOTAL 1.0'), 'controle: ação de outro plano não conta', (alheia.julgamentos[0] ?? '').slice(0, 900));
+        assert(/Ferramentas chamadas: nenhuma/.test(alheia.julgamentos[0] ?? '') && !alheia.julgamentos[0].includes('aprovada pela pessoa'), 'controle: ação de outro plano não conta como desta etapa', (alheia.julgamentos[0] ?? '').slice(0, 900));
+        // 24/12/2026 (S562-17): a etapa recebe o resultado do plano anterior, então o juiz também o vê, com a marca de que é dele.
+        assert(/Obtido por outras etapas[^\n]*\n  - \[obtido antes de o plano mudar[^\n]*TOTAL 1\.0/.test(alheia.julgamentos[0] ?? ''), 'e aparece marcado como do plano anterior', (alheia.julgamentos[0] ?? '').slice(-900));
     }
 
     console.log('\n--- S556.9 — o registro é da etapa e do plano vigentes ---');

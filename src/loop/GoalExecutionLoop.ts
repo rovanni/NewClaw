@@ -25,7 +25,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { createLogger } from '../shared/AppLogger';
 import { gravarEfeito } from '../shared/evaluatorFlightRecorder';
-import { comecoEFim, limiteComum } from '../shared/orcamentoDeTexto';
+import { comecoEFim, limiteComum, mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import type { DecisaoDeConclusao } from '../validation/tipos/demaisTipos';
 import { obterMotor } from '../validation/motorPadrao';
 import { DECISION_PROMPT_MAX_CHARS } from '../core/providerTypes';
@@ -58,14 +58,17 @@ import { GracefulDeliveryOrchestrator } from './GracefulDeliveryOrchestrator';
 import { StrategyDiversityGuard, tentativaMudouOAmbiente } from '../shared/StrategyDiversityGuard';
 import { resolvePath, commandExists } from '../utils/crossPlatform';
 import { ensureDeliverySuccessCriteria, ensureResponseContractCriterion, AUTO_DELIVERY_CRITERION_IDS, trackPromisedDeliveryTools, detectAbandonedDeliveryTools, ensureDeliveryNotAbandonedCriterion, findResponseContractGap } from './planning/ensureDeliverySuccessCriteria';
-import type { IntentCategory, SubToolExecution } from '../shared/domainTypes';
+import type { IntentCategory, ReferenciaDoResultado, SubToolExecution } from '../shared/domainTypes';
+import { lerArquivoDeTexto } from '../shared/arquivoDeTexto';
+import { guardarResultado, resultadoGuardado, TAMANHO_MINIMO_PARA_GUARDAR, type ResultadoGuardado } from '../memory/ResultadosDeFerramenta';
+import { mascararSegredos, ocultarCredenciais } from '../shared/segredos';
 import { computeToolInputKey } from '../shared/computeToolInputKey';
 import { mudaArquivos, podeMudarOAmbiente } from '../tools/exec_command';
 import { resolveInstallCommand } from './planning/resolveInstallCommand';
 import { inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
 import { MIN_DELIVERABLE_SIZE, resolveArtifactPathFromEvidence } from './planning/artifactContract';
 import { GOAL_LIMITS } from './GoalLimits';
-import { AcaoJaExecutada, ChannelContext, ContextAwareTool, GroundingBlock, ProviderFailure } from './agentLoopTypes';
+import { AcaoJaExecutada, avisoDoTrecho, comFimDoComando, fimDoComando, ChannelContext, ContextAwareTool, GroundingBlock, ProviderFailure } from './agentLoopTypes';
 import type { EvidenceItem } from './ObserverValidator';
 import type { SessionManager } from '../session/SessionManager';
 import { parseSessionKey } from '../session/SessionKeyFactory';
@@ -108,6 +111,8 @@ const ATTEMPT_OUTPUT_EVIDENCE_LIMIT = 300;
 const ATTEMPT_OUTPUT_DELIVERABLE_LIMIT = 8000;
 /** Orçamento (caracteres) dos resultados de ferramentas que o juiz de conclusão recebe: deixa folga para o resto do prompt (teto do motor: 60 mil). */
 const ORCAMENTO_RESULTADOS_PARA_O_JUIZ = 30_000;
+/** Orçamento (caracteres) do que outras etapas obtiveram, para o juiz de uma etapa que respondeu sem chamar nada. */
+const ORCAMENTO_OBTIDO_ANTES = 6_000;
 /** Orçamento (caracteres) do conteúdo dos artefatos em disco que o juiz de conclusão recebe, divididos entre eles. */
 const ORCAMENTO_ARTEFATOS_PARA_O_JUIZ = 16_000;
 
@@ -138,8 +143,7 @@ function attemptOutputLimit(toolName: string | undefined): number {
 
 /**
  * Quanto da saída de UMA tentativa o registro do goal guarda. A ação aprovada numa etapa do agente (ADR-005 §8) guarda o
- * mesmo que uma etapa do agente: é o resultado que a etapa vai ler ao rodar de novo, e a saída inteira não sobrevive à
- * retomada (`saidasCompletas` é de cada execução). Fonte única também para "o trecho guardado foi cortado?".
+ * mesmo que uma etapa do agente: é o resultado que a etapa vai ler ao rodar de novo, quando não há cópia no banco (ADR-061). Fonte única também para "o trecho guardado foi cortado?".
  */
 function limiteGuardado(a: Pick<GoalAttempt, 'toolName' | 'acaoAprovada'>): number {
     return a.acaoAprovada ? ATTEMPT_OUTPUT_DELIVERABLE_LIMIT : attemptOutputLimit(a.toolName);
@@ -165,8 +169,8 @@ interface GoalExecutionState {
     /**
      * Campanha 09/10/2026: a saída COMPLETA de cada passo desta execução, por `${planGeneration}:${stepId}`. O
      * registro do goal guarda só um trecho (ATTEMPT_OUTPUT_EVIDENCE_LIMIT) para não crescer sem limite; quem
-     * precisa do resultado inteiro de um passo anterior (a etapa do agente que consolida, o juiz) lê daqui. Vive
-     * só durante a execução — num goal retomado após reinício, vale o trecho guardado, com o corte declarado.
+     * precisa do resultado inteiro de um passo anterior (a etapa do agente que consolida, o juiz) lê daqui, por
+     * `resultadoDaTentativa`. Vive só durante a execução — depois de uma pausa ou reinício, vale o guardado no banco (ADR-061).
      */
     saidasCompletas?: Map<string, string>;
 }
@@ -276,6 +280,14 @@ export function subToolHistoryFromTrace(
             if (s.data?.argumentosRecusados === true) {
                 entry.argumentosRecusados = true;
             }
+            if (s.data?.resultado) entry.resultado = s.data.resultado as ReferenciaDoResultado;
+            else if (entry.status === 'ok' && typeof s.data?.output === 'string' && s.data.output) {
+                const { texto } = ocultarCredenciais(mascararSegredos(s.data.output));
+                entry.saida = texto.length > TAMANHO_MINIMO_PARA_GUARDAR
+                    ? `${texto.slice(0, TAMANHO_MINIMO_PARA_GUARDAR)}… [só o começo: ${texto.length} caracteres ao todo, o resto não ficou guardado]`
+                    : texto;
+            }
+            if (typeof s.data?.exitCode === 'number') entry.exitCode = s.data.exitCode;
         }
     }
 
@@ -742,6 +754,7 @@ export class GoalExecutionLoop {
                 args: passoAguardando.toolArgs ?? {},
                 result: 'failure',
                 error: falhaDaAcaoAprovada.error,
+                ...(acaoAprovada?.resultado ? { resultado: acaoAprovada.resultado } : {}),
                 durationMs: 0,
                 executedAt: Date.now(),
                 planGeneration: goal.planGeneration ?? 0,
@@ -792,6 +805,8 @@ export class GoalExecutionLoop {
                 args: acaoAprovada.args,
                 result: 'success',
                 output: authStepOutput.slice(0, limiteGuardado({ toolName: acaoAprovada.tool, acaoAprovada: true })),
+                ...(acaoAprovada.resultado ? { resultado: acaoAprovada.resultado } : {}),
+                ...(acaoAprovada.exitCode !== undefined ? { exitCode: acaoAprovada.exitCode } : {}),
                 durationMs: 0,
                 executedAt: Date.now(),
                 producedArtifactPaths: authStepArtifactPaths,
@@ -802,7 +817,7 @@ export class GoalExecutionLoop {
             });
             log.info(`[GoalLoop] [ACAO-APROVADA] goal=${goal.id} step=${blockedStep.id} tool=${acaoAprovada.tool} outputLen=${authStepOutput.length} — a etapa do agente roda de novo com o resultado`);
         } else if (blockedStep) {
-            this.markStepDone(goal, blockedStep, authStepOutput, 'add', authStepArtifactPaths, authStepAlteracao ? [authStepAlteracao] : undefined);
+            this.markStepDone(goal, blockedStep, authStepOutput, 'add', authStepArtifactPaths, authStepAlteracao ? [authStepAlteracao] : undefined, acaoAprovada);
         }
 
         // requiresAuth: false — Sprint 0.11, ver nota no branch 'needs_auth' acima.
@@ -2884,7 +2899,7 @@ export class GoalExecutionLoop {
             }
 
             if (step.toolName) {
-                const { toolResult, stepMutations } = await this.dispatchToolStep(goal, step, step.toolName, channelContext, isAudioAlreadySent);
+                const { toolResult, stepMutations } = await this.dispatchToolStep(goal, step, step.toolName, channelContext, isAudioAlreadySent, state.saidasCompletas);
                 if (toolResult.success && toolResult.output) state.saidasCompletas?.set(chaveDaSaida(goal.planGeneration, step.id), toolResult.output);
                 // Sprint 0.8: caminho de tool direta é determinístico, sem heurística — sempre confiável.
                 return this.finalizeStepAttempt(goal, step, channelContext, cycle, startMs, toolResult, {
@@ -3120,14 +3135,15 @@ export class GoalExecutionLoop {
         toolName: string,
         channelContext: ChannelContext,
         isAudioAlreadySent?: () => boolean,
+        saidasCompletas?: Map<string, string>,
     ): Promise<{
-        toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[] };
+        toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; exitCode?: number };
         stepMutations?: import('./GoalTypes').ToolMutation[];
     }> {
         // Execução via ToolRegistry com ProactiveRecovery (mutação de args + fallback)
         // toolArgs pode ser undefined quando a tool não tem args obrigatórios — defaulta para {}
         // Resolve referências {{step_N.output}} antes de executar (ex: write com content de exec anterior)
-        const resolvedArgs = this.resolveStepRefs(step.toolArgs ?? {}, goal);
+        const resolvedArgs = this.resolveStepRefs(step.toolArgs ?? {}, goal, saidasCompletas);
         const registered = this.toolRegistry.get(toolName);
         log.info(
             `[TOOL-DISPATCH] goal=${goal.id} step=${step.id}` +
@@ -3328,7 +3344,7 @@ export class GoalExecutionLoop {
         const arquivosDoPlanoAtual = GoalExecutionLoop.producedArtifactPaths(doPlanoAtual);
         const priorStepEvidence: EvidenceItem[] = [
             ...priorAttempts
-                .filter(a => a.result === 'success' && a.output)
+                .filter(a => a.result === 'success' && (a.output || fimDoComando(a.exitCode)))
                 .map(a => ({
                     id: '',
                     tool: a.toolName,
@@ -3337,7 +3353,7 @@ export class GoalExecutionLoop {
                     // A ação aprovada divide o passo com a etapa que a pediu: a saída inteira guardada ali é a da etapa, não a dela.
                     // Resultado de estratégia anterior vai marcado: um valor velho não pode sustentar a resposta contra o novo (S248).
                     output: ((a.planGeneration ?? 0) === currentGeneration ? '' : `${GoalExecutionLoop.MARCA_DE_ESTRATEGIA_ANTERIOR}\n`)
-                        + ((a.acaoAprovada ? undefined : state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId))) ?? a.output ?? ''),
+                        + comFimDoComando(GoalExecutionLoop.resultadoDaTentativa(goal, a, state.saidasCompletas).texto, a.exitCode),
                     ...((a.planGeneration ?? 0) === currentGeneration ? {} : { deEstrategiaAnterior: true as const }),
                 })),
             // Issue 065e: o CONTEÚDO ATUAL dos arquivos que etapas anteriores produziram. A saída de um attempt é
@@ -3564,7 +3580,7 @@ export class GoalExecutionLoop {
         channelContext: ChannelContext,
         cycle: number,
         startMs: number,
-        toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; alteracao?: string; argumentosRecusados?: true },
+        toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; alteracao?: string; argumentosRecusados?: true; resultado?: ReferenciaDoResultado; exitCode?: number },
         opts: {
             stepMutations?: import('./GoalTypes').ToolMutation[];
             stepEvalForAttempt?: { confidence: number; reason?: string };
@@ -3583,6 +3599,11 @@ export class GoalExecutionLoop {
         // ADR-028: passo de tool direta → a alteração do próprio resultado; passo do agente → as do sub-turno.
         const alteracoes = opts.agentloopAlteracoes ?? (toolResult.success && toolResult.alteracao ? [toolResult.alteracao] : []);
 
+        // ADR-061: o texto da etapa do agente não passa pela fronteira das ferramentas. Só o que não cabe no registro é guardado.
+        const resultado = toolResult.resultado ?? (!step.toolName && (toolResult.output?.length ?? 0) > attemptOutputLimit(undefined)
+            ? guardarResultado({ ferramenta: 'agentloop', pedido: step.description, texto: toolResult.output, conversa: goal.sessionKey, objetivo: goal.id }).referencia
+            : undefined);
+
         // Registrar attempt com auditoria completa (cycle, mutations, evaluation)
         const attempt: GoalAttempt = {
             id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -3597,6 +3618,8 @@ export class GoalExecutionLoop {
             // como progresso equivalente a 'success', só não como prova de conclusão).
             result: !toolResult.success ? 'failure' : (stepSuccessConfident ? 'success' : 'partial'),
             output: toolResult.output?.slice(0, attemptOutputLimit(step.toolName)),
+            ...(resultado ? { resultado } : {}),
+            ...(toolResult.exitCode !== undefined ? { exitCode: toolResult.exitCode } : {}),
             error: toolResult.error,
             durationMs: Date.now() - startMs,
             executedAt: Date.now(),
@@ -3685,6 +3708,7 @@ export class GoalExecutionLoop {
     private resolveStepRefs(
         toolArgs: Record<string, unknown>,
         goal: Goal,
+        saidasCompletas?: Map<string, string>,
     ): Record<string, unknown> {
         const STEP_REF = /\{\{(step_\d+)\.output\}\}/g;
 
@@ -3709,11 +3733,11 @@ export class GoalExecutionLoop {
         // exceção sem exigir nenhuma migração de dados — goals legados nunca replanejados
         // continuam se comportando exatamente como antes (geração 0 contra geração 0).
         const currentGeneration = goal.planGeneration ?? 0;
-        const stepOutputs = new Map<string, string>();
+        const stepOutputs = new Map<string, GoalAttempt>();
         for (const attempt of goal.attempts) {
             const sameGeneration = (attempt.planGeneration ?? 0) === currentGeneration;
             if ((attempt.result === 'success' || attempt.result === 'partial') && attempt.output && sameGeneration) {
-                stepOutputs.set(attempt.planStepId, attempt.output);
+                stepOutputs.set(attempt.planStepId, attempt);
             }
         }
 
@@ -3723,7 +3747,11 @@ export class GoalExecutionLoop {
             if (typeof v !== 'string') return v;
             if (!STEP_REF.test(v)) return v;
             STEP_REF.lastIndex = 0;
-            const resolved = v.replace(STEP_REF, (_, stepId: string) => stepOutputs.get(stepId) ?? '');
+            // ADR-061: o conteúdo é o resultado inteiro, não os 300 caracteres do registro.
+            const resolved = v.replace(STEP_REF, (_, stepId: string) => {
+                const a = stepOutputs.get(stepId);
+                return a ? GoalExecutionLoop.saidaParaUsar(goal, a, saidasCompletas).texto : '';
+            });
             if (resolved !== v) {
                 log.info(`[STEP-REF-RESOLVED] replaced "{{${v.match(/\{\{([^}]+)\}\}/)?.[1] ?? '?'}}}" with ${resolved.length} chars from prior step output`);
             }
@@ -3901,6 +3929,8 @@ export class GoalExecutionLoop {
         attemptRecording: 'add' | 'skip' | 'finalize' = 'add',
         producedArtifactPaths?: string[],
         alteracoes?: string[],
+        /** A ação aprovada que É este passo: o registro leva só um trecho da saída, e a referência é o caminho para o resto. */
+        acao?: AcaoAprovada,
     ): void {
         // Após instalação bem-sucedida de dependência, invalida tools + execution
         // para que o próximo replan detecte a ferramenta recém-instalada.
@@ -3936,6 +3966,8 @@ export class GoalExecutionLoop {
                 producedArtifactPaths,
                 planGeneration: goal.planGeneration ?? 0,
                 ...(alteracoes?.length ? { alteracoes } : {}),
+                ...(acao?.resultado ? { resultado: acao.resultado } : {}),
+                ...(acao?.exitCode !== undefined ? { exitCode: acao.exitCode } : {}),
             });
         } else if (attemptRecording === 'finalize') {
             this.goalStore.finalizeLastAttemptAsSuccess(goal.id, step.id, output);
@@ -4026,20 +4058,25 @@ export class GoalExecutionLoop {
             .map(a => {
                 // A ação aprovada divide o `planStepId` com a etapa do agente que a pediu: a saída inteira guardada para esse
                 // passo é a resposta da etapa, não a do comando. A dela está inteira no registro (`limiteGuardado`).
-                const completa = a.acaoAprovada ? undefined : state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
+                const { texto, falta } = GoalExecutionLoop.resultadoDaTentativa(goal, a, state.saidasCompletas);
                 // O validador já lê o arquivo gravado do disco (bloco de artefatos): repetir o conteúdo aqui tirava espaço das
                 // saídas (code-review de 18/12/2026).
-                return { a, texto: completa ?? a.output ?? '', soTrecho: completa === undefined, args: GoalExecutionLoop.argsParaMostrar(a) };
+                return { a, texto, falta, args: GoalExecutionLoop.argsParaMostrar(a) };
             });
         const CABECALHO_POR_ITEM = 120;
         // Argumentos e saídas dividem o mesmo orçamento, pela mesma regra (code-review de 18/12/2026): um `write` de 40 KB
         // descontado à parte zerava todas as saídas e ainda passava do teto.
         const limite = limiteComum([...executadas.map(x => x.texto.length), ...executadas.map(x => x.args.length)], orcamentoChars - executadas.length * CABECALHO_POR_ITEM);
+        // O que a etapa do agente consultou por dentro só aparecia como o texto final dela, e o juiz concluía que nada tinha sido
+        // consultado (24/12/2026: resposta certa reprovada, um replano e um pedido de aprovação à toa). Fica com o espaço que
+        // sobra: não encolhe nenhum resultado que já ia.
+        const ocupado = executadas.reduce((s, x) => s + CABECALHO_POR_ITEM + Math.min(x.texto.length, limite) + Math.min(x.args.length, limite), 0);
+        const porDentro = GoalExecutionLoop.consultasDasEtapas(goal, executadas.map(x => x.a), orcamentoChars - ocupado);
         const geracaoAtual = goal.planGeneration ?? 0;
         const descricaoDoPasso = (a: GoalAttempt): string => (a.planGeneration ?? 0) === geracaoAtual
             ? goal.currentPlan.find(p => p.id === a.planStepId)?.description ?? ''
             : '';
-        const ferramentas = executadas.map(({ a, texto, soTrecho, args: argsInteiros }) => {
+        const ferramentas = executadas.map(({ a, texto, falta, args: argsInteiros }) => {
             const args = argsInteiros.length > limite
                 ? `${argsInteiros.slice(0, limite)}… [argumentos cortados para caber: mostrando ${limite} de ${argsInteiros.length} caracteres]`
                 : argsInteiros;
@@ -4052,14 +4089,115 @@ export class GoalExecutionLoop {
                         : 'resultado não confirmado')
                     : '',
                 (a.planGeneration ?? 0) !== geracaoAtual ? 'de uma estratégia anterior do plano' : '',
-                soTrecho && texto.length >= limiteGuardado(a) ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto não está disponível` : '',
+                falta === 'perdido' ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto não está disponível` : '',
                 cortado ? `cortado para caber: mostrando ${limite} de ${texto.length} caracteres` : '',
+                a.exitCode === 0 ? 'exit code: 0' : '',
             ].filter(Boolean);
             const passo = descricaoDoPasso(a);
-            return `- ${a.toolName}${args ? ` ${args}` : ''}${passo ? ` (passo: ${passo.slice(0, 120)})` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}: ${corpo}`;
+            return `- ${a.toolName}${args ? ` ${args}` : ''}${passo ? ` (passo: ${passo.slice(0, 120)})` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}: ${corpo}`
+                + (porDentro.get(a) ?? []).map(c => `\n  ↳ chamada feita dentro desta etapa: ${c}`).join('');
         }).join('\n');
         const passos = goal.currentPlan.filter(p => p.status === 'completed').map(p => `- ${p.description}`).join('\n');
         return { passos, ferramentas };
+    }
+
+    /**
+     * As chamadas que cada etapa do agente fez por dentro, com o que voltou, no espaço dado. A mesma chamada repetida na etapa
+     * entra uma vez, a última. O que não coube é dito, e a chamada continua à vista: "consultou e não coube" não é "não consultou".
+     */
+    static consultasDasEtapas(goal: Goal, etapas: GoalAttempt[], espaco: number): Map<GoalAttempt, string[]> {
+        const CABECALHO = 120;
+        const CHAMADA_MAX = 300;
+        const todos = etapas.filter(a => a.toolName === 'agentloop').flatMap(a => {
+            const ultimas = new Map<string, SubToolExecution>();
+            for (const s of a.subToolHistory ?? []) {
+                if (s.status === 'incomplete' || s.argumentosRecusados) continue;
+                ultimas.delete(s.inputKey);
+                ultimas.set(s.inputKey, s);
+            }
+            return [...ultimas.values()].map(s => {
+                const doBanco = resultadoGuardado(s.resultado, goal.sessionKey);
+                // Argumentos longos viram um código na chave: o pedido guardado com o resultado diz quais eram.
+                const chamada = doBanco ? `${s.tool} ${doBanco.pedido}` : s.inputKey.startsWith(`${s.tool}:h:`) ? `${s.tool} (argumentos longos, não registrados)` : s.inputKey.replace(`${s.tool}:`, `${s.tool} `);
+                return { a, s, chamada: comecoEFim(chamada, CHAMADA_MAX), texto: s.status === 'error' ? s.error ?? '' : doBanco?.texto.slice(0, doBanco.mostrado) ?? s.saida ?? '', inteiro: doBanco?.tamanho };
+            });
+        });
+        // As mais novas têm a vez: numa etapa com dezenas de chamadas, só a lista delas já passaria do espaço.
+        let livre = espaco;
+        let primeira = todos.length;
+        while (primeira > 0 && livre - CABECALHO - todos[primeira - 1].chamada.length >= 0) livre -= CABECALHO + todos[--primeira].chamada.length;
+        const itens = todos.slice(primeira);
+        const limite = limiteComum(itens.map(i => i.texto.length), livre);
+        const saida = new Map<GoalAttempt, string[]>();
+        for (const a of new Set(todos.slice(0, primeira).map(i => i.a))) {
+            saida.set(a, [`(${todos.slice(0, primeira).filter(i => i.a === a).length} chamada(s) anterior(es) não couberam aqui)`]);
+        }
+        for (const { a, s, chamada, texto, inteiro } of itens) {
+            const total = inteiro ?? texto.length;
+            const mostrado = Math.min(texto.length, limite);
+            const notas = [
+                s.status === 'error' ? 'falhou' : '',
+                mostrado < total ? `mostrando ${mostrado} de ${total} caracteres` : '',
+                !texto ? (s.status === 'ok' && s.resultado ? 'o resultado não está mais guardado' : 'sem texto registrado') : '',
+                fimDoComando(s.exitCode) ? `exit code: ${s.exitCode}` : '',
+            ].filter(Boolean);
+            const linha = `${chamada}${notas.length ? ` [${notas.join('; ')}]` : ''}${mostrado > 0 ? `: ${comecoEFim(texto, limite)}` : ''}`;
+            saida.set(a, [...(saida.get(a) ?? []), linha]);
+        }
+        return saida;
+    }
+
+    /** O que as outras etapas obtiveram, para julgar a que respondeu sem chamar nada: os mesmos resultados que ela recebeu. */
+    private static obtidoAntesDaEtapa(goal: Goal, ultima: GoalAttempt): string[] {
+        const geracao = ultima.planGeneration ?? 0;
+        const outras = [
+            ...GoalExecutionLoop.resultadosDeEstrategiasAnteriores(goal).filter(a => !a.respostaAoUsuario),
+            ...goal.attempts.filter(a => (a.planGeneration ?? 0) === geracao && a.planStepId !== ultima.planStepId && (a.result === 'success' || a.result === 'partial')),
+        ];
+        const diretas = outras.filter(a => a.toolName !== 'agentloop').map(a => {
+            const { texto, falta } = GoalExecutionLoop.resultadoDaTentativa(goal, a);
+            const anterior = (a.planGeneration ?? 0) === geracao ? '' : `${GoalExecutionLoop.MARCA_DE_ESTRATEGIA_ANTERIOR} `;
+            return { chamada: `${anterior}${a.toolName} ${GoalExecutionLoop.argsParaMostrar(a).slice(0, 300)}`.trim(), texto: comFimDoComando(texto, a.exitCode), falta };
+        });
+        const cabecalhos = diretas.reduce((n, d) => n + d.chamada.length + 60, 0);
+        const limite = Math.max(0, limiteComum(diretas.map(d => d.texto.length), Math.floor(ORCAMENTO_OBTIDO_ANTES / 2) - cabecalhos));
+        const linhas = diretas.map(d => `  - ${d.chamada}${d.falta || d.texto.length > limite ? ' [só um trecho]' : ''}: ${comecoEFim(d.texto, limite)}`);
+        const resto = ORCAMENTO_OBTIDO_ANTES - linhas.reduce((n, l) => n + l.length, 0);
+        return [...linhas, ...[...GoalExecutionLoop.consultasDasEtapas(goal, outras, resto)].flatMap(([a, cs]) =>
+            cs.map(c => `  - ${(a.planGeneration ?? 0) === geracao ? '' : `${GoalExecutionLoop.MARCA_DE_ESTRATEGIA_ANTERIOR} `}${c}`))];
+    }
+
+    /** ADR-061: o resultado desta tentativa guardado no banco. `undefined`: sem referência, vencido, ou sem banco (teste). */
+    private static resultadoDoBanco(goal: Goal, a: GoalAttempt): ResultadoGuardado | undefined {
+        return resultadoGuardado(a.resultado, goal.sessionKey);
+    }
+
+    /**
+     * O resultado de uma tentativa, como quem a executou o viu. Durante a execução, está em `saidasCompletas`; depois de uma
+     * pausa ou de um reinício, vem do banco, no mesmo tamanho que tinha (ADR-061); sem os dois, é o trecho do registro.
+     * `falta`: ausente = o texto é o resultado inteiro; `guardado` = o inteiro está no banco; `perdido` = o resto se perdeu.
+     */
+    static resultadoDaTentativa(goal: Goal, a: GoalAttempt, saidasCompletas?: Map<string, string>): { texto: string; falta?: 'guardado' | 'perdido' } {
+        // A ação aprovada divide o `planStepId` com a etapa do agente que a pediu: a saída guardada para o passo é a da etapa.
+        const completa = a.acaoAprovada ? undefined : saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
+        if (completa !== undefined) return { texto: completa };
+        const trecho = a.output ?? '';
+        const doBanco = trecho.length >= limiteGuardado(a) ? GoalExecutionLoop.resultadoDoBanco(goal, a) : undefined;
+        if (doBanco) {
+            return { texto: mensagemNoLimite(doBanco.texto, doBanco.mostrado), ...(doBanco.mostrado < doBanco.tamanho || !doBanco.completo ? { falta: 'guardado' as const } : {}) };
+        }
+        return { texto: trecho, ...(trecho.length >= limiteGuardado(a) ? { falta: 'perdido' as const } : {}) };
+    }
+
+    /**
+     * O resultado inteiro de uma tentativa, para quem vai usá-lo como dado (o argumento de outro passo, um critério conferido
+     * no texto), e não para mostrá-lo a um modelo: sem o limite de exibição da ferramenta. `falta`: o texto não é tudo.
+     */
+    private static saidaParaUsar(goal: Goal, a: GoalAttempt, saidasCompletas?: Map<string, string>): { texto: string; falta: boolean } {
+        const doBanco = GoalExecutionLoop.resultadoDoBanco(goal, a);
+        if (doBanco && doBanco.mostrado < doBanco.tamanho) return { texto: doBanco.texto, falta: !doBanco.completo };
+        const { texto, falta } = GoalExecutionLoop.resultadoDaTentativa(goal, a, saidasCompletas);
+        return { texto, falta: falta !== undefined };
     }
 
     static readonly MARCA_DE_ESTRATEGIA_ANTERIOR = '[obtido antes de o plano mudar — se um resultado sem esta marca disser outra coisa sobre o mesmo dado, vale o outro]';
@@ -4112,10 +4250,11 @@ export class GoalExecutionLoop {
             }
             if (!a.acaoAprovada || a.result !== 'success' || a.planStepId !== stepId || (a.planGeneration ?? 0) !== geracao) continue;
             const inputKey = computeToolInputKey(a.toolName, a.args ?? {});
-            const output = a.output ?? '';
-            const soTrecho = output.length >= limiteGuardado(a);
+            const { texto: output, falta } = GoalExecutionLoop.resultadoDaTentativa(goal, a);
+            const soTrecho = falta !== undefined;
             vigentes.set(inputKey, {
                 inputKey, tool: a.toolName, output, soTrecho, executadaEm: a.executedAt,
+                ...(falta === 'guardado' && a.resultado ? { resultado: a.resultado } : {}),
                 ...(a.pedidoId ? { pedidoId: a.pedidoId } : {}),
                 // Trecho igual não prova saída igual: a diferença pode estar depois do corte.
                 repetiuIgual: !soTrecho && ultimaSaida.get(inputKey) === output,
@@ -4139,16 +4278,20 @@ export class GoalExecutionLoop {
         const arquivos = [
             ...parados.map(a => a.subToolWrites), ...aprovadas.map(a => a.producedArtifactPaths), ultima.producedArtifactPaths ?? ultima.subToolWrites,
         ].filter((x): x is string[] => x !== undefined);
+        const toolsCalled = [
+            ...feitasAntes.map(s => s.tool), ...aprovadas.map(a => a.toolName),
+            ...(ultima.subToolCalls ?? (ultima.toolName && ultima.toolName !== 'agentloop' ? [ultima.toolName] : [])),
+        ];
+        const obtidoAntes = toolsCalled.length === 0 ? GoalExecutionLoop.obtidoAntesDaEtapa(goal, ultima) : [];
         return {
-            toolsCalled: [
-                ...feitasAntes.map(s => s.tool), ...aprovadas.map(a => a.toolName),
-                ...(ultima.subToolCalls ?? (ultima.toolName && ultima.toolName !== 'agentloop' ? [ultima.toolName] : [])),
-            ],
+            toolsCalled,
+            ...(obtidoAntes.length > 0 ? { obtidoAntes } : {}),
             toolsFailed: [...feitasAntes.filter(s => s.status === 'error').map(s => s.tool), ...(ultima.subToolFailures ?? []).map(f => f.tool)],
             artifacts: arquivos.length > 0 ? arquivos.flat() : undefined,
-            ...(aprovadas.length > 0 ? { acoesAprovadas: aprovadas.map(a => ({
-                chamada: `${a.toolName} ${GoalExecutionLoop.argsParaMostrar(a)}`.trim(), saida: a.output ?? '', soTrecho: (a.output ?? '').length >= limiteGuardado(a),
-            })) } : {}),
+            ...(aprovadas.length > 0 ? { acoesAprovadas: aprovadas.map(a => {
+                const { texto, falta } = GoalExecutionLoop.resultadoDaTentativa(goal, a);
+                return { chamada: `${a.toolName} ${GoalExecutionLoop.argsParaMostrar(a)}`.trim(), saida: comFimDoComando(texto, a.exitCode), soTrecho: falta !== undefined };
+            }) } : {}),
         };
     }
 
@@ -4171,6 +4314,9 @@ export class GoalExecutionLoop {
                 else if (a.result === 'failure') {
                     for (const x of a.alteracoes ?? []) feitoAntesDaAprovacao.push(x);
                     for (const w of a.subToolWrites ?? []) feitoAntesDaAprovacao.push(`arquivo gravado: ${w}`);
+                    for (const s of a.subToolHistory ?? []) {
+                        if (s.status === 'ok' && s.resultado) feitoAntesDaAprovacao.push(`${s.inputKey} — resultado guardado (${s.resultado.tamanho} caracteres): leia com read_document, filename="${s.resultado.id}"`);
+                    }
                 }
                 continue;
             }
@@ -4184,41 +4330,49 @@ export class GoalExecutionLoop {
             .filter(s => porPasso.has(s.id))
             .map(s => {
                 const a = porPasso.get(s.id)!;
-                const completa = state.saidasCompletas?.get(chaveDaSaida(geracao, s.id));
-                const texto = completa ?? a.output ?? '';
                 // O registro guarda só um trecho: o corte só é declarado quando o trecho atingiu esse limite. Antes a nota saía
                 // sempre que a execução não tinha a saída inteira — toda retomada depois de uma aprovação —, e um resultado
                 // de 276 caracteres, inteiro, chegava à etapa seguinte como "o resultado completo não está mais disponível";
                 // a etapa rodou o script de novo (rodada SAFE da Selic, 19/12/2026). Mesma regra do juiz (`resultadosParaOJuiz`).
-                return { passo: s, attempt: a, texto, args: GoalExecutionLoop.argsParaMostrar(a), soTrecho: completa === undefined && texto.length >= limiteGuardado(a) };
+                return { passo: s, attempt: a, ...GoalExecutionLoop.resultadoDaTentativa(goal, a, state.saidasCompletas), args: GoalExecutionLoop.argsParaMostrar(a) };
             });
         const idxAtual = goal.currentPlan.findIndex(s => s.id === currentStep.id);
         const seguintes = goal.currentPlan.filter((s, i) => i > idxAtual && s.status !== 'completed');
-        const anteriores = GoalExecutionLoop.resultadosDeEstrategiasAnteriores(goal).map(a => {
-            const completa = a.acaoAprovada ? undefined : state.saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
-            const texto = completa ?? a.output ?? '';
-            return { a, texto, args: GoalExecutionLoop.argsParaMostrar(a), soTrecho: completa === undefined && texto.length >= limiteGuardado(a) };
-        });
+        const anteriores = GoalExecutionLoop.resultadosDeEstrategiasAnteriores(goal)
+            .map(a => ({ a, ...GoalExecutionLoop.resultadoDaTentativa(goal, a, state.saidasCompletas), args: GoalExecutionLoop.argsParaMostrar(a) }));
         if (feitos.length === 0 && seguintes.length === 0 && aprovadasNestaEtapa.length === 0 && anteriores.length === 0) return '';
 
-        const CABECALHO_POR_ITEM = 220;
+        const CABECALHO_POR_ITEM = 220, AVISO_DO_TRECHO = 400;
         const aprovadasAnteriores = feitos.flatMap(f => aprovadasPorPasso.get(f.passo.id) ?? []);
+        // Lido uma vez: o tamanho entra no orçamento e o texto, no bloco.
+        const lidoDaAprovada = new Map([...aprovadasAnteriores, ...aprovadasNestaEtapa].map(a => [a, GoalExecutionLoop.resultadoDaTentativa(goal, a)] as const));
+        const comAviso = [...feitos.map(f => f.attempt), ...anteriores.map(x => x.a), ...lidoDaAprovada.keys()].filter(a => a.resultado).length;
         const limite = limiteComum([...[...feitos, ...anteriores].flatMap(x => [x.texto.length, x.args.length]),
-            ...[...aprovadasAnteriores, ...aprovadasNestaEtapa].flatMap(a => [(a.output ?? '').length, GoalExecutionLoop.argsParaMostrar(a).length])],
-            orcamentoChars - (feitos.length + aprovadasAnteriores.length + aprovadasNestaEtapa.length + anteriores.length) * CABECALHO_POR_ITEM - 600);
+            ...[...aprovadasAnteriores, ...aprovadasNestaEtapa].flatMap(a => [lidoDaAprovada.get(a)!.texto.length, GoalExecutionLoop.argsParaMostrar(a).length])],
+            orcamentoChars - (feitos.length + aprovadasAnteriores.length + aprovadasNestaEtapa.length + anteriores.length) * CABECALHO_POR_ITEM - comAviso * AVISO_DO_TRECHO - 600);
         // Os argumentos contam no orçamento como a saída: um comando aprovado com um script de 40 mil caracteres passava da janela.
         const notaDosArgs = (args: string): string => (args.length > limite ? `argumentos cortados: mostrando ${limite} de ${args.length} caracteres` : '');
+        // O que falta do resultado: sem a cópia no banco, a etapa só pode ficar sabendo que se perdeu.
+        type Lido = { texto: string; falta?: 'guardado' | 'perdido' };
+        const notasDoResultado = ({ texto, falta }: Lido): string[] => [
+            falta === 'perdido' ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto não está disponível` : '',
+            texto.length > limite ? `cortado para caber: mostrando ${limite} de ${texto.length} caracteres` : '',
+        ];
+        /** O resultado como a etapa o vê e, depois do trecho, como ler o que ficou de fora. */
+        const corpoDoResultado = (a: GoalAttempt, { texto, falta }: Lido): string[] => [
+            comecoEFim(texto, limite) || '(sem output)',
+            ...(a.resultado && (falta === 'guardado' || texto.length > limite) ? [avisoDoTrecho(Math.min(texto.length, limite), a.resultado)] : []),
+        ];
         const blocoDaAprovada = (a: GoalAttempt): string[] => {
             const args = GoalExecutionLoop.argsParaMostrar(a);
-            const texto = a.output ?? '';
-            const cortado = texto.length > limite;
+            const lido = lidoDaAprovada.get(a)!;
             const notas = [
-                texto.length >= limiteGuardado(a) ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto não está disponível` : '',
-                cortado ? `cortado para caber: mostrando ${limite} de ${texto.length} caracteres` : '',
+                ...notasDoResultado(lido),
+                a.exitCode === 0 ? 'exit code: 0' : '',
                 notaDosArgs(args),
             ].filter(Boolean);
             return [`\n--- ${a.toolName}${args ? ` ${args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`,
-                texto ? (cortado ? comecoEFim(texto, limite) : texto) : '(sem output)'];
+                ...corpoDoResultado(a, lido)];
         };
         const linhas: string[] = [];
         if (anteriores.length > 0) {
@@ -4227,27 +4381,25 @@ export class GoalExecutionLoop {
                 const notas = [
                     x.a.respostaAoUsuario ? 'rascunho de resposta que não concluiu o objetivo — não é fonte de dados' : '',
                     x.a.result === 'partial' ? `resultado não confirmado${x.a.vereditoDoPasso ? `: ${x.a.vereditoDoPasso.motivo}` : ''}` : '',
-                    x.soTrecho ? 'só o trecho guardado no registro do objetivo — o resultado completo não está mais disponível' : '',
-                    x.texto.length > limite ? `cortado para caber: mostrando ${limite} de ${x.texto.length} caracteres` : '',
+                    ...notasDoResultado(x),
+                    x.a.exitCode === 0 ? 'exit code: 0' : '',
                     notaDosArgs(x.args),
                 ].filter(Boolean);
-                linhas.push(`\n--- ${x.a.toolName}${x.args ? ` ${x.args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`, x.texto ? comecoEFim(x.texto, limite) : '(sem output)');
+                linhas.push(`\n--- ${x.a.toolName}${x.args ? ` ${x.args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`, ...corpoDoResultado(x.a, x));
             }
             linhas.push('\n[FIM DO QUE FOI EXECUTADO ANTES]');
         }
         if (feitos.length > 0) {
             linhas.push('\n\n[RESULTADOS DOS PASSOS ANTERIORES DESTE OBJETIVO — dados já obtidos; use-os e só busque de novo o que faltar]');
             for (const f of feitos) {
-                const cortado = f.texto.length > limite;
-                const corpo = cortado ? comecoEFim(f.texto, limite) : f.texto || '(sem output)';
                 const notas = [
                     f.attempt.result === 'partial' ? 'resultado não confirmado' : '',
-                    f.soTrecho ? 'só o trecho guardado no registro do objetivo — o resultado completo não está mais disponível' : '',
-                    cortado ? `cortado para caber: mostrando ${limite} de ${f.texto.length} caracteres` : '',
+                    ...notasDoResultado(f),
+                    f.attempt.exitCode === 0 ? 'exit code: 0' : '',
                     notaDosArgs(f.args),
                 ].filter(Boolean);
                 linhas.push(`\n--- ${f.passo.id} · ${f.passo.toolName ?? 'agentloop'}${f.args ? ` ${f.args.slice(0, limite)}` : ''} — ${f.passo.description}${notas.length ? ` [${notas.join('; ')}]` : ''}`);
-                linhas.push(corpo);
+                linhas.push(...corpoDoResultado(f.attempt, f));
                 const aprovadas = aprovadasPorPasso.get(f.passo.id) ?? [];
                 if (aprovadas.length > 0) {
                     linhas.push(`  [ação aprovada pelo usuário e executada no ${f.passo.id}]`);
@@ -4380,7 +4532,7 @@ export class GoalExecutionLoop {
         // [ARTIFACT-STATE]: compara hash do momento da leitura com hash atual em disco
         for (const stale of staleFiles) {
             try {
-                const current = fs.readFileSync(stale.path, 'utf-8');
+                const current = lerArquivoDeTexto(stale.path).texto;
                 const diskHash = crypto.createHash('sha1').update(current).digest('hex').slice(0, 12);
                 const matches = stale.hash ? stale.hash === diskHash : null;
                 log.info(
@@ -4896,7 +5048,7 @@ export class GoalExecutionLoop {
      *   - 'some_pending'  → pelo menos 1 pendente que não pôde ser determinado
      *   - 'clearly_unmet' → pelo menos 1 critério visivelmente não cumprido
      */
-    private evaluateCriteria(goal: Goal): {
+    private evaluateCriteria(goal: Goal, saidasCompletas?: Map<string, string>): {
         result: 'all_met' | 'some_pending' | 'clearly_unmet';
         updated: SuccessCriterion[];
         metCount: number;
@@ -4942,11 +5094,14 @@ export class GoalExecutionLoop {
                     break;
                 }
                 case 'output_contains': {
-                    const match = relevant.find(a => a.output?.includes(criterion.value ?? ''));
-                    if (match) {
+                    const valor = criterion.value ?? '';
+                    const texto = relevant.map(a => GoalExecutionLoop.saidaParaUsar(goal, a, saidasCompletas).texto).find(t => t.includes(valor));
+                    if (texto !== undefined) {
                         criterion.status = 'met';
                         criterion.metAt = Date.now();
-                        criterion.evidence = match.output?.slice(0, 120);
+                        // O trecho onde o valor aparece: num resultado longo, o começo não o mostraria.
+                        const onde = Math.max(0, texto.indexOf(valor) - 40);
+                        criterion.evidence = texto.slice(onde, onde + 120);
                     } else if (relevant.length > 0) {
                         // Há attempts mas nenhum contém o valor esperado — critério não cumprido
                         criterion.status = 'unverifiable'; // aguarda mais execução
@@ -4959,13 +5114,14 @@ export class GoalExecutionLoop {
                     // Precisa de pelo menos um attempt com output para avaliar
                     const withOutput = relevant.filter(a => a.output && a.output.trim().length > 0);
                     if (withOutput.length > 0) {
-                        const lastOutput = withOutput[withOutput.length - 1].output ?? '';
-                        if (!lastOutput.includes(criterion.value ?? '')) {
+                        // Ausência só se afirma sobre o texto inteiro: o que se perdeu pode conter o valor.
+                        const { texto, falta } = GoalExecutionLoop.saidaParaUsar(goal, withOutput[withOutput.length - 1], saidasCompletas);
+                        if (!falta && !texto.includes(criterion.value ?? '')) {
                             criterion.status = 'met';
                             criterion.metAt = Date.now();
                             criterion.evidence = `"${criterion.value}" não encontrado no output`;
                         } else {
-                            criterion.status = 'unverifiable'; // ainda presente
+                            criterion.status = 'unverifiable'; // ainda presente, ou não dá para saber
                         }
                     } else {
                         criterion.status = 'unverifiable';
@@ -5339,7 +5495,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         semanticallyMetCriteria?: Array<{ id: string; evidence: string }>;
     }> {
         // ── 1. Verificação determinística via checklist (sem LLM) ─────────────────
-        const criteriaEval = this.evaluateCriteria(goal);
+        const criteriaEval = this.evaluateCriteria(goal, state.saidasCompletas);
         // 18/12/2026 (decisão da operadora): o atalho "tudo cumprido → concluído sem o juiz" vale só para os critérios
         // automáticos de entrega (a entrega comprovada). Os do planejador ("exec_command rodou", "arquivo existe") não
         // provam que o pedido foi atendido: vão ao juiz como fato (blocoDosCriteriosDoPlano).
@@ -5385,7 +5541,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         for (const rawPath of writtenPaths) {
             const { resolved: filePath } = resolvePath(rawPath);
             try {
-                const content = fs.readFileSync(filePath, 'utf-8');
+                const content = lerArquivoDeTexto(filePath).texto;
                 const hash = crypto.createHash('sha1').update(content).digest('hex').slice(0, 12);
                 lidos.push({ rawPath, filePath, content, hash });
             } catch {
@@ -5501,7 +5657,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
             const { resolved: filePath } = resolvePath(rawArtifact);
             try {
                 const stat = fs.statSync(filePath);
-                const content = fs.readFileSync(filePath, 'utf-8');
+                const content = lerArquivoDeTexto(filePath).texto;
                 const hash = crypto.createHash('sha1').update(content).digest('hex').slice(0, 12);
                 log.info(
                     `[VALIDATION-FILE] goal=${goal.id}` +
@@ -6036,14 +6192,14 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         if (etapaDoAudio) {
             const doPasso = daGeracao.filter(a => a.planStepId === etapaDoAudio && producesUserReadableText(a.toolName));
             const escolhida = doPasso.find(a => a.result === 'success') ?? (doPasso[0]?.result !== 'failure' ? doPasso[0] : undefined);
-            if (escolhida) return GoalExecutionLoop.textoInteiro(escolhida, saidasCompletas);
+            if (escolhida) return GoalExecutionLoop.textoInteiro(escolhida, saidasCompletas, goal);
         }
         const aprovada = daGeracao.find(a => a.result === 'success' && producesUserReadableText(a.toolName));
         if (!aprovada) return undefined;
-        if (aprovada.toolName === 'agentloop') return GoalExecutionLoop.textoInteiro(aprovada, saidasCompletas);
+        if (aprovada.toolName === 'agentloop') return GoalExecutionLoop.textoInteiro(aprovada, saidasCompletas, goal);
         const dados = GoalExecutionLoop.dadosObtidos(daGeracao);
         // Um resultado não confirmado também impede: sairia só o texto dos outros, sem dizer que falta um.
-        return dados.every(a => a.result === 'success' && producesUserReadableText(a.toolName)) ? GoalExecutionLoop.textosProntos(dados, saidasCompletas) : undefined;
+        return dados.every(a => a.result === 'success' && producesUserReadableText(a.toolName)) ? GoalExecutionLoop.textosProntos(dados, saidasCompletas, goal) : undefined;
     }
 
     /**
@@ -6067,13 +6223,13 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
     static respostaDasConsultas(goal: Goal, redigida: string | undefined, saidasCompletas?: Map<string, string>): string | undefined {
         const geracao = goal.planGeneration ?? 0;
         const prontos = GoalExecutionLoop.textosProntos(
-            GoalExecutionLoop.dadosObtidos([...goal.attempts].reverse().filter(a => (a.planGeneration ?? 0) === geracao)), saidasCompletas);
+            GoalExecutionLoop.dadosObtidos([...goal.attempts].reverse().filter(a => (a.planGeneration ?? 0) === geracao)), saidasCompletas, goal);
         return prontos === undefined ? undefined : (redigida !== GENERIC_CRITERIA_SUMMARY && redigida?.trim()) || prontos;
     }
 
-    private static textosProntos(dados: readonly GoalAttempt[], saidasCompletas?: Map<string, string>): string | undefined {
+    private static textosProntos(dados: readonly GoalAttempt[], saidasCompletas?: Map<string, string>, goal?: Goal): string | undefined {
         const textos = dados.filter(a => a.result === 'success' && producesUserReadableText(a.toolName))
-            .map(a => GoalExecutionLoop.textoInteiro(a, saidasCompletas)).filter((t): t is string => !!t);
+            .map(a => GoalExecutionLoop.textoInteiro(a, saidasCompletas, goal)).filter((t): t is string => !!t);
         return [...new Set(textos)].join('\n\n') || undefined;
     }
 
@@ -6097,15 +6253,16 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
      * A resposta INTEIRA de uma tentativa. O registro do goal guarda só o começo da saída (`attemptOutputLimit`, para não
      * crescer sem limite); a saída inteira vive em `saidasCompletas` durante a execução. Ela só vale se o trecho guardado
      * for o começo dela (é o mesmo `toolResult.output`, cortado) — senão é de outra tentativa do mesmo passo.
-     * Sem a saída inteira (goal retomado depois de um reinício, ou quem chama não tem o estado) e com o trecho no limite,
-     * o corte é declarado no próprio texto — que vai igual para a mensagem e para o áudio (Nunca Adivinhar).
+     * Depois de uma pausa ou de um reinício, ela vem do banco (ADR-061). Sem nenhuma das duas e com o trecho no limite, o corte é declarado no próprio texto — que vai igual para a mensagem e para o áudio (Nunca Adivinhar).
      */
-    private static textoInteiro(a: GoalAttempt, saidasCompletas?: Map<string, string>): string | undefined {
+    private static textoInteiro(a: GoalAttempt, saidasCompletas?: Map<string, string>, goal?: Goal): string | undefined {
         const guardado = a.output ?? '';
         const inteira = saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
         if (inteira && inteira.startsWith(guardado)) return inteira;
         const limite = limiteGuardado(a);
         if (guardado.length >= limite) {
+            const doBanco = goal ? GoalExecutionLoop.resultadoDoBanco(goal, a) : undefined;
+            if (doBanco?.completo) return doBanco.texto;
             return `${guardado}\n\n⚠️ Esta resposta passava de ${limite} caracteres e só os primeiros ${limite} ficaram guardados; o restante não está disponível.`;
         }
         return guardado || undefined;

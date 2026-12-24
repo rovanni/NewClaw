@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import { resolvePath, selfEditError } from '../utils/crossPlatform';
 import { errorMessage } from '../shared/errors';
+import { acrescentarAoArquivoDeTexto, gravarArquivoDeTexto, lerArquivoDeTexto } from '../shared/arquivoDeTexto';
 import { createLogger } from '../shared/AppLogger';
 
 const log = createLogger('EditTool');
@@ -74,7 +75,7 @@ export class EditTool implements ToolExecutor {
                     fs.writeFileSync(filePath, content);
                     return { success: true, output: `Arquivo criado: ${filePath}` };
                 }
-                fs.appendFileSync(filePath, '\n' + content);
+                acrescentarAoArquivoDeTexto(filePath, '\n' + content);
                 return { success: true, output: `Conteúdo adicionado: ${filePath}` };
             }
 
@@ -83,12 +84,12 @@ export class EditTool implements ToolExecutor {
                 if (!fs.existsSync(filePath)) {
                     return { success: false, output: '', error: `Arquivo não encontrado: ${filePath}` };
                 }
-                const currentContent = fs.readFileSync(filePath, 'utf-8');
+                const { texto: currentContent, codificacao } = lerArquivoDeTexto(filePath);
                 if (!currentContent.includes(args.oldText as string)) {
                     return { success: false, output: '', error: `Texto alvo não encontrado: ${(args.oldText as string).slice(0, 100)}...` };
                 }
                 const newContent = currentContent.split(args.oldText as string).join(args.newText as string);
-                fs.writeFileSync(filePath, newContent);
+                gravarArquivoDeTexto(filePath, newContent, codificacao);
                 return { success: true, output: `Substituição OK: ${filePath}` };
             }
 
@@ -103,14 +104,15 @@ export class EditTool implements ToolExecutor {
                 if (startLine > endLine) {
                     return { success: false, output: '', error: '"startLine" deve ser ≤ "endLine"' };
                 }
-                const lines = fs.readFileSync(filePath, 'utf-8').split('\n');
+                const { texto, codificacao } = lerArquivoDeTexto(filePath);
+                const lines = texto.split('\n');
                 if (startLine > lines.length) {
                     return { success: false, output: '', error: `"startLine" (${startLine}) > total de linhas (${lines.length})` };
                 }
                 const actualEnd = Math.min(endLine, lines.length);
                 const newLines = patchContent.split('\n');
                 lines.splice(startLine - 1, actualEnd - startLine + 1, ...newLines);
-                fs.writeFileSync(filePath, lines.join('\n'));
+                gravarArquivoDeTexto(filePath, lines.join('\n'), codificacao);
                 return { success: true, output: `Patch OK: linhas ${startLine}-${actualEnd} → ${newLines.length} linhas em ${filePath}` };
             }
 

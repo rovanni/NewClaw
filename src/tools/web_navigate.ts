@@ -11,9 +11,10 @@ import { promisify } from 'util';
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { truncateToChars } from '../shared/orcamentoDeTexto';
 import { errorMessage } from '../shared/errors';
+import { mascararSegredos } from '../shared/segredos';
 import { decodeHtmlEntities } from '../shared/htmlEntities';
 import { WebSearchTool } from './web_search';
-import { extractStaticContent, extractTitle as extractPageTitle, fetchViaJina as fetchPageViaJina } from '../shared/pageContentReader';
+import { cortarPagina, extractStaticContent, extractTitle as extractPageTitle, fetchViaJina as fetchPageViaJina } from '../shared/pageContentReader';
 
 const execFileAsync = promisify(execFile);
 
@@ -33,7 +34,12 @@ interface BrowserDumpResult {
     mode: 'text-browser' | 'html-fallback';
     browser?: string;
     content: string;
+    /** O texto sem os cortes de linhas e de caracteres. */
+    inteiro: string;
 }
+
+/** O que o agente vê e o mesmo texto sem os cortes, para guardar (ADR-061). */
+interface PaginaLida { visto: string; inteiro: string }
 
 export class WebNavigateTool implements ToolExecutor {
     name = 'web_navigate';
@@ -69,16 +75,20 @@ export class WebNavigateTool implements ToolExecutor {
                     return { success: true, output: await this.search(query, maxChars) };
                 case 'open':
                     if (!url) return { success: false, output: '', error: 'url obrigatoria para action=open.' };
-                    return { success: true, output: await this.openUrl(url, maxChars) };
+                    return this.resultado(await this.openUrl(url, maxChars));
                 case 'follow_link':
                     if (!url || !linkText) return { success: false, output: '', error: 'url e link_text obrigatorios para action=follow_link.' };
-                    return { success: true, output: await this.followLink(url, linkText, maxChars) };
+                    return this.resultado(await this.followLink(url, linkText, maxChars));
                 default:
                     return { success: false, output: '', error: 'action invalida. Use search, open ou follow_link.' };
             }
         } catch (error) {
             return { success: false, output: '', error: errorMessage(error) || 'falha na navegacao web.' };
         }
+    }
+
+    private resultado({ visto, inteiro }: PaginaLida): ToolResult {
+        return { success: true, output: visto, ...(inteiro === visto ? {} : { textoInteiro: { texto: inteiro } }) };
     }
 
     private clampNumber(value: unknown, fallback: number, min: number, max: number): number {
@@ -127,25 +137,31 @@ export class WebNavigateTool implements ToolExecutor {
         return this.limitOutput(lines.join('\n'), maxChars);
     }
 
-    private async openUrl(url: string, maxChars: number): Promise<string> {
+    private async openUrl(url: string, maxChars: number): Promise<PaginaLida> {
         const validatedUrl = this.ensureHttpUrl(url);
         const html = await this.fetchHtml(validatedUrl);
         const title = extractPageTitle(html) || validatedUrl;
         const browserDump = await this.getTextView(validatedUrl, html, Math.floor(maxChars * 0.7));
         const todosOsLinks = this.extractLinks(html, validatedUrl);
-        const links = todosOsLinks.slice(0, 12);
+        const montar = (conteudo: string, links: ExtractedLink[]): string => this.textoDaPagina(title, validatedUrl, browserDump, conteudo, links, todosOsLinks.length);
+        return {
+            visto: this.limitOutput(montar(browserDump.content, todosOsLinks.slice(0, 12)), maxChars),
+            inteiro: montar(browserDump.inteiro, todosOsLinks),
+        };
+    }
 
+    private textoDaPagina(title: string, validatedUrl: string, browserDump: BrowserDumpResult, conteudo: string, links: ExtractedLink[], totalDeLinks: number): string {
         const lines: string[] = [];
         lines.push(`Pagina aberta: ${title}`);
         lines.push(`URL: ${validatedUrl}`);
         lines.push(`Modo de navegacao: ${this.describeMode(browserDump)}`);
         lines.push('');
         lines.push('Conteudo em modo texto:');
-        lines.push(browserDump.content || '[Sem conteudo textual legivel]');
+        lines.push(conteudo || '[Sem conteudo textual legivel]');
         lines.push('');
 
         if (links.length > 0) {
-            lines.push(`Links detectados na pagina${todosOsLinks.length > links.length ? ` (os primeiros ${links.length} de ${todosOsLinks.length})` : ''}:`);
+            lines.push(`Links detectados na pagina${totalDeLinks > links.length ? ` (os primeiros ${links.length} de ${totalDeLinks})` : ''}:`);
             links.forEach((link, index) => {
                 lines.push(`${index + 1}. ${link.text}`);
                 lines.push(`URL: ${link.url}`);
@@ -154,10 +170,10 @@ export class WebNavigateTool implements ToolExecutor {
         }
 
         lines.push('Proxima acao sugerida ao assistente: use action=follow_link com url desta pagina e link_text de um dos links acima para continuar navegando.');
-        return this.limitOutput(lines.join('\n'), maxChars);
+        return lines.join('\n');
     }
 
-    private async followLink(pageUrl: string, linkText: string, maxChars: number): Promise<string> {
+    private async followLink(pageUrl: string, linkText: string, maxChars: number): Promise<PaginaLida> {
         const validatedUrl = this.ensureHttpUrl(pageUrl);
         const html = await this.fetchHtml(validatedUrl);
         const links = this.extractLinks(html, validatedUrl);
@@ -171,7 +187,7 @@ export class WebNavigateTool implements ToolExecutor {
         // O cabeçalho sai do limite da página: um segundo corte apagaria a declaração do primeiro e informaria um tamanho original menor.
         const cabecalho = `Link seguido: ${selected.text}\nURL de origem: ${validatedUrl}\n\n`;
         const opened = await this.openUrl(selected.url, Math.max(0, maxChars - cabecalho.length));
-        return this.limitOutput(cabecalho + opened, maxChars);
+        return { visto: this.limitOutput(cabecalho + opened.visto, maxChars), inteiro: cabecalho + opened.inteiro };
     }
 
     /**
@@ -191,20 +207,22 @@ export class WebNavigateTool implements ToolExecutor {
             return browserDump;
         }
 
-        const staticContent = extractStaticContent(html, { maxChars, minLineLength: 30, maxLines: 40 });
-        if (staticContent.trim().length > 0) {
-            return { mode: 'html-fallback', content: staticContent };
+        // Mascarado antes dos cortes (aqui e nos outros dois métodos): um segredo partido por eles não seria reconhecido depois.
+        const daPagina = mascararSegredos(extractStaticContent(html, { maxChars: Infinity, minLineLength: 30, maxLines: Infinity }));
+        if (daPagina.trim().length > 0) {
+            return { mode: 'html-fallback', content: cortarPagina(daPagina, { maxChars, maxLines: 40 }), inteiro: daPagina };
         }
 
         const jinaRaw = await fetchPageViaJina(url);
         if (jinaRaw) {
-            const content = truncateToChars(jinaRaw.replace(/^(Title|URL|Published Time):.*$/gm, '').trim(), maxChars);
+            const inteiro = mascararSegredos(jinaRaw.replace(/^(Title|URL|Published Time):.*$/gm, '').trim());
+            const content = truncateToChars(inteiro, maxChars);
             if (content.length > 0) {
-                return { mode: 'html-fallback', content: `[jina-reader]\n${content}` };
+                return { mode: 'html-fallback', content: `[jina-reader]\n${content}`, inteiro: `[jina-reader]\n${inteiro}` };
             }
         }
 
-        return { mode: 'html-fallback', content: '' };
+        return { mode: 'html-fallback', content: '', inteiro: '' };
     }
 
     private async dumpUrlWithTextBrowser(url: string, maxChars: number): Promise<BrowserDumpResult | null> {
@@ -220,11 +238,8 @@ export class WebNavigateTool implements ToolExecutor {
                 const { stdout, stderr } = await execFileAsync(browser.name, browser.args, { timeout: 15000, maxBuffer: 1024 * 1024 });
                 const text = this.cleanTextOutput((stdout || '') + '\n' + (stderr || ''));
                 if (text) {
-                    return {
-                        mode: 'text-browser',
-                        browser: browser.name,
-                        content: this.limitOutput(`[browser:${browser.name}]\n${text}`, maxChars)
-                    };
+                    const inteiro = mascararSegredos(`[browser:${browser.name}]\n${text}`);
+                    return { mode: 'text-browser', browser: browser.name, content: this.limitOutput(inteiro, maxChars), inteiro };
                 }
             } catch {
                 continue;

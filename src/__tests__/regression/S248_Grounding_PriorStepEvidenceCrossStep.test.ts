@@ -167,7 +167,7 @@ console.log('\n=== S248 — presença estrutural do fix no source ===');
         // produzidos. S551: da geração atual, sem o step atual (salvo a ação dele já aprovada); das anteriores, sem rascunho.
         /goal\.attempts\.filter\(a => \(a\.planGeneration \?\? 0\) === currentGeneration && \(a\.planStepId !== step\.id \|\| a\.acaoAprovada\)\)/.test(loopSource)
             && /resultadosDeEstrategiasAnteriores\(goal\)\.filter\(a => !a\.respostaAoUsuario\)/.test(loopSource)
-            && /priorAttempts\s*\n\s*\.filter\(a => a\.result === 'success' && a\.output\)/.test(loopSource),
+            && /priorAttempts\s*\n\s*\.filter\(a => a\.result === 'success' && \(a\.output \|\| fimDoComando\(a\.exitCode\)\)\)/.test(loopSource),
         'GoalExecutionLoop filtra por result=success + mesma planGeneration + exclui o step atual',
     );
     assert(

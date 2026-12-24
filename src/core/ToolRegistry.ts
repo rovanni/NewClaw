@@ -2,9 +2,10 @@
  * ToolRegistry — Registro centralizado de tools com enable/disable
  */
 
-import { ToolExecutor, ToolResult, ConfirmacaoDoDono } from '../loop/agentLoopTypes';
+import { ToolExecutor, ToolResult, ConfirmacaoDoDono, avisoDoTrecho } from '../loop/agentLoopTypes';
 import { createLogger } from '../shared/AppLogger';
 import { resolverMarcadores, mascararProfundo } from '../shared/segredos';
+import { guardarResultado } from '../memory/ResultadosDeFerramenta';
 import { permissionRegistry } from './PermissionRegistry';
 import { isReadOnlyExecCommand } from '../tools/exec_command';
 import { createHash } from 'crypto';
@@ -227,6 +228,26 @@ interface ToolEntry {
     dangerous: boolean;  // ex: exec_command
 }
 
+/**
+ * ADR-061: guarda o resultado inteiro, já mascarado, antes que qualquer consumidor o corte, e diz ao agente onde ele está
+ * quando a própria ferramenta cortou. Fica na mesma fronteira dos segredos porque é a única por onde todo despacho passa.
+ * Não guarda: o que uma ferramenta de entrega enviou (o conteúdo já é a mensagem ou o arquivo) e o estado de um comando que
+ * ainda roda (não é o resultado dele). Falha ao gravar não muda o resultado da ferramenta: é dita ao agente e vai ao log.
+ */
+function comResultadoGuardado(ferramenta: string, pedido: unknown, bruto: unknown): unknown {
+    if (!bruto || typeof bruto !== 'object' || typeof (bruto as ToolResult).output !== 'string') return bruto;
+    const { textoInteiro, ...r } = bruto as ToolResult;
+    if (TERMINAL_DELIVERY_TOOLS.includes(ferramenta) || r.processoEmAndamento !== undefined) return r;
+    const visto = r.output || r.error || '';
+    const inteiro = textoInteiro?.texto ?? visto;
+    const { referencia, falhou } = guardarResultado({ ferramenta, pedido, texto: inteiro, incompleto: textoInteiro?.incompleto, mostrado: visto.length });
+    const cortado = inteiro.length > visto.length && !textoInteiro?.jaDizComoContinuar;
+    const nota = !cortado ? ''
+        : referencia ? `\n${avisoDoTrecho(visto.length, referencia)}`
+        : falhou ? '\n[o sistema não conseguiu guardar o resultado inteiro: o que foi cortado não pode ser lido depois]' : '';
+    return { ...r, ...(nota && r.output ? { output: r.output + nota } : {}), ...(referencia ? { resultado: referencia } : {}) };
+}
+
 const EMBRULHADA = Symbol('comSegredos');
 const embrulhos = new WeakMap<ToolExecutor, ToolExecutor>();
 
@@ -248,7 +269,7 @@ export function comSegredos(tool: ToolExecutor): ToolExecutor {
                 return async (args: Record<string, unknown>, ...resto: unknown[]) => {
                     const entrada = alvo.guardaOMarcador ? args : resolverMarcadores(args);   // S463: memória guarda o marcador
                     const resultado = await (alvo.execute as (...a: unknown[]) => Promise<unknown>).call(alvo, entrada, ...resto);
-                    return mascararProfundo(resultado);
+                    return comResultadoGuardado(alvo.name, args, mascararProfundo(resultado));
                 };
             }
             const v = Reflect.get(alvo, prop, alvo);

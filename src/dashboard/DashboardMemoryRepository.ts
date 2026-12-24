@@ -139,6 +139,9 @@ export class DashboardMemoryRepository {
      */
     deleteAllWebConversations(): number {
         const deleteAll = this.db.transaction(() => {
+            // ADR-061: o resultado das ferramentas faz parte da conversa. Pelo canal, e não pelas linhas de `conversations`: uma
+            // conversa já renomeada ou apagada deixaria os dela para trás.
+            this.db.prepare("DELETE FROM resultados_de_ferramenta WHERE substr(conversa, 1, 4) = 'web:'").run();
             this.db.prepare(
                 "DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE provider = 'web')"
             ).run();

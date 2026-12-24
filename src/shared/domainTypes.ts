@@ -228,6 +228,15 @@ export type AttemptOutcome = 'success' | 'failure' | 'partial';
 
 export type SubToolStatus = 'ok' | 'error' | 'incomplete';
 
+/** ADR-061: a referência a um resultado guardado no banco (`ResultadosDeFerramenta`). */
+export interface ReferenciaDoResultado {
+    id: string;
+    /** Caracteres guardados. */
+    tamanho: number;
+    /** `false`: a ferramenta foi interrompida, ou o texto passou do máximo guardado. */
+    completo: boolean;
+}
+
 export interface SubToolExecution {
     seq: number;
     tool: string;
@@ -237,6 +246,12 @@ export interface SubToolExecution {
     argumentosRecusados?: true;
     /** Deu certo e pode ter mudado o que outra chamada encontra (`podeMudarOAmbiente`). Ausente = não, ou registro antigo. */
     podeTerMudadoOAmbiente?: true;
+    /** ADR-061: onde ficou guardado o resultado inteiro desta chamada. */
+    resultado?: ReferenciaDoResultado;
+    /** O resultado curto, que não vai para o banco (ou o começo dele, com o corte dito, quando não há referência). */
+    saida?: string;
+    /** Código de saída, quando a chamada foi um comando. */
+    exitCode?: number;
 }
 
 export interface GoalAttempt {
@@ -246,6 +261,10 @@ export interface GoalAttempt {
     args: Record<string, unknown>;
     result: AttemptOutcome;
     output?: string;
+    /** ADR-061: onde ficou guardado o resultado inteiro; `output` leva só um trecho. Sobrevive à pausa e ao reinício. */
+    resultado?: ReferenciaDoResultado;
+    /** Código de saída do comando que a tentativa rodou. Ausente: não foi um comando, ou registro anterior a 24/12/2026. */
+    exitCode?: number;
     error?: string;
     durationMs: number;
     executedAt: number;
