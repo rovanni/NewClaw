@@ -50,7 +50,7 @@ import { errorMessage } from '../shared/errors';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import { ObserverValidator, ResponseCommit, EvidenceItem, GroundingState, GroundedClaim, type GroundingTraceContext } from './ObserverValidator';
 import { mascararSegredos } from '../shared/segredos';
-import { limiteComum } from '../shared/orcamentoDeTexto';
+import { comecoEFim, limiteComum } from '../shared/orcamentoDeTexto';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
 import type { WorkflowEngine } from './WorkflowEngine';
@@ -895,7 +895,9 @@ export class AgentLoop {
     private static resultadosQueCabem(resultados: NonNullable<ContinuationContext['resultadosAntes']>, disponivel: number): NonNullable<ContinuationContext['resultadosAntes']> {
         const comLimite = (limite: number): typeof resultados => {
             const cortar = (t: string) => (t.length > limite ? `${t.slice(0, limite)} [cortado para caber: mostrando ${limite} de ${t.length} caracteres]` : t);
-            return resultados.map(r => ({ ...r, ...(r.argumentos ? { argumentos: cortar(r.argumentos) } : {}), resultado: cortar(r.resultado) }));
+            // Do resultado ficam o começo e o fim: é no fim que vêm o erro, o total e a última parte lida.
+            const cortarResultado = (t: string) => (t.length > limite ? `${comecoEFim(t, limite)} [cortado para caber: mostrando ${limite} de ${t.length} caracteres]` : t);
+            return resultados.map(r => ({ ...r, ...(r.argumentos ? { argumentos: cortar(r.argumentos) } : {}), resultado: cortarResultado(r.resultado) }));
         };
         // Vão dentro de um JSON: aspas, barras e quebras de linha crescem ao serializar. Vale o tamanho serializado.
         let limite = limiteComum(resultados.flatMap(r => [r.resultado.length, r.argumentos?.length ?? 0]), disponivel);

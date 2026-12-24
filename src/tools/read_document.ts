@@ -20,7 +20,7 @@ import { resolvePython3Runtime, defaultPython3Candidates } from '../utils/crossP
 import { FORMATOS_DO_READ_DOCUMENT } from './formatosDeDocumento';
 import type { ProviderFactory } from '../core/ProviderFactory';
 import type { ModelProfileRegistry } from '../loop/ModelProfileRegistry';
-import { truncateToChars } from '../shared/orcamentoDeTexto';
+import { cortarDeclarando } from '../shared/orcamentoDeTexto';
 
 const execAsync = promisify(exec);
 // execFile não passa pelo shell — elimina risco de injeção de comandos via args
@@ -44,6 +44,16 @@ const log = createLogger('ReadDocumentTool');
 const WORKSPACE = process.env.WORKSPACE_DIR || './workspace';
 const TIMEOUT_MS = 60_000;
 
+/** Quantas páginas o OCR lê numa chamada — é lento; as outras são pedidas com `pages`. */
+const PAGINAS_POR_OCR = 10;
+
+/** O que foi pedido desta leitura: de onde continuar, quais páginas e o que precisa ser dito junto com o texto. */
+interface Leitura {
+    inicio: number;
+    paginas?: { de: number; ate: number };
+    avisos: string[];
+}
+
 export class ReadDocumentTool implements ToolExecutor {
     name = 'read_document';
     description = 'Extrai e retorna o conteúdo textual de um documento (PDF, DOCX, ODT, TXT, etc.) salvo no workspace. Use quando o usuário enviar um arquivo e você precisar ler seu conteúdo. Tenta pdftotext → pdfminer → tesseract (OCR) automaticamente. Para imagens (.png/.jpg/etc), forneça "prompt" para pedir uma análise/crítica do modelo de visão em vez de OCR simples — útil para revisar visualmente um screenshot que você mesmo gerou.';
@@ -56,7 +66,11 @@ export class ReadDocumentTool implements ToolExecutor {
             },
             pages: {
                 type: 'string',
-                description: 'Intervalo de páginas para extrair (ex: "1-5"). Opcional — padrão: todas as páginas.'
+                description: 'Somente para PDF: página ou intervalo de páginas para extrair (ex: "3" ou "1-5"). Opcional — padrão: todas as páginas.'
+            },
+            start_char: {
+                type: 'number',
+                description: 'Caractere a partir do qual ler, para continuar um documento longo. Quando a saída vem cortada, ela informa o valor para continuar e o tamanho total. Opcional — padrão: o começo.'
             },
             prompt: {
                 type: 'string',
@@ -77,6 +91,10 @@ export class ReadDocumentTool implements ToolExecutor {
             return { success: false, output: '', error: 'filename é obrigatório.' };
         }
         const prompt = (args.prompt as string || '').trim() || undefined;
+        const inicio = Number(args.start_char ?? 0);
+        if (!Number.isInteger(inicio) || inicio < 0) {
+            return { success: false, output: '', error: `start_char deve ser um número inteiro a partir de 0; recebido: ${JSON.stringify(args.start_char)}.` };
+        }
 
         // Resolve path: absolute or relative to workspace
         const filePath = path.isAbsolute(rawFilename)
@@ -94,10 +112,27 @@ export class ReadDocumentTool implements ToolExecutor {
                     error: `Arquivo "${rawFilename}" não encontrado no workspace (${WORKSPACE}). Verifique se o arquivo foi enviado corretamente.`
                 };
             }
-            return this.extractText(found, args.pages as string | undefined, prompt);
+            return this.extractText(found, this.leituraPedida(found, args.pages, inicio), prompt);
         }
 
-        return this.extractText(filePath, args.pages as string | undefined, prompt);
+        return this.extractText(filePath, this.leituraPedida(filePath, args.pages, inicio), prompt);
+    }
+
+    /** `pages` que não se aplica é dito na saída: ignorado calado, o agente pedia páginas diferentes e recebia sempre o mesmo começo. */
+    private leituraPedida(filePath: string, pages: unknown, inicio: number): Leitura {
+        const leitura: Leitura = { inicio, avisos: [] };
+        const pedido = String(pages ?? '').trim();
+        if (!pedido) return leitura;
+        const ext = path.extname(filePath).toLowerCase();
+        if (!FORMATOS.pdf.includes(ext)) {
+            leitura.avisos.push(`[pages="${pedido}" não foi aplicado: a leitura por páginas só existe para PDF. Para ler outra parte deste arquivo, use start_char]`);
+            return leitura;
+        }
+        const m = /^(\d+)(?:-(\d+))?$/.exec(pedido);
+        const de = Number(m?.[1]), ate = Number(m?.[2] ?? m?.[1]);
+        if (m && de >= 1 && ate >= de) leitura.paginas = { de, ate };
+        else leitura.avisos.push(`[pages="${pedido}" não foi aplicado: o formato é "3" ou "1-5"]`);
+        return leitura;
     }
 
     private findInWorkspace(name: string): string | null {
@@ -108,7 +143,7 @@ export class ReadDocumentTool implements ToolExecutor {
         } catch { return null; }
     }
 
-    private async extractText(filePath: string, pages?: string, prompt?: string): Promise<ToolResult> {
+    private async extractText(filePath: string, leitura: Leitura, prompt?: string): Promise<ToolResult> {
         const ext = path.extname(filePath).toLowerCase();
         log.info(`read_document: extracting "${filePath}" (${ext})`);
 
@@ -116,58 +151,57 @@ export class ReadDocumentTool implements ToolExecutor {
         if (['.txt', '.md', '.csv', '.json', '.xml', '.html', '.htm', '.log'].includes(ext)) {
             try {
                 const content = fs.readFileSync(filePath, 'utf-8');
-                return { success: true, output: this.noLimite(content, 50_000) };
+                return this.noLimite(content, 50_000, leitura);
             } catch (e) {
                 return { success: false, output: '', error: `Erro ao ler arquivo: ${errorMessage(e)}` };
             }
         }
 
         if (FORMATOS.pdf.includes(ext)) {
-            return this.extractPdf(filePath, pages);
+            return this.extractPdf(filePath, leitura);
         }
 
         if (FORMATOS.escritorio.includes(ext)) {
-            return this.extractOffice(filePath);
+            return this.extractOffice(filePath, leitura);
         }
 
         if (FORMATOS.imagem.includes(ext)) {
             // Prompt explícito (ex: crítica visual de um screenshot) → modelo de visão.
             // Sem prompt → comportamento original (OCR), não muda para nenhum caller existente.
             if (prompt) {
-                return this.extractVision(filePath, prompt);
+                return this.extractVision(filePath, prompt, leitura);
             }
-            return this.extractOcr(filePath);
+            return this.extractOcr(filePath, leitura);
         }
 
         // Fallback: try strings
-        return this.extractStrings(filePath);
+        return this.extractStrings(filePath, leitura);
     }
 
-    private async extractVision(filePath: string, prompt: string): Promise<ToolResult> {
+    private async extractVision(filePath: string, prompt: string, leitura: Leitura): Promise<ToolResult> {
         const visionProfile = this.profileRegistry?.getProfileByCategory('vision') ?? null;
         if (visionProfile && this.providerFactory) {
             try {
                 const buffer = fs.readFileSync(filePath);
                 const description = await processVision(buffer, path.basename(filePath), visionProfile, this.providerFactory, prompt);
                 if (!description.startsWith('(Visão não configurada)') && !description.startsWith('Erro ao processar visão:')) {
-                    return { success: true, output: this.formatOutput(description, filePath, `vision:${visionProfile.model}`) };
+                    return this.formatOutput(description, filePath, `vision:${visionProfile.model}`, leitura);
                 }
                 log.warn(`read_document: vision falhou ("${description}"), caindo para OCR`);
             } catch (e) {
                 log.warn(`read_document: vision falhou (${errorMessage(e)}), caindo para OCR`);
             }
         }
-        return this.extractOcr(filePath);
+        return this.extractOcr(filePath, leitura);
     }
 
-    private async extractPdf(filePath: string, pages?: string): Promise<ToolResult> {
-        // Valida formato de páginas antes de injetar no comando shell (ex: "1-5" ou "3")
-        const safePages = pages && /^\d+(-\d+)?$/.test(pages.trim()) ? pages.trim() : null;
-        const pageArg = safePages
-            ? `-f ${safePages.split('-')[0]} -l ${safePages.split('-')[1] || safePages.split('-')[0]}`
-            : '';
+    private async extractPdf(filePath: string, leitura: Leitura): Promise<ToolResult> {
+        // Só números chegam ao comando (validados em `leituraPedida`).
+        const paginas = leitura.paginas;
+        const pageArg = paginas ? `-f ${paginas.de} -l ${paginas.ate}` : '';
 
         const tentativas: string[] = [];
+        let textoCurto = '';
 
         // 1. pdftotext (best for digital PDFs)
         try {
@@ -178,8 +212,9 @@ export class ReadDocumentTool implements ToolExecutor {
             const text = stdout.trim();
             if (text.length > 50) {
                 log.info(`read_document: pdftotext OK (${text.length} chars)`);
-                return { success: true, output: this.formatOutput(text, filePath, 'pdftotext') };
+                return this.formatOutput(text, filePath, 'pdftotext', leitura);
             }
+            textoCurto = text;
             tentativas.push(`pdftotext — saída curta (${text.length} caracteres)`);
             if (stderr && !stderr.includes('pdftotext: command not found')) {
                 log.warn(`read_document: pdftotext produced short output (${text.length} chars), trying fallback`);
@@ -197,7 +232,8 @@ export class ReadDocumentTool implements ToolExecutor {
             const script = [
                 'import sys',
                 'from pdfminer.high_level import extract_text',
-                'print(extract_text(sys.argv[1]))',
+                'p = [int(n) for n in sys.argv[2:]]',
+                'print(extract_text(sys.argv[1], page_numbers=range(p[0] - 1, p[1]) if p else None))',
             ].join('; ');
             // O Python 3 que FUNCIONA nesta máquina (testado por execução): no Windows, "python3" costuma ser o atalho da
             // Microsoft Store, que não roda Python — o pdfminer instalado no `py -3` nunca era alcançado (15/10/2026).
@@ -205,12 +241,13 @@ export class ReadDocumentTool implements ToolExecutor {
             const py = await resolvePython3Runtime(candidatos);
             if (!py) throw new Error(`nenhum Python 3 executável entre: ${candidatos.map(c => [c.command, ...c.argsPrefix].join(' ')).join(', ')}`);
             pythonUsado = [py.command, ...py.argsPrefix].join(' ');
-            const { stdout } = await execFileAsync(py.command, [...py.argsPrefix, '-c', script, filePath], { timeout: TIMEOUT_MS, windowsHide: true });
+            const { stdout } = await execFileAsync(py.command, [...py.argsPrefix, '-c', script, filePath, ...(paginas ? [String(paginas.de), String(paginas.ate)] : [])], { timeout: TIMEOUT_MS, windowsHide: true });
             const text = stdout.trim();
             if (text.length > 50) {
                 log.info(`read_document: pdfminer OK (${text.length} chars)`);
-                return { success: true, output: this.formatOutput(text, filePath, 'pdfminer') };
+                return this.formatOutput(text, filePath, 'pdfminer', leitura);
             }
+            textoCurto = textoCurto || text;
             tentativas.push(`Python 3 (${pythonUsado}) + pdfminer — saída curta (${text.length} caracteres)`);
         } catch (e) {
             tentativas.push(`Python 3${pythonUsado ? ` (${pythonUsado})` : ''} + pdfminer — ${motivoDaFalha(e)}`);
@@ -218,25 +255,40 @@ export class ReadDocumentTool implements ToolExecutor {
         }
 
         // 3. tesseract OCR (for scanned PDFs)
-        const ocrResult = await this.pdfOcr(filePath);
-        if (ocrResult.success) return ocrResult;
+        const ocrResult = await this.pdfOcr(filePath, leitura);
+        if (ocrResult.success) return this.formatOutput(ocrResult.output, filePath, 'tesseract-ocr', leitura);
         tentativas.push(`OCR (pdftoppm + tesseract) — ${ocrResult.error ?? 'falhou'}`);
 
+        // As páginas pedidas não têm texto (ou não existem): a extração bruta é do arquivo inteiro e passaria por elas.
+        if (paginas) {
+            // Uma página pode ter só um título: o pouco que há nela é a resposta.
+            if (textoCurto) {
+                leitura.avisos.push(`[só ${textoCurto.length} caracteres de texto nestas páginas; se houver mais em imagem, não foi lido. Tentativas: ${tentativas.join('; ')}]`);
+                return this.formatOutput(textoCurto, filePath, 'texto da página', leitura);
+            }
+            return { success: false, output: '', error: `Nenhum texto extraído das páginas ${paginas.de} a ${paginas.ate} de "${path.basename(filePath)}". Tentativas: ${tentativas.join('; ')}.` };
+        }
+
         // 4. strings (raw binary text extraction as last resort)
-        return this.extractStrings(filePath, tentativas);
+        return this.extractStrings(filePath, leitura, tentativas);
     }
 
-    private async pdfOcr(filePath: string): Promise<ToolResult> {
+    /** Só o texto lido (em `output`); o que ficou sem ler vai para `leitura.avisos`. Quem formata é `extractPdf`. */
+    private async pdfOcr(filePath: string, leitura: Leitura): Promise<ToolResult> {
         try {
             // Convert PDF pages to PNG then OCR with tesseract
             const osTmp  = require('os').tmpdir() as string;
             const tmpBase = path.join(osTmp, `newclaw_ocr_${Date.now()}`);
-            await execAsync(`pdftoppm -png -r 150 "${filePath}" "${tmpBase}"`, { timeout: 30_000, windowsHide: true });
-            const pngs = fs.readdirSync(osTmp).filter(f => f.startsWith(path.basename(tmpBase)));
+            // Uma página a mais que o limite: é ela que diz se ficou página sem ler.
+            const de = leitura.paginas?.de ?? 1;
+            const ate = Math.min(leitura.paginas?.ate ?? Infinity, de + PAGINAS_POR_OCR);
+            await execAsync(`pdftoppm -png -r 150 -f ${de} -l ${ate} "${filePath}" "${tmpBase}"`, { timeout: 30_000, windowsHide: true });
+            const pngs = fs.readdirSync(osTmp).filter(f => f.startsWith(path.basename(tmpBase))).sort();
             if (pngs.length === 0) return { success: false, output: '', error: 'pdftoppm não produziu imagens' };
 
             const texts: string[] = [];
-            for (const png of pngs.slice(0, 10)) {
+            const semLeitura: number[] = [];
+            for (const [i, png] of pngs.slice(0, PAGINAS_POR_OCR).entries()) {
                 try {
                     // execFile passa o path como argumento direto ao processo —
                     // nomes de arquivo com caracteres especiais não chegam ao shell.
@@ -246,15 +298,23 @@ export class ReadDocumentTool implements ToolExecutor {
                         { timeout: 30_000, windowsHide: true },
                     );
                     texts.push(stdout.trim());
-                } catch { /* skip page */ }
+                } catch (e) {
+                    semLeitura.push(de + i);
+                    log.info(`read_document: OCR falhou na página ${de + i}: ${errorMessage(e)}`);
+                }
             }
             // Cleanup
             pngs.forEach(f => { try { fs.unlinkSync(path.join(osTmp, f)); } catch { /* ignore */ } });
 
             const combined = texts.join('\n\n').trim();
             if (combined.length > 50) {
-                log.info(`read_document: OCR OK (${combined.length} chars from ${pngs.length} pages)`);
-                return { success: true, output: this.formatOutput(combined, filePath, 'tesseract-ocr') };
+                log.info(`read_document: OCR OK (${combined.length} chars from ${Math.min(pngs.length, PAGINAS_POR_OCR)} pages)`);
+                if (semLeitura.length) leitura.avisos.push(`[o OCR falhou na(s) página(s) ${semLeitura.join(', ')}: o texto delas não está abaixo]`);
+                if (pngs.length > PAGINAS_POR_OCR) {
+                    const fim = de + PAGINAS_POR_OCR - 1;
+                    leitura.avisos.push(`[OCR das páginas ${de} a ${fim}; o documento continua — para ler as seguintes, use pages="${fim + 1}-${fim + PAGINAS_POR_OCR}"]`);
+                }
+                return { success: true, output: combined };
             }
         } catch (e) {
             log.info(`read_document: OCR failed: ${errorMessage(e)}`);
@@ -263,13 +323,13 @@ export class ReadDocumentTool implements ToolExecutor {
         return { success: false, output: '', error: 'OCR não extraiu texto' };
     }
 
-    private async extractOffice(filePath: string): Promise<ToolResult> {
+    private async extractOffice(filePath: string, leitura: Leitura): Promise<ToolResult> {
         // Try pandoc first
         try {
             const { stdout } = await execAsync(`pandoc "${filePath}" -t plain`, { timeout: TIMEOUT_MS, windowsHide: true });
             const text = stdout.trim();
             if (text.length > 50) {
-                return { success: true, output: this.formatOutput(text, filePath, 'pandoc') };
+                return this.formatOutput(text, filePath, 'pandoc', leitura);
             }
         } catch { /* fallthrough */ }
 
@@ -281,14 +341,14 @@ export class ReadDocumentTool implements ToolExecutor {
             if (fs.existsSync(txtPath)) {
                 const text = fs.readFileSync(txtPath, 'utf-8').trim();
                 fs.unlinkSync(txtPath);
-                if (text.length > 50) return { success: true, output: this.formatOutput(text, filePath, 'libreoffice') };
+                if (text.length > 50) return this.formatOutput(text, filePath, 'libreoffice', leitura);
             }
         } catch { /* fallthrough */ }
 
-        return this.extractStrings(filePath);
+        return this.extractStrings(filePath, leitura);
     }
 
-    private async extractOcr(filePath: string): Promise<ToolResult> {
+    private async extractOcr(filePath: string, leitura: Leitura): Promise<ToolResult> {
         try {
             const { stdout } = await execAsync(
                 `tesseract "${filePath}" stdout -l por+eng`,
@@ -296,7 +356,7 @@ export class ReadDocumentTool implements ToolExecutor {
             );
             const text = stdout.trim();
             if (text.length > 10) {
-                return { success: true, output: this.formatOutput(text, filePath, 'tesseract-ocr') };
+                return this.formatOutput(text, filePath, 'tesseract-ocr', leitura);
             }
         } catch (e) {
             log.info(`read_document: tesseract failed: ${errorMessage(e)}`);
@@ -304,7 +364,7 @@ export class ReadDocumentTool implements ToolExecutor {
         return { success: false, output: '', error: 'Tesseract não disponível ou não extraiu texto (ver o log para o erro).' };
     }
 
-    private async extractStrings(filePath: string, tentativas: string[] = []): Promise<ToolResult> {
+    private async extractStrings(filePath: string, leitura: Leitura, tentativas: string[] = []): Promise<ToolResult> {
         try {
             const { stdout } = await execAsync(
                 `strings "${filePath}" | grep -E '.{20,}' | head -200`,
@@ -312,11 +372,8 @@ export class ReadDocumentTool implements ToolExecutor {
             );
             const text = stdout.trim();
             if (text.length > 50) {
-                return {
-                    success: true,
-                    output: this.formatOutput(text, filePath, 'strings (extração parcial)') +
-                        '\n\n⚠️ Extração via strings — instale pdftotext (poppler-utils) para melhor qualidade.'
-                };
+                const r = this.formatOutput(text, filePath, 'strings (extração parcial)', leitura);
+                return r.success ? { ...r, output: r.output + '\n\n⚠️ Extração via strings — instale pdftotext (poppler-utils) para melhor qualidade.' } : r;
             }
         } catch { /* ignore */ }
 
@@ -327,14 +384,32 @@ export class ReadDocumentTool implements ToolExecutor {
         };
     }
 
-    private formatOutput(text: string, filePath: string, method: string): string {
-        const name = path.basename(filePath);
-        return `📄 ${name} (extraído via ${method}):\n\n${this.noLimite(text, 40_000)}`;
+    private formatOutput(text: string, filePath: string, method: string, leitura: Leitura): ToolResult {
+        const r = this.noLimite(text, 40_000, leitura);
+        return r.success ? { ...r, output: `📄 ${path.basename(filePath)} (extraído via ${method}):\n\n${r.output}` } : r;
     }
 
-    /** O começo do documento até `max`, com o corte e o tamanho original declarados no texto. */
-    private noLimite(texto: string, max: number): string {
-        if (texto.length > max) log.info(`[SAIDA-CORTADA] tool=read_document limite=${max} original=${texto.length}`);
-        return truncateToChars(texto, max);
+    /**
+     * O documento a partir de `leitura.inicio`, até `max`. O corte diz quanto foi mostrado, o tamanho original e o `start_char`
+     * que continua exatamente de onde parou: sem isso o fim de um arquivo longo era inalcançável (24/12/2026).
+     */
+    private noLimite(texto: string, max: number, leitura: Leitura): ToolResult {
+        const { inicio } = leitura;
+        const avisos = leitura.avisos.map(a => `${a}\n`).join('');
+        if (inicio > 0 && inicio >= texto.length) {
+            const deOnde = leitura.paginas ? `das páginas ${leitura.paginas.de} a ${leitura.paginas.ate}` : 'lido deste documento';
+            return { success: false, output: '', error: `${avisos}start_char=${inicio} passa do fim: o texto ${deOnde} tem ${texto.length} caracteres.` };
+        }
+        const cabecalho = avisos + (inicio > 0 ? `[a partir do caractere ${inicio} de ${texto.length}]\n` : '');
+        // A posição é contada no texto das páginas pedidas: sem repetir `pages`, a continuação leria outro trecho.
+        const mesmasPaginas = leitura.paginas ? ` e o mesmo pages="${leitura.paginas.de}-${leitura.paginas.ate}"` : '';
+        const resto = texto.slice(inicio), espaco = max - cabecalho.length;
+        if (resto.length <= espaco) return { success: true, output: cabecalho + resto };
+        log.info(`[SAIDA-CORTADA] tool=read_document limite=${max} original=${texto.length} inicio=${inicio}`);
+        return {
+            success: true,
+            output: cabecalho + cortarDeclarando(resto, espaco, texto.length, (mostrados, total) =>
+                `\n[corte do sistema: ${mostrados} de ${total} caracteres mostrados — para continuar daqui, chame read_document com start_char=${inicio + mostrados}${mesmasPaginas}; o corte é do sistema, não do documento]`),
+        };
     }
 }

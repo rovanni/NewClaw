@@ -226,7 +226,7 @@ async function main(): Promise<void> {
         fs.writeFileSync(doc, 'Linha do documento.\n'.repeat(4000));
         const lido = await new ReadDocumentTool().execute({ filename: doc });
         assert(lido.success && lido.output.length <= 50_000 && /\d+ de 80000 caracteres mostrados/.test(lido.output), 'read_document (texto): corte com o total', { fim: lido.output.slice(-200), erro: lido.error });
-        const extraido = (new ReadDocumentTool() as any).formatOutput('y'.repeat(41_000), 'a.pdf', 'teste') as string;
+        const extraido = (new ReadDocumentTool() as any).formatOutput('y'.repeat(41_000), 'a.pdf', 'teste', { inicio: 0, avisos: [] }).output as string;
         assert(/\d+ de 41000 caracteres mostrados/.test(extraido), 'read_document (extraído): corte com o total', extraido.slice(-200));
 
         const linha = (i: number) => `Parágrafo número ${i} com texto suficiente para não ser menu de navegação.`;
