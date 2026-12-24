@@ -265,6 +265,8 @@ export interface GoalAttempt {
     resultado?: ReferenciaDoResultado;
     /** Código de saída do comando que a tentativa rodou. Ausente: não foi um comando, ou registro anterior a 24/12/2026. */
     exitCode?: number;
+    /** Um argumento veio de `{{step_N.output}}` e não é o texto original: o que foi ocultado ou se perdeu (ADR-061). */
+    entradaAlterada?: string;
     error?: string;
     durationMs: number;
     executedAt: number;

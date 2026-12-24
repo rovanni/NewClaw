@@ -115,9 +115,9 @@ export function fimDoComando(exitCode: number | undefined): string {
     return exitCode === 0 ? '[exit code: 0]' : '';
 }
 
-/** Para quem mostra o resultado a um modelo. Quem usa a saída como dado (JSON, argumento de outro passo) lê o `output`. */
-export function comFimDoComando(texto: string, exitCode: number | undefined): string {
-    return [texto, fimDoComando(exitCode)].filter(Boolean).join('\n');
+/** Para quem mostra o resultado a um modelo. `entradaAlterada`: o fato que a tentativa registrou sobre o que ela usou. Quem usa a saída como dado (JSON, argumento de outro passo) lê o `output`. */
+export function comFimDoComando(texto: string, exitCode: number | undefined, entradaAlterada?: string): string {
+    return [texto, fimDoComando(exitCode), entradaAlterada ? `[${entradaAlterada}]` : ''].filter(Boolean).join('\n');
 }
 
 /** O registro de um resultado no rastro do turno: a mesma forma para todo despacho. */

@@ -2899,11 +2899,12 @@ export class GoalExecutionLoop {
             }
 
             if (step.toolName) {
-                const { toolResult, stepMutations } = await this.dispatchToolStep(goal, step, step.toolName, channelContext, isAudioAlreadySent, state.saidasCompletas);
+                const { toolResult, stepMutations, entradaAlterada } = await this.dispatchToolStep(goal, step, step.toolName, channelContext, isAudioAlreadySent, state.saidasCompletas);
                 if (toolResult.success && toolResult.output) state.saidasCompletas?.set(chaveDaSaida(goal.planGeneration, step.id), toolResult.output);
                 // Sprint 0.8: caminho de tool direta é determinístico, sem heurística — sempre confiável.
                 return this.finalizeStepAttempt(goal, step, channelContext, cycle, startMs, toolResult, {
                     stepMutations,
+                    entradaAlterada,
                     stepSuccessConfident: true,
                     deferredSendArgs: [],
                 });
@@ -3139,6 +3140,7 @@ export class GoalExecutionLoop {
     ): Promise<{
         toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; exitCode?: number };
         stepMutations?: import('./GoalTypes').ToolMutation[];
+        entradaAlterada?: string;
     }> {
         // Execução via ToolRegistry com ProactiveRecovery (mutação de args + fallback)
         // toolArgs pode ser undefined quando a tool não tem args obrigatórios — defaulta para {}
@@ -3191,14 +3193,11 @@ export class GoalExecutionLoop {
             undefined,
             { toolsTried: goal.toolsTried, userIntent: goal.userIntent },
         )));
-        let toolResult = recoveryResult.result;
-        if (alterados.length > 0) {
+        const toolResult = recoveryResult.result;
+        // Num campo próprio, nunca no `output`: ele é dado para o passo seguinte, e a frase iria parar no arquivo da pessoa.
+        const entradaAlterada = alterados.length > 0 ? `este passo usou um texto diferente do original: ${alterados.join('; ')}` : undefined;
+        if (entradaAlterada) {
             log.warn(`[STEP-REF-ALTERADO] goal=${goal.id} step=${step.id} tool=${toolName}: ${alterados.join('; ')}`);
-            // Numa entrega, o `output` é o conteúdo que a pessoa lê (FERRAMENTAS_DE_ENTREGA.md): o fato fica só no log.
-            // No começo: o registro do objetivo guarda só os primeiros caracteres.
-            if (toolResult.success && !TERMINAL_DELIVERY_TOOLS.includes(toolName)) {
-                toolResult = { ...toolResult, output: `[este passo usou um texto diferente do original: ${alterados.join('; ')}]\n${toolResult.output}` };
-            }
         }
         let stepMutations: import('./GoalTypes').ToolMutation[] | undefined;
         if (recoveryResult.recovered) {
@@ -3226,7 +3225,7 @@ export class GoalExecutionLoop {
                 kind,
             }];
         }
-        return { toolResult, stepMutations };
+        return { toolResult, stepMutations, entradaAlterada };
     }
 
     /**
@@ -3363,7 +3362,7 @@ export class GoalExecutionLoop {
                     // A ação aprovada divide o passo com a etapa que a pediu: a saída inteira guardada ali é a da etapa, não a dela.
                     // Resultado de estratégia anterior vai marcado: um valor velho não pode sustentar a resposta contra o novo (S248).
                     output: ((a.planGeneration ?? 0) === currentGeneration ? '' : `${GoalExecutionLoop.MARCA_DE_ESTRATEGIA_ANTERIOR}\n`)
-                        + comFimDoComando(GoalExecutionLoop.resultadoDaTentativa(goal, a, state.saidasCompletas).texto, a.exitCode),
+                        + comFimDoComando(GoalExecutionLoop.resultadoDaTentativa(goal, a, state.saidasCompletas).texto, a.exitCode, a.entradaAlterada),
                     ...((a.planGeneration ?? 0) === currentGeneration ? {} : { deEstrategiaAnterior: true as const }),
                 })),
             // Issue 065e: o CONTEÚDO ATUAL dos arquivos que etapas anteriores produziram. A saída de um attempt é
@@ -3593,6 +3592,8 @@ export class GoalExecutionLoop {
         toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; alteracao?: string; argumentosRecusados?: true; resultado?: ReferenciaDoResultado; exitCode?: number },
         opts: {
             stepMutations?: import('./GoalTypes').ToolMutation[];
+            /** O que a entrada desta tentativa tinha de diferente do original (ADR-061). */
+            entradaAlterada?: string;
             stepEvalForAttempt?: { confidence: number; reason?: string };
             stepSuccessConfident: boolean;
             agentloopTraceId?: string;
@@ -3635,6 +3636,7 @@ export class GoalExecutionLoop {
             executedAt: Date.now(),
             cycle,
             mutations: stepMutations,
+            ...(opts.entradaAlterada ? { entradaAlterada: opts.entradaAlterada } : {}),
             evaluation: stepEvalForAttempt,
             traceId: agentloopTraceId,
             subToolCalls: agentloopSubToolCalls,
@@ -4112,6 +4114,7 @@ export class GoalExecutionLoop {
                 falta === 'perdido' ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto não está disponível` : '',
                 cortado ? `cortado para caber: mostrando ${limite} de ${texto.length} caracteres` : '',
                 a.exitCode === 0 ? 'exit code: 0' : '',
+                a.entradaAlterada ?? '',
             ].filter(Boolean);
             const passo = descricaoDoPasso(a);
             return `- ${a.toolName}${args ? ` ${args}` : ''}${passo ? ` (passo: ${passo.slice(0, 120)})` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}: ${corpo}`
@@ -4177,7 +4180,7 @@ export class GoalExecutionLoop {
         const diretas = outras.filter(a => a.toolName !== 'agentloop').map(a => {
             const { texto, falta } = GoalExecutionLoop.resultadoDaTentativa(goal, a);
             const anterior = (a.planGeneration ?? 0) === geracao ? '' : `${GoalExecutionLoop.MARCA_DE_ESTRATEGIA_ANTERIOR} `;
-            return { chamada: `${anterior}${a.toolName} ${GoalExecutionLoop.argsParaMostrar(a).slice(0, 300)}`.trim(), texto: comFimDoComando(texto, a.exitCode), falta };
+            return { chamada: `${anterior}${a.toolName} ${GoalExecutionLoop.argsParaMostrar(a).slice(0, 300)}`.trim(), texto: comFimDoComando(texto, a.exitCode, a.entradaAlterada), falta };
         });
         const cabecalhos = diretas.reduce((n, d) => n + d.chamada.length + 60, 0);
         const limite = Math.max(0, limiteComum(diretas.map(d => d.texto.length), Math.floor(ORCAMENTO_OBTIDO_ANTES / 2) - cabecalhos));
@@ -4311,7 +4314,7 @@ export class GoalExecutionLoop {
             artifacts: arquivos.length > 0 ? arquivos.flat() : undefined,
             ...(aprovadas.length > 0 ? { acoesAprovadas: aprovadas.map(a => {
                 const { texto, falta } = GoalExecutionLoop.resultadoDaTentativa(goal, a);
-                return { chamada: `${a.toolName} ${GoalExecutionLoop.argsParaMostrar(a)}`.trim(), saida: comFimDoComando(texto, a.exitCode), soTrecho: falta !== undefined };
+                return { chamada: `${a.toolName} ${GoalExecutionLoop.argsParaMostrar(a)}`.trim(), saida: comFimDoComando(texto, a.exitCode, a.entradaAlterada), soTrecho: falta !== undefined };
             }) } : {}),
         };
     }
@@ -4390,6 +4393,7 @@ export class GoalExecutionLoop {
             const notas = [
                 ...notasDoResultado(lido),
                 a.exitCode === 0 ? 'exit code: 0' : '',
+                a.entradaAlterada ?? '',
                 notaDosArgs(args),
             ].filter(Boolean);
             return [`\n--- ${a.toolName}${args ? ` ${args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`,
@@ -4404,6 +4408,7 @@ export class GoalExecutionLoop {
                     x.a.result === 'partial' ? `resultado não confirmado${x.a.vereditoDoPasso ? `: ${x.a.vereditoDoPasso.motivo}` : ''}` : '',
                     ...notasDoResultado(x),
                     x.a.exitCode === 0 ? 'exit code: 0' : '',
+                    x.a.entradaAlterada ?? '',
                     notaDosArgs(x.args),
                 ].filter(Boolean);
                 linhas.push(`\n--- ${x.a.toolName}${x.args ? ` ${x.args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`, ...corpoDoResultado(x.a, x));
@@ -4417,6 +4422,7 @@ export class GoalExecutionLoop {
                     f.attempt.result === 'partial' ? 'resultado não confirmado' : '',
                     ...notasDoResultado(f),
                     f.attempt.exitCode === 0 ? 'exit code: 0' : '',
+                    f.attempt.entradaAlterada ?? '',
                     notaDosArgs(f.args),
                 ].filter(Boolean);
                 linhas.push(`\n--- ${f.passo.id} · ${f.passo.toolName ?? 'agentloop'}${f.args ? ` ${f.args.slice(0, limite)}` : ''} — ${f.passo.description}${notas.length ? ` [${notas.join('; ')}]` : ''}`);

@@ -127,6 +127,8 @@ async function main() {
         assert(/cat: dados\.txt: Permission denied/.test(semPermissao.error ?? '') && !/authentication/.test(semPermissao.error ?? ''), 'arquivo sem permissão não é falha de autenticação', semPermissao);
         const semRede = await comoSsh("console.error('ssh: connect to host fakehost port 22: Connection timed out'); process.exitCode = 255");
         assert(/SSH connection timed out/.test(semRede.error ?? ''), 'a falha de conexão de verdade continua reconhecida', semRede);
+        const caiu = await comoSsh("console.log('primeira parte'); console.error('Read from remote host fakehost: Connection timed out'); process.exitCode = 255");
+        assert(/código 255[^]*primeira parte[^]*Connection timed out/.test(caiu.error ?? '') && caiu.textoInteiro?.incompleto === true, 'conexão que cai no meio: o que chegou não se perde, e vai como incompleto', caiu);
         const noPrazo = await comoSsh("console.log('parte recebida'); setInterval(() => {}, 1000)", 3000);
         assert(!noPrazo.success && /interrompido pelo NewClaw.*3000 ms/.test(noPrazo.error ?? '') && noPrazo.textoInteiro?.incompleto === true, 'prazo: diz que foi interrompido, e o que se guarda vai como incompleto, mesmo curto', noPrazo);
         const demais = await comoSsh("process.stdout.write('x'.repeat(1500000))");

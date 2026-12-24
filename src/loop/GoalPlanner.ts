@@ -425,7 +425,7 @@ export function buildAttemptFactsBlock(
         if (!body.trim() && !subPart) continue;
         const target = a.args?.['command'] ?? a.args?.['path'] ?? a.args?.['file_path'];
         const targetPart = typeof target === 'string' ? ` — ${headAndTail(target, 100)}` : '';
-        const label = `Passo ${i + 1} — ${a.toolName} — ${a.result}${targetPart}${subPart}\n  saída: `;
+        const label = `Passo ${i + 1} — ${a.toolName} — ${a.result}${targetPart}${subPart}${a.entradaAlterada ? ` [${a.entradaAlterada}]` : ''}\n  saída: `;
         const line = label + (body.trim() ? headAndTail(body, limites.maxPorPasso) : '(sem saída textual)');
         if (used + line.length + 1 > budget) break;
         chosen.push(line);

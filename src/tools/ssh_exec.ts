@@ -31,11 +31,13 @@ function saidaParaOAgente(bruta: string, interrompida = false): { output: string
 }
 
 /** Por que o `ssh` daqui foi encerrado antes de o comando remoto terminar; `undefined` quando ele terminou. */
-function fatoDaInterrupcao(error: ExecFileException, timeout: number): string | undefined {
+function fatoDaInterrupcao(error: ExecFileException, timeout: number, chegouSaida: boolean): string | undefined {
     const resto = 'a saída abaixo é só o que chegou até ali, e o comando pode continuar rodando no servidor.]';
     if (error.code as unknown === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return `[interrompido pelo NewClaw: a saída passou de ${MAX_SAIDA_BYTES} bytes e a conexão foi encerrada; ${resto}`;
     if (error.killed) return `[interrompido pelo NewClaw: o comando remoto passou do limite de ${timeout} ms (parâmetro "timeout" do ssh_exec) e a conexão foi encerrada; ${resto}`;
     if (error.signal) return `[a conexão foi encerrada pelo sinal ${error.signal}; ${resto}`;
+    // 255 é do próprio ssh, mas um comando remoto também pode sair com ele: com saída recebida, só se afirma o que se sabe.
+    if (error.code === 255 && chegouSaida) return '[o ssh saiu com o código 255, o de falha da própria conexão: ela pode ter caído antes de o comando terminar, e a saída abaixo pode estar incompleta]';
     return undefined;
 }
 
@@ -129,8 +131,9 @@ export class SshExecTool implements ToolExecutor {
                         // preservado no erro para GoalEvaluator classificar, não descartado.
                         // 255 é o código do próprio ssh, e o motivo vem no stderr. A mensagem do erro não serve: ela repete a linha
                         // de comando, que tem `ConnectTimeout`, e todo comando remoto que falhava virava "conexão expirou".
-                        if (error.code === 255) Object.assign(error, { motivoDaConexao: stderr?.toString() ?? '' });
-                        const interrupcao = fatoDaInterrupcao(error, timeout);
+                        const chegouSaida = !!stdout?.toString().trim();
+                        if (error.code === 255 && !chegouSaida) Object.assign(error, { motivoDaConexao: stderr?.toString() ?? '' });
+                        const interrupcao = fatoDaInterrupcao(error, timeout, chegouSaida);
                         if (interrupcao) {
                             reject(Object.assign(error, { combinedOutput: [interrupcao, combined.trim()].filter(Boolean).join('\n'), interrompida: true }));
                             return;

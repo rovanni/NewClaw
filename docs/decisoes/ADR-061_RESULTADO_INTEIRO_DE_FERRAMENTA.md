@@ -212,9 +212,9 @@ Falha ao gravar não derruba a ferramenta: o resultado segue como hoje, e a falt
     - o que se digita numa página (`browser`, `action=type`) pode ser uma senha e não tem cara de credencial. Não vai para o texto guardado, e no pedido fica só o tamanho (`argumentosSigilosos`, que cada ferramenta declara);
     - o resultado de um passo direto e o de uma ação aprovada (pelo botão ou por texto) passam a ter o objetivo como dono. Sem isso, a limpeza podia apagar o resultado de um objetivo ainda à espera;
     - `/clear` tira do contexto os resultados que já existiam (coluna `fora_do_contexto`). Nada é apagado: quem tem o identificador, ou pede a lista, lê;
-    - quando `{{step_N.output}}` usa um texto que não é o original (credencial ocultada ou parte perdida), o resultado do passo diz isso. Numa ferramenta de entrega, só o log;
+    - quando `{{step_N.output}}` usa um texto que não é o original (credencial ocultada ou parte perdida), a tentativa registra isso num campo próprio (`entradaAlterada`), que os juízes, o replanejamento e a etapa seguinte leem. Nunca no texto, que é dado para outro passo;
     - um documento lido só em parte (OCR das 10 primeiras páginas, página em que o OCR falhou, extração por `strings`) é guardado como incompleto, com os avisos junto do texto;
-    - um comando remoto interrompido pelo prazo ou pelo tamanho é guardado como incompleto, e o agente é avisado;
+    - um comando remoto interrompido pelo prazo, pelo tamanho ou pela queda da conexão é guardado como incompleto, e o agente é avisado;
     - `completo` é calculado depois de ocultar os segredos, porque o marcador pode ser maior que o valor.
 20. **Defeito antigo do `ssh_exec`, achado ao testar o item anterior (`S87`).** A falha de conexão era reconhecida pela mensagem de erro do Node, que repete a linha de comando, e nela está `ConnectTimeout=5`. Todo comando remoto que terminava com erro era relatado como "SSH connection timed out", sem a saída nem o código. "Permission denied" num arquivo virava falha de autenticação. Agora vale o código 255, que é o do próprio `ssh`, e o que ele escreveu.
 
