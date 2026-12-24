@@ -25,7 +25,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { createLogger } from '../shared/AppLogger';
 import { gravarEfeito } from '../shared/evaluatorFlightRecorder';
-import { limiteComum } from '../shared/orcamentoDeTexto';
+import { comecoEFim, limiteComum } from '../shared/orcamentoDeTexto';
 import type { DecisaoDeConclusao } from '../validation/tipos/demaisTipos';
 import { obterMotor } from '../validation/motorPadrao';
 import { DECISION_PROMPT_MAX_CHARS } from '../core/providerTypes';
@@ -4044,7 +4044,7 @@ export class GoalExecutionLoop {
                 ? `${argsInteiros.slice(0, limite)}… [argumentos cortados para caber: mostrando ${limite} de ${argsInteiros.length} caracteres]`
                 : argsInteiros;
             const cortado = texto.length > limite;
-            const corpo = texto ? (cortado ? texto.slice(0, limite) : texto) : '(sem output)';
+            const corpo = texto ? (cortado ? comecoEFim(texto, limite) : texto) : '(sem output)';
             const notas = [
                 a.result === 'partial'
                     ? (a.vereditoDoPasso
@@ -4218,7 +4218,7 @@ export class GoalExecutionLoop {
                 notaDosArgs(args),
             ].filter(Boolean);
             return [`\n--- ${a.toolName}${args ? ` ${args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`,
-                texto ? (cortado ? texto.slice(0, limite) : texto) : '(sem output)'];
+                texto ? (cortado ? comecoEFim(texto, limite) : texto) : '(sem output)'];
         };
         const linhas: string[] = [];
         if (anteriores.length > 0) {
@@ -4231,7 +4231,7 @@ export class GoalExecutionLoop {
                     x.texto.length > limite ? `cortado para caber: mostrando ${limite} de ${x.texto.length} caracteres` : '',
                     notaDosArgs(x.args),
                 ].filter(Boolean);
-                linhas.push(`\n--- ${x.a.toolName}${x.args ? ` ${x.args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`, x.texto ? x.texto.slice(0, limite) : '(sem output)');
+                linhas.push(`\n--- ${x.a.toolName}${x.args ? ` ${x.args.slice(0, limite)}` : ''}${notas.length ? ` [${notas.join('; ')}]` : ''}`, x.texto ? comecoEFim(x.texto, limite) : '(sem output)');
             }
             linhas.push('\n[FIM DO QUE FOI EXECUTADO ANTES]');
         }
@@ -4239,7 +4239,7 @@ export class GoalExecutionLoop {
             linhas.push('\n\n[RESULTADOS DOS PASSOS ANTERIORES DESTE OBJETIVO — dados já obtidos; use-os e só busque de novo o que faltar]');
             for (const f of feitos) {
                 const cortado = f.texto.length > limite;
-                const corpo = cortado ? f.texto.slice(0, limite) : f.texto || '(sem output)';
+                const corpo = cortado ? comecoEFim(f.texto, limite) : f.texto || '(sem output)';
                 const notas = [
                     f.attempt.result === 'partial' ? 'resultado não confirmado' : '',
                     f.soTrecho ? 'só o trecho guardado no registro do objetivo — o resultado completo não está mais disponível' : '',

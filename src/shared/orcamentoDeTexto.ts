@@ -45,28 +45,41 @@ export function declaracaoDeCorte(mostrados: number, total: number): string {
 
 /**
  * Corta no fim de frase/linha mais próximo, sem passar de `maxChars` contando a declaração. `total`: o tamanho do original,
- * quando `text` já é só uma parte dele.
+ * quando `text` já é só uma parte dele. `declarar`: o texto da declaração, para quem sabe dizer como ler o resto.
  */
-export function cortarDeclarando(text: string, maxChars: number, total: number = text.length): string {
+export function cortarDeclarando(text: string, maxChars: number, total: number = text.length, declarar: (mostrados: number, total: number) => string = declaracaoDeCorte): string {
     // Teto menor que a declaração inteira: a forma curta, que ainda diz que houve corte (nunca um corte calado).
-    if (declaracaoDeCorte(total, total).length * 2 > maxChars) {
+    if (declarar(total, total).length * 2 > maxChars) {
         const curta = (m: number) => `\n[corte do sistema: ${m} de ${total} caracteres]`;
         const util = Math.min(text.length, Math.max(0, maxChars - curta(total).length));
         return text.slice(0, util) + curta(util);
     }
-    const reserva = declaracaoDeCorte(total, total).length;
+    const reserva = declarar(total, total).length;
     const util = Math.max(0, maxChars - reserva);
     const truncated = text.slice(0, util);
     const lastPeriod = truncated.lastIndexOf('.');
     const lastNewline = truncated.lastIndexOf('\n');
     const cutPoint = Math.max(lastPeriod + 1, lastNewline, util - 100);
     const mostrado = truncated.slice(0, cutPoint > 0 ? cutPoint : util);
-    return mostrado + declaracaoDeCorte(mostrado.length, total);
+    return mostrado + declarar(mostrado.length, total);
 }
 
 export function truncateToChars(text: string, maxChars: number): string {
     if (!text || text.length <= maxChars) return text || '';
     return cortarDeclarando(text, maxChars);
+}
+
+/**
+ * O começo e o fim de `text` em até `max` caracteres, com `marca` no lugar do meio. Para o resultado de uma ferramenta que não
+ * cabe inteiro: o erro de um comando, o total de um relatório e a última página lida ficam no fim, e o corte que guardava só o
+ * começo perdia sempre isso (24/12/2026). Quem chama declara o tamanho original.
+ */
+export function comecoEFim(text: string, max: number, marca = '\n[… trecho do meio omitido pelo sistema …]\n'): string {
+    if (text.length <= max) return text;
+    const util = max - marca.length;
+    if (util <= 0) return text.slice(0, Math.max(0, max));
+    const fim = Math.floor(util / 2);
+    return text.slice(0, util - fim) + marca + (fim > 0 ? text.slice(-fim) : '');
 }
 
 /**
@@ -80,7 +93,5 @@ export function mensagemNoLimite(text: string, maxChars: number): string {
     if (!text || text.length <= maxChars) return text || '';
     const aviso = (mostrados: number) => `\n[corte do sistema: trecho do meio omitido — ${mostrados} de ${text.length} caracteres mostrados]\n`;
     const util = Math.max(0, maxChars - aviso(maxChars).length);
-    const inicio = Math.ceil(util / 2);
-    const fim = util - inicio;
-    return text.slice(0, inicio) + aviso(inicio + fim) + (fim > 0 ? text.slice(text.length - fim) : '');
+    return util > 0 ? comecoEFim(text, util + aviso(util).length, aviso(util)) : aviso(0);
 }

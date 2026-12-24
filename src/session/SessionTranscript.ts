@@ -339,6 +339,9 @@ export class SessionTranscript {
      * Uses stream-based reading to prevent memory fragmentation.
      */
     async replay(from?: number, to?: number): Promise<TranscriptEntry[]> {
+        // O que já foi registrado tem de estar no arquivo antes da leitura: sem isto, uma mensagem gravada no mesmo instante
+        // ficava fora da conversa que o modelo recebe, sem aviso (24/12/2026).
+        await this.gravarPendentes();
         if (!existsSync(this.filePath)) return [];
 
         let startOffset = 0;
@@ -440,16 +443,17 @@ export class SessionTranscript {
     }
 
     async flush(): Promise<void> {
-        return new Promise((resolve) => {
-            if (this.writeStream) {
-                this.writeStream.write('', () => {
-                    this.saveIndex();
-                    resolve();
-                });
-            } else {
-                resolve();
-            }
-        });
+        if (!this.writeStream) return;
+        await this.gravarPendentes();
+        this.saveIndex();
+    }
+
+    /** Espera as gravações já pedidas (as da fila de `appendAsync` e as do stream) chegarem ao arquivo. */
+    private async gravarPendentes(): Promise<void> {
+        await this.writeMutex.catch(() => undefined); // uma gravação que falhou não impede a leitura do que está no arquivo
+        const stream = this.writeStream;
+        // Sendo fechado (`close` já gravou tudo): escrever nele agora daria erro.
+        if (stream?.writable) await new Promise<void>(resolve => stream.write('', () => resolve()));
     }
 
     async close(): Promise<void> {
