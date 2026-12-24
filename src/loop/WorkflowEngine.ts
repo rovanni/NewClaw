@@ -12,7 +12,7 @@
 
 import { createLogger } from '../shared/AppLogger';
 import { validateToolArgs } from '../core/ToolRegistry';
-import { semSigilosos } from '../shared/argumentosDaChamada';
+import { GOAL_LIMITS } from './GoalLimits';
 import type { ToolExecutor } from './AgentLoop';
 import {
     AuthDecision,
@@ -22,8 +22,6 @@ import {
 } from './WorkflowTypes';
 
 const log = createLogger('WorkflowEngine');
-
-const TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 dias (cleanup do banco apenas — autorização não expira)
 
 type SqliteDb = {
     prepare(sql: string): {
@@ -64,6 +62,9 @@ export class WorkflowEngine {
             CREATE INDEX IF NOT EXISTS idx_wtxn_conv ON workflow_transactions(conversation_id, status);
             CREATE INDEX IF NOT EXISTS idx_wtxn_exp  ON workflow_transactions(expires_at);
         `);
+        // Pedidos gravados quando a validade era de 30 dias passam a valer pelo prazo atual.
+        const prazo = GOAL_LIMITS.MAX_GOAL_TTL_MS;
+        db.prepare('UPDATE workflow_transactions SET expires_at = created_at + ? WHERE expires_at > created_at + ?').run(prazo, prazo);
         log.info('[WF] schema ready');
     }
 
@@ -85,7 +86,7 @@ export class WorkflowEngine {
             continuationCtx: ctx,
             status: 'pending_auth',
             createdAt: now,
-            expiresAt: now + TTL_MS,
+            expiresAt: now + GOAL_LIMITS.MAX_GOAL_TTL_MS,
         };
 
         if (this.db) {
@@ -135,7 +136,7 @@ export class WorkflowEngine {
     }
 
     /**
-     * Transações desta conversa ainda esperando decisão do usuário.
+     * Transações desta conversa ainda esperando decisão do usuário, dentro do prazo.
      *
      * Existe porque um canal precisa saber "há algo pendente aqui?" sem ter recebido o clique —
      * o caso do Dashboard web, que não tem botão inline como Telegram/Discord e descobre a
@@ -149,18 +150,22 @@ export class WorkflowEngine {
         if (this.db) {
             const rows = this.db.prepare(
                 `SELECT * FROM workflow_transactions
-                 WHERE conversation_id = ? AND status = 'pending_auth'
+                 WHERE conversation_id = ? AND status = 'pending_auth' AND expires_at > ?
                  ORDER BY created_at ASC`
-            ).all(conversationId) as Record<string, unknown>[];
+            ).all(conversationId, Date.now()) as Record<string, unknown>[];
             return rows.map(r => this.rowToTxn(r));
         }
         return Array.from(this.mem.values())
-            .filter(t => t.conversationId === conversationId && t.status === 'pending_auth')
+            .filter(t => t.conversationId === conversationId && t.status === 'pending_auth' && t.expiresAt > Date.now())
             .sort((a, b) => a.createdAt - b.createdAt);
     }
 
     // ── Execução ─────────────────────────────────────────────────────────────
 
+    /**
+     * Executa ou recusa o pedido. Devolve `null` quando ele não está mais aberto (já respondido, vencido ou apagado com o
+     * objetivo que o fez): nada roda. Quem chama responde com `MENSAGEM_PEDIDO_FECHADO`.
+     */
     async resume(
         txnId: string,
         decision: AuthDecision,
@@ -168,9 +173,12 @@ export class WorkflowEngine {
     ): Promise<WorkflowStepResult | null> {
         const txn = this.getTransaction(txnId);
         if (!txn) return null;
+        if (!this.tomar(txnId, decision === 'rejected' ? 'rejected' : 'executing')) {
+            log.warn(`[WF] closed ${txnId} tool=${txn.tool} status=${txn.status} vencido=${txn.expiresAt <= Date.now()} — nada foi executado`);
+            return null;
+        }
 
         if (decision === 'rejected') {
-            this.updateStatus(txnId, 'rejected');
             this.deleteTxn(txnId);
             log.info(`[WF] rejected ${txnId} tool=${txn.tool}`);
             return {
@@ -182,13 +190,13 @@ export class WorkflowEngine {
         }
 
         log.info(`[WF] approved ${txnId} tool=${txn.tool}`);
-        this.updateStatus(txnId, 'executing');
 
         const tool = toolResolver(txn.tool);
         if (!tool) {
             this.deleteTxn(txnId);
             log.error(`[WF] tool_not_found ${txn.tool} txn=${txnId}`);
-            return null;
+            // Não é "pedido fechado": a pessoa aprovou e a ação não pôde rodar.
+            return { success: false, output: '', decision: 'approved', error: `A ferramenta "${txn.tool}" não está disponível.`, continuationCtx: txn.continuationCtx };
         }
 
         try {
@@ -238,20 +246,10 @@ export class WorkflowEngine {
         }
     }
 
-    /**
-     * O objetivo que esperava este pedido terminou sem a decisão. O valor sigiloso só ficava aqui para a ação aprovada
-     * recebê-lo: o pedido que tem um é apagado. Os outros continuam valendo, como antes. Devolve se apagou.
-     */
-    descartarSigiloso(txnId: string): boolean {
-        const txn = this.db
-            ? this.db.prepare('SELECT tool, params_json FROM workflow_transactions WHERE id = ?').get(txnId) as { tool: string; params_json: string } | undefined
-            : this.mem.get(txnId);
-        if (!txn) return false;
-        const params = 'params_json' in txn ? JSON.parse(txn.params_json) as Record<string, unknown> : txn.params;
-        if (semSigilosos(txn.tool, params) === params) return false;
+    /** O objetivo que esperava este pedido terminou sem a decisão: o pedido acaba com ele (ADR-005 §11). */
+    descartar(txnId: string): void {
         this.deleteTxn(txnId);
-        log.info(`[WF] discarded ${txnId} tool=${txn.tool} (o objetivo terminou sem a decisão)`);
-        return true;
+        log.info(`[WF] discarded ${txnId} (o objetivo terminou sem a decisão)`);
     }
 
     // ── Manutenção ───────────────────────────────────────────────────────────
@@ -303,6 +301,25 @@ export class WorkflowEngine {
             createdAt:       Number(row.created_at),
             expiresAt:       Number(row.expires_at),
         };
+    }
+
+    /**
+     * Toma o pedido para uma decisão. Uma operação só confere que ele está pendente e no prazo e muda o status: entre dois
+     * cliques, um clique e um "sim", ou uma aprovação e um cancelamento, só um vence. Um pedido que ficou em `executing`
+     * porque o processo caiu não é tomado de novo.
+     */
+    private tomar(txnId: string, status: AuthTransaction['status']): boolean {
+        const agora = Date.now();
+        if (this.db) {
+            const r = this.db.prepare(
+                `UPDATE workflow_transactions SET status = ? WHERE id = ? AND status = 'pending_auth' AND expires_at > ?`
+            ).run(status, txnId, agora) as { changes: number };
+            return r.changes === 1;
+        }
+        const txn = this.mem.get(txnId);
+        if (!txn || txn.status !== 'pending_auth' || txn.expiresAt <= agora) return false;
+        txn.status = status;
+        return true;
     }
 
     private updateStatus(txnId: string, status: AuthTransaction['status']): void {

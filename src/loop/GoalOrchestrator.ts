@@ -44,7 +44,7 @@ import { MODALIDADE_FALA, pedidoFalado } from '../channels/ChannelAdapter';
 import type { SessionManager } from '../session/SessionManager';
 import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory';
 import type { WorkflowEngine } from './WorkflowEngine';
-import { falhaDaAcaoAprovada, type AcaoAprovada } from './WorkflowTypes';
+import { falhaDaAcaoAprovada, MENSAGEM_PEDIDO_FECHADO, soRespondeAoPedido, type AcaoAprovada } from './WorkflowTypes';
 
 const log = createLogger('GoalOrchestrator');
 
@@ -171,9 +171,13 @@ export class GoalOrchestrator {
     setWorkflowEngine(engine: WorkflowEngine): void {
         this.workflowEngine = engine;
         this.executionLoop.setWorkflowEngine(engine);
-        this.goalStore.aoEncerrarComPedido(txnId => {
-            if (engine.descartarSigiloso(txnId)) this.agentLoop.esquecerAutorizacao(txnId);
-        });
+        this.goalStore.aoEncerrarComPedido(txnId => this.encerrarPedido(txnId));
+    }
+
+    /** Pedido de aprovação sem decisão que não vale mais (ADR-005 §11): nem o botão, nem o cartão do painel, nem um "sim" o encontram. */
+    private encerrarPedido(txnId: string): void {
+        this.workflowEngine?.descartar(txnId);
+        this.agentLoop.esquecerAutorizacao(txnId);
     }
 
     /** Resumo das skills instaladas ("- nome: descrição" por linha), lido a cada pedido — skill nova vale na hora. */
@@ -213,9 +217,10 @@ export class GoalOrchestrator {
 
     /**
      * Cancela TUDO que a sessão tem em andamento: o turno (qualquer fase — extração, roteador, suficiência, planejamento),
-     * a chamada em curso do agente e o goal ativo. `turno` = havia um turno rodando; `goal` = o goal abandonado, se existia.
+     * a chamada em curso do agente, o goal ativo e o pedido de aprovação feito fora de um goal. `turno` = havia um turno
+     * rodando; `goal` = o goal abandonado, se existia; `pedidos` = quantos pedidos fora de goal foram cancelados.
      */
-    cancelarTurno(channel: string, userId: string): { turno: boolean; goal: Goal | null } {
+    cancelarTurno(channel: string, userId: string): { turno: boolean; goal: Goal | null; pedidos: number } {
         const chave = composeSessionKey({ channel, userId });
         const ctrl = this.turnosAtivos.get(chave);
         if (ctrl && !ctrl.signal.aborted) {
@@ -225,7 +230,29 @@ export class GoalOrchestrator {
         // O que chegou junto com o turno cancelado é descartado com ele (mesma regra do MessageBus para `textosEmEspera`).
         this.complementosAntesDoGoal.delete(chave);
         const goal = this.cancelActiveGoal(channel, userId);
-        return { turno: !!ctrl, goal };
+        // O do goal já saiu com ele. Fora de goal, a conversa do pedido é a do usuário (a mesma chave de `agentLoop.cancel`).
+        const pedidos = this.workflowEngine?.getPendingByConversation(userId) ?? [];
+        for (const { id } of pedidos) this.encerrarPedido(id);
+        return { turno: !!ctrl, goal, pedidos: pedidos.length };
+    }
+
+    /** Aprovação ou recusa curta escrita no lugar do botão; `undefined` = a mensagem é outra coisa. */
+    private decisaoEscrita(message: string): 'approved' | 'rejected' | undefined {
+        const userText = message.trim();
+        // "(?!\w)" no lugar do "\b" final: achado em auditoria (07/07/2026) — "tá" (confirmação
+        // informal muito comum em pt-BR: "tá", "tá!", "tá bom") termina em "á" (acentuado); "\b"
+        // no JS (sem flag "u") nunca fecha depois de acento seguido de espaço/pontuação/fim de
+        // string, então "tá"/"tá!" sozinhos NUNCA eram reconhecidos como aprovação — o goal
+        // ficava travado em 'blocked' esperando uma confirmação mais "clara" que já tinha sido
+        // dada. Mesma classe de bug já corrigida em GoalExtractor.ts/AgentLoop.ts/
+        // memory_write.ts nesta sessão.
+        const isShortApproval = userText.length < 80 &&
+            /^(sim|pode|pode\s+fazer|ok|fa[cç]a|faz|confirmo|aprovado|autorizo|pode\s+ir|pode\s+executar|yes|go|proceed|confirm|tá|ta\s+bom|beleza|claro|certo|execute|executar|confirmar)(?!\w)/i
+                .test(userText);
+        const isShortRejection = userText.length < 80 &&
+            /^(não|nao|no\b|cancela|cancelar|para|stop|recusa|aborta|abortar|negativo)(?!\w)/i
+                .test(userText);
+        return isShortApproval ? 'approved' : isShortRejection ? 'rejected' : undefined;
     }
 
     /** Entrega ao AgentLoop — a menos que o turno já tenha sido cancelado (o cancelamento nunca se perde entre as fases). */
@@ -245,13 +272,13 @@ export class GoalOrchestrator {
         options: { onStatus?: (event: SemanticStatusEvent) => void } | undefined,
         signal: AbortSignal,
     ): Promise<string | ProcessedResult> {
-        // TTL cleanup a cada processamento (query lightweight) — só dos goals parados à espera; o que está executando nunca
-        // vence (ADR-027).
-        this.goalStore.expireStale(id => this.executionLoop.estaExecutando(id));
-
         const sessionKey = composeSessionKey(
             context ? { channel: context.channel, userId: context.userId ?? userId } : { channel: 'unknown', userId }
         );
+        const esperavaAprovacao = this.goalStore.getActiveBySession(sessionKey)?.pendingTxnId;
+        // TTL cleanup a cada processamento (query lightweight) — só dos goals parados à espera; o que está executando nunca
+        // vence (ADR-027).
+        this.goalStore.expireStale(id => this.executionLoop.estaExecutando(id));
 
         // ── Resolver clarificação pendente ──────────────────────────────────
         // A mensagem como chegou: se o classificador disser que ela não responde ao esclarecimento, é com ela que o turno
@@ -283,27 +310,18 @@ export class GoalOrchestrator {
         // ── Verificar se há goal ativo aguardando retomada ──────────────────
         const activeGoal = this.goalStore.getActiveBySession(sessionKey);
 
+        // O prazo venceu agora, com esta mensagem: o "sim" era para o pedido que acabou de sair, não um pedido novo.
+        if (esperavaAprovacao && !activeGoal && this.decisaoEscrita(message) && soRespondeAoPedido(message)) {
+            log.info(`[GoalOrchestrator] [AUTH-DETECTED] txn=${esperavaAprovacao} vencido — pedido não está mais aberto`);
+            return MENSAGEM_PEDIDO_FECHADO;
+        }
+
         if (activeGoal?.status === 'blocked' && activeGoal.pendingTxnId) {
             log.info(`[GoalOrchestrator] goal=${activeGoal.id} blocked waiting auth txn=${activeGoal.pendingTxnId}`);
 
-            const userText = message.trim();
-            // "(?!\w)" no lugar do "\b" final: achado em auditoria (07/07/2026) — "tá" (confirmação
-            // informal muito comum em pt-BR: "tá", "tá!", "tá bom") termina em "á" (acentuado); "\b"
-            // no JS (sem flag "u") nunca fecha depois de acento seguido de espaço/pontuação/fim de
-            // string, então "tá"/"tá!" sozinhos NUNCA eram reconhecidos como aprovação — o goal
-            // ficava travado em 'blocked' esperando uma confirmação mais "clara" que já tinha sido
-            // dada. Mesma classe de bug já corrigida em GoalExtractor.ts/AgentLoop.ts/
-            // memory_write.ts nesta sessão.
-            const isShortApproval = userText.length < 80 &&
-                /^(sim|pode|pode\s+fazer|ok|fa[cç]a|faz|confirmo|aprovado|autorizo|pode\s+ir|pode\s+executar|yes|go|proceed|confirm|tá|ta\s+bom|beleza|claro|certo|execute|executar|confirmar)(?!\w)/i
-                    .test(userText);
-            const isShortRejection = userText.length < 80 &&
-                /^(não|nao|no\b|cancela|cancelar|para|stop|recusa|aborta|abortar|negativo)(?!\w)/i
-                    .test(userText);
-
-            if (isShortApproval || isShortRejection) {
+            const decision = this.decisaoEscrita(message);
+            if (decision) {
                 const txnId = activeGoal.pendingTxnId;
-                const decision = isShortApproval ? 'approved' : 'rejected';
                 log.info(`[GoalOrchestrator] [AUTH-DETECTED] goal=${activeGoal.id} txn=${txnId} decision=${decision} source=text channel=${context?.channel ?? 'unknown'}`);
 
                 // Goal pausado pelo Cognitive Kernel Gate (ESCALATE), não por uma tool call
@@ -330,7 +348,9 @@ export class GoalOrchestrator {
                         }
                         return this.resumeFromAuth(txnId, wfResult.output ?? '', wfResult.artifactPaths, wfResult.alteracao, falhaDaAcaoAprovada(wfResult), wfResult.acao);
                     }
-                    log.warn(`[GoalOrchestrator] [AUTH-DETECTED] workflowEngine.resume=null txn=${txnId} — falling back to AgentLoop`);
+                    log.warn(`[GoalOrchestrator] [AUTH-DETECTED] workflowEngine.resume=null txn=${txnId} — pedido não está mais aberto`);
+                    this.agentLoop.esquecerAutorizacao(txnId);
+                    if (soRespondeAoPedido(message)) return MENSAGEM_PEDIDO_FECHADO;
                 } else {
                     log.info(`[GoalOrchestrator] [AUTH-DETECTED] workflowEngine not set — delegating to AgentLoop`);
                 }

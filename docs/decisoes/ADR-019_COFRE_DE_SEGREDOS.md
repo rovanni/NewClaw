@@ -85,7 +85,7 @@ valor, por isso continua legível.
 | E se o modelo copiar a marca do histórico? | A chamada é recusada antes de rodar, sem pedir aprovação | Sem isso, a marca seria digitada no campo da página |
 | E se o modelo digitar o nome do segredo (`senha_2`) no lugar do marcador? | A chamada é recusada do mesmo jeito, e a recusa mostra o marcador certo. Vale só para nome que o cofre gerou (`senha_N`) e que existe | Aconteceu duas vezes com modelo real: a página recebeu `senha_2` como senha. Um nome escolhido pela pessoa (`gmail`) pode ser texto de verdade |
 | E o que passa a outra conversa: a skill aprendida e a memória de casos? | O que foi digitado sai do pedido e do objetivo e vira `<SEGREDO>`. O valor é achado comparando a marca com cada trecho do mesmo tamanho | Execução real: a skill citava o pedido inteiro, e noutra conversa o modelo digitou aquele valor no lugar da senha |
-| E o pedido de aprovação de um objetivo que terminou? | É apagado quando tem um valor sigiloso | Ele ficava no banco por até 30 dias. Os pedidos das outras ferramentas não mudam |
+| E o pedido de aprovação de um objetivo que terminou? | É apagado | Ele ficava no banco por até 30 dias. Desde a ADR-005 §11 vale para o pedido de qualquer ferramenta |
 
 Uma função só faz a troca, `semSigilosos` (`src/shared/argumentosDaChamada.ts`). Ela age onde o dado é registrado (`GoalStore`,
 `computeToolInputKey`, `SessionManager.recordToolCall`, `ExecutionTrace.addStep`), e não em cada lugar que chama.
@@ -93,7 +93,7 @@ Uma função só faz a troca, `semSigilosos` (`src/shared/argumentosDaChamada.ts
 **Limites.**
 - O que a pessoa escreve na conversa e o cofre não reconhece como senha continua no pedido, no histórico e, se o planejador o
   repetir, na descrição do passo. `/segredo <nome> <valor>` evita os três.
-- Um pedido de aprovação feito fora de um objetivo guarda o valor até a decisão, ou até a limpeza de 30 dias.
+- Um pedido de aprovação feito fora de um objetivo guarda o valor até a decisão, ou até o prazo dele (ADR-005 §11).
 - Quando a resposta do planejador vem malformada, o log leva o começo dela, que pode ter o valor.
 - A skill e o caso perdem também o que foi digitado e não era segredo, como o termo de uma busca. Valor com menos de 4
   caracteres não é procurado: casaria com pedaços de qualquer texto.
