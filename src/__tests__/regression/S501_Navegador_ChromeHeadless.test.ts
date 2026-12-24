@@ -96,7 +96,7 @@ function servidorDeTeste(): Promise<{ base: string; recebidos: string[]; fechar:
             recebidos.push(u.searchParams.get('q') ?? '');
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
             // Longa, e com o valor de volta no fim: o corte faz o texto inteiro ir para o banco (ADR-061).
-            res.end(`<title>S501 enviado</title><p>Formulario recebido</p><p>${'texto comum da pagina '.repeat(300)}</p><p>voce digitou ${u.searchParams.get('q')}</p>`);
+            res.end(`<title>S501 enviado</title><p>Formulario recebido</p><p>${'texto comum da pagina '.repeat(300)}</p><p>voce digitou ${encodeURIComponent(u.searchParams.get('q') ?? '')}</p>`);
         } else if (u.pathname === '/segunda') {
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
             res.end('<title>S501 segunda</title><p>Voce esta na segunda pagina</p>');
