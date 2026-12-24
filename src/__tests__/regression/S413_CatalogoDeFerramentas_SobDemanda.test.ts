@@ -107,7 +107,7 @@ async function main(): Promise<void> {
     {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const src = require('fs').readFileSync(require('path').join(__dirname, '../../loop/AgentLoop.ts'), 'utf-8') as string;
-        assert(/\[TOOLS-CATALOGO\] completas=/.test(src) && /catalogo_chars=\$\{catalogoChars\} contexto_chars=\$\{initialContextChars\}/.test(src) && /arvore_compensaria=\$\{catalogoChars > initialContextChars\}/.test(src),
+        assert(/\[TOOLS-CATALOGO\] completas=/.test(src) && /catalogo_chars=\$\{catalogoChars\} contexto_chars=\$\{mensagensIniciais\}/.test(src) && /arvore_compensaria=\$\{catalogoChars > mensagensIniciais\}/.test(src),
             'setupTurn registra o tamanho do catálogo, o do contexto da chamada e se a árvore compensaria (ADR-021, Fase 4, item 5)');
     }
 

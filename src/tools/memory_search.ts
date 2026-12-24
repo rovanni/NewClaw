@@ -185,7 +185,7 @@ export class MemorySearchTool implements ToolExecutor {
     private async buscarNaMemoria(query: string, limit: number): Promise<string | null> {
         const formatar = (n: MemoryNode & { score?: number }) => {
             const score = n.score ? ` (${(n.score * 100).toFixed(0)}%)` : '';
-            return `📌 ${n.name}${score} [${n.type}]: ${(n.content || '').slice(0, 200)}`;
+            return `📌 ${n.name}${score} [${n.type}]: ${(n.content || '').slice(0, 200)}${(n.content || '').length > 200 ? `… [200 de ${n.content!.length} caracteres]` : ''}`;
         };
         try {
             // 1. Search with original query

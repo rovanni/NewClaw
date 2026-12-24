@@ -20,6 +20,7 @@ import { resolvePython3Runtime, defaultPython3Candidates } from '../utils/crossP
 import { FORMATOS_DO_READ_DOCUMENT } from './formatosDeDocumento';
 import type { ProviderFactory } from '../core/ProviderFactory';
 import type { ModelProfileRegistry } from '../loop/ModelProfileRegistry';
+import { truncateToChars } from '../shared/orcamentoDeTexto';
 
 const execAsync = promisify(exec);
 // execFile não passa pelo shell — elimina risco de injeção de comandos via args
@@ -115,7 +116,7 @@ export class ReadDocumentTool implements ToolExecutor {
         if (['.txt', '.md', '.csv', '.json', '.xml', '.html', '.htm', '.log'].includes(ext)) {
             try {
                 const content = fs.readFileSync(filePath, 'utf-8');
-                return { success: true, output: content.slice(0, 50_000) };
+                return { success: true, output: this.noLimite(content, 50_000) };
             } catch (e) {
                 return { success: false, output: '', error: `Erro ao ler arquivo: ${errorMessage(e)}` };
             }
@@ -328,7 +329,12 @@ export class ReadDocumentTool implements ToolExecutor {
 
     private formatOutput(text: string, filePath: string, method: string): string {
         const name = path.basename(filePath);
-        const preview = text.length > 40_000 ? text.slice(0, 40_000) + '\n\n[... conteúdo truncado para 40.000 caracteres]' : text;
-        return `📄 ${name} (extraído via ${method}):\n\n${preview}`;
+        return `📄 ${name} (extraído via ${method}):\n\n${this.noLimite(text, 40_000)}`;
+    }
+
+    /** O começo do documento até `max`, com o corte e o tamanho original declarados no texto. */
+    private noLimite(texto: string, max: number): string {
+        if (texto.length > max) log.info(`[SAIDA-CORTADA] tool=read_document limite=${max} original=${texto.length}`);
+        return truncateToChars(texto, max);
     }
 }

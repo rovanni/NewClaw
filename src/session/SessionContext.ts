@@ -17,7 +17,9 @@
 import { SessionManager, SessionKey } from './SessionManager';
 import { ContextBuilder } from '../loop/ContextBuilder';
 import { MemoryManager } from '../memory/MemoryManager';
-import { ContextBudget, ContextBlock, DEFAULT_BUDGET } from '../loop/ContextBudget';
+import { ContextBudget, ContextBlock, DEFAULT_BUDGET, type MensagemAtual } from '../loop/ContextBudget';
+import { PARTE_DE_ENTRADA_DA_JANELA } from '../core/providerTypes';
+import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import { LLMMessage } from '../core/ProviderFactory';
 import { createLogger } from '../shared/AppLogger';
 import { pedidoFalado } from '../channels/ChannelAdapter';
@@ -60,6 +62,21 @@ export class SessionContext {
     getContextBuilder(): ContextBuilder { return this.contextBuilder; }
 
     /**
+     * O teto total do contexto. Janela medida maior que o padrão (`num_ctx` − reserva): a parte de entrada dela, menos as
+     * ferramentas. Antes valia sempre o padrão: um modelo de nuvem com janela de 1.048.576 tokens tinha o contexto cortado em
+     * 28.768, e a conversa era a primeira a sair (23/12/2026: 6 de 1.100 montagens, histórico enviado de 0 a 143 tokens).
+     * Janela menor ou igual: o padrão, como sempre — com a reserva fixa de 4.000, uma janela de 8.192 deixaria 4.192 de entrada
+     * e o corte tiraria o histórico que a compactação acabou de garantir (ADR-051, S514-9); quem guarda a janela pequena é o
+     * AgentLoop (`capacidadeDeContexto`).
+     */
+    private tetoTotal(janela: JanelaMedida | undefined, caracteresDasFerramentas: number): { maxCtx?: number; reservedForResponse?: number } {
+        if (!janela) return {};
+        const { maxCtx, reservedForResponse } = { ...DEFAULT_BUDGET, ...this.budgetConfig };
+        const entrada = Math.floor(janela.tokens * PARTE_DE_ENTRADA_DA_JANELA) - Math.ceil(caracteresDasFerramentas / 3);
+        return entrada > maxCtx - reservedForResponse ? { maxCtx: janela.tokens, reservedForResponse: janela.tokens - entrada } : {};
+    }
+
+    /**
      * Build the complete context for an LLM call using ContextBudget.
      * 
      * Each context source is a SEPARATE system message — no concatenation.
@@ -68,7 +85,7 @@ export class SessionContext {
     async buildLLMMessages(
         key: SessionKey,
         systemPrompt: string,
-        currentMessage: string,
+        currentMessage: MensagemAtual,
         skillsBlock?: string,
         contextTier?: import('../loop/ContextBuilder').ContextTier,
         channelMetadata?: Record<string, unknown>,
@@ -76,17 +93,16 @@ export class SessionContext {
         janelaDoModelo?: JanelaMedida,
         /** ADR-059: a lista de títulos das skills (montada pelo AgentLoop, que tem o SkillLoader); vai fixa no começo. */
         indiceDeSkills?: string,
+        /** O tamanho das definições das ferramentas, que vão em toda chamada junto com as mensagens. */
+        caracteresDasFerramentas = 0,
     ): Promise<SessionContextResult> {
         // ADR-051 — o histórico literal do turno: 25% da janela medida (teto e piso no .env). O que passa disso vai para o
         // resumo ANTES de montar o contexto, com a mesma conta do histórico, então nada fica entre os dois.
         const orcamento = orcamentoDoHistorico(janelaDoModelo);
         const compactacao = await this.sessionManager.compactarParaCaber(key, orcamento);
-        // Só o histórico muda; o teto total do ContextBudget fica o de sempre (num_ctx). Com `maxCtx` = janela medida e a
-        // reserva fixa de 4.000 da resposta, uma janela de 8.192 deixava 4.192 de entrada e o ajuste por prioridade cortava
-        // justamente o histórico que a compactação acabou de garantir. A janela real é guardada no AgentLoop
-        // (capacidadeDeContexto), que já a mede.
         const budget = new ContextBudget({
             ...this.budgetConfig,
+            ...this.tetoTotal(janelaDoModelo, caracteresDasFerramentas),
             historyMaxTokens: orcamento.tokens,
             maxHistoryMessages: undefined,
         });
@@ -150,7 +166,7 @@ export class SessionContext {
         // o sinal ao LLM na geração da resposta final.
         const quotedText = channelMetadata?.quotedText as string | undefined;
         if (quotedText) {
-            stateBlock += `\n\n[MENSAGEM RESPONDIDA]\nO usuário respondeu diretamente a esta mensagem sua (recurso de reply do Telegram):\n"${quotedText.slice(0, 500)}"\nUse isso para entender a que "isso"/"aquilo"/referências vagas na mensagem atual se referem.`;
+            stateBlock += `\n\n[MENSAGEM RESPONDIDA]\nO usuário respondeu diretamente a esta mensagem sua (recurso de reply do Telegram):\n"${mensagemNoLimite(quotedText, 500)}"\nUse isso para entender a que "isso"/"aquilo"/referências vagas na mensagem atual se referem.`;
         }
 
         // ADR-048: pedido falado → a regra da resposta para o ouvido. Também depois da classificação, como o quotedText: só

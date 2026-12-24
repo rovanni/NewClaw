@@ -17,6 +17,7 @@ import { resolvePath, semPrefixoDoWorkspace } from '../utils/crossPlatform';
 import { extractVerifiedArtifacts } from '../loop/planning/artifactContract';
 import { amostradorDaPlataforma, AmostraDeAtividade } from './atividadeDoProcesso';
 import { sinalDoTurno, aguardarComandos } from '../shared/turnCancellation';
+import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import { registroDeProcessos, ProcessoRegistrado } from './registroDeProcessos';
 import { fatosDoAmbiente, shellsDisponiveis, decodificarSaidaDoConsole, type ShellDeclaravel } from '../shared/ambienteDeExecucao';
 
@@ -24,6 +25,19 @@ const log = createLogger('ExecCommandTool');
 
 /** Teto da saída guardada de um comando (o mesmo `maxBuffer` padrão que o `exec` usava). */
 const MAX_SAIDA_BYTES = 1024 * 1024;
+
+/** Quanto da saída de um comando vai ao agente. Acima disso ficam o começo e o fim (onde vêm o erro e o código de saída), com o corte declarado. */
+const MAX_SAIDA_CHARS = 16_000;
+
+function saidaParaOAgente(saida: string): string {
+    if (saida.length > MAX_SAIDA_CHARS) log.info(`[SAIDA-CORTADA] tool=exec_command limite=${MAX_SAIDA_CHARS} original=${saida.length}`);
+    return mensagemNoLimite(saida, MAX_SAIDA_CHARS);
+}
+
+/** O fim da saída de um comando que não terminou, dizendo quanto ficou de fora. */
+function finalDaSaida(rotulo: string, saida: string, max: number): string {
+    return `${rotulo} (final${saida.length > max ? `: os últimos ${max} de ${saida.length} caracteres` : ''}):\n${saida.slice(-max)}`;
+}
 
 /**
  * Segundos SEM NENHUM sinal (saída, CPU, disco/rede) até o comando ser considerado parado (ADR-023, escolha da operadora em
@@ -825,9 +839,7 @@ export class ExecCommandTool implements ToolExecutor {
                     const saida = saidaAteAgora().trim();
                     reject(Object.assign(new Error(fato), {
                         ...extra,
-                        combinedOutput: saida ? `${fato}
-Saída até a interrupção (final):
-${saida.slice(-12000)}` : fato,
+                        combinedOutput: saida ? `${fato}\n${finalDaSaida('Saída até a interrupção', saida, 12_000)}` : fato,
                     }));
                 };
                 const fatoDoPrazo = () => `[interrompido pelo NewClaw: o comando passou do limite de ${timeout} ms do exec_command ` +
@@ -957,12 +969,12 @@ ${saida.slice(-12000)}` : fato,
 
             return {
                 success: true,
-                output: output.trim().slice(0, 16000),
+                output: saidaParaOAgente(output.trim()),
                 ...(artifactPaths.length > 0 ? { artifactPaths } : {}),
             };
         } catch (err) {
             const e = err as NodeJS.ErrnoException & { combinedOutput?: string; exitCode?: number; prazoEsgotado?: true };
-            const msg = (e.combinedOutput || errorMessage(err)).slice(0, 16000);
+            const msg = saidaParaOAgente(e.combinedOutput || errorMessage(err));
             return {
                 success: false, output: msg, error: msg,
                 ...(e.exitCode !== undefined ? { exitCode: e.exitCode } : {}),
@@ -1004,7 +1016,7 @@ function estadoDoProcesso(reg: ProcessoRegistrado, situacao: string): ToolResult
         `acompanhar=${reg.numero} e acao="consultar" | "aguardar" | "encerrar".]`;
     return {
         success: true,
-        output: saida ? `${fato}\nSaída até agora (final):\n${saida.slice(-8000)}` : fato,
+        output: saida ? `${fato}\n${finalDaSaida('Saída até agora', saida, 8000)}` : fato,
         processoEmAndamento: reg.numero,
     };
 }

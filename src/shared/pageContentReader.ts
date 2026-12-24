@@ -27,6 +27,7 @@
  */
 
 import { decodeHtmlEntities } from './htmlEntities';
+import { cortarDeclarando, declaracaoDeCorte, truncateToChars } from './orcamentoDeTexto';
 
 export interface ExtractedPageContent {
     title: string;
@@ -111,7 +112,12 @@ export function extractStaticContent(html: string, options: StaticExtractionOpti
         .filter(line => line.length >= options.minLineLength)
         .filter(line => !isBoilerplateLine(line));
 
-    return lines.slice(0, options.maxLines).join('\n').slice(0, options.maxChars);
+    // O que passa de `maxLines` ou `maxChars` sai com o corte declarado e o tamanho do texto inteiro da página.
+    const total = lines.join('\n').length;
+    const mostrado = lines.slice(0, options.maxLines).join('\n');
+    if (mostrado.length === total) return truncateToChars(mostrado, options.maxChars);
+    const comDeclaracao = mostrado + declaracaoDeCorte(mostrado.length, total);
+    return comDeclaracao.length <= options.maxChars ? comDeclaracao : cortarDeclarando(mostrado, options.maxChars, total);
 }
 
 /** Busca a URL e devolve o HTML bruto — `null` para qualquer falha estrutural (rede, status não-OK,
@@ -136,9 +142,10 @@ export async function fetchPageHtml(url: string, timeoutMs: number = DEFAULT_FET
  * Jina AI Reader — mecanismo de AQUISIÇÃO alternativo (renderiza JS), não uma "opção melhor" que
  * a estática. Só deve ser chamado quando a extração estática já foi tentada e é estruturalmente
  * indisponível (vazia). Devolve o texto bruto (com as linhas de metadado "Title:"/"URL:"/
- * "Published Time:" que o chamador pode querer separar do corpo) ou `null` se também vazio.
+ * "Published Time:" que o chamador pode querer separar do corpo) ou `null` se também vazio. Inteiro: quem corta é o chamador,
+ * depois de separar os metadados, para declarar o tamanho certo.
  */
-export async function fetchViaJina(url: string, maxChars: number = DEFAULT_MAX_CHARS): Promise<string | null> {
+export async function fetchViaJina(url: string): Promise<string | null> {
     try {
         const resp = await fetch(`https://r.jina.ai/${url}`, {
             headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'text/plain, text/markdown' },
@@ -146,7 +153,7 @@ export async function fetchViaJina(url: string, maxChars: number = DEFAULT_MAX_C
         });
         if (!resp.ok) return null;
         const text = (await resp.text()).trim();
-        return text.length > 0 ? text.slice(0, maxChars) : null;
+        return text.length > 0 ? text : null;
     } catch {
         return null;
     }
@@ -171,10 +178,10 @@ export async function readPageContent(
         }
     }
 
-    const jina = await fetchViaJina(url, maxChars);
+    const jina = await fetchViaJina(url);
     if (jina) {
         const titleMatch = jina.match(/^Title:\s*(.+)$/m);
-        const content = jina.replace(/^(Title|URL|Published Time):.*$/gm, '').trim().slice(0, maxChars);
+        const content = truncateToChars(jina.replace(/^(Title|URL|Published Time):.*$/gm, '').trim(), maxChars);
         if (content.length > 0) {
             return { title: titleMatch?.[1]?.trim() || '', content };
         }

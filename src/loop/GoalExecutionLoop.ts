@@ -3297,25 +3297,17 @@ export class GoalExecutionLoop {
             evidenceDirective,
             respostaDirective,
         ].join('');
-        const orcamentoRestanteParaContexto = Math.max(0, teto.chars - stepHeader.length);
-        const cognitiveBlock = this.buildIncrementalExecutionContext(
-            goal,
-            step,
-            state,
-            orcamentoRestanteParaContexto,
-            teto.origem,
-        );
-        const stepPromptSemResultados = cognitiveBlock ? `${stepHeader}\n${cognitiveBlock}` : stepHeader;
-        // Campanha 09/10/2026: os resultados INTEIROS dos passos anteriores e os passos que ainda virão. Antes, esta
-        // etapa via 150–200 chars de cada resultado e refazia as consultas (goal de 08/10: "Top 10 losers" 2×,
-        // Bitcoin de novo, memória gravada aqui e de novo no passo seguinte do plano).
-        const secaoDoPlano = GoalExecutionLoop.secaoDoPlanoParaEtapa(
-            goal,
-            step,
-            state,
-            Math.max(0, teto.chars - stepPromptSemResultados.length),
-        );
-        const stepPrompt = stepPromptSemResultados + secaoDoPlano;
+        const montarPedido = (chars: number, origem: string): string => {
+            const cognitiveBlock = this.buildIncrementalExecutionContext(goal, step, state, Math.max(0, chars - stepHeader.length), origem);
+            const semResultados = cognitiveBlock ? `${stepHeader}\n${cognitiveBlock}` : stepHeader;
+            // Campanha 09/10/2026: os resultados INTEIROS dos passos anteriores e os passos que ainda virão. Antes, esta
+            // etapa via 150–200 chars de cada resultado e refazia as consultas (goal de 08/10: "Top 10 losers" 2×,
+            // Bitcoin de novo, memória gravada aqui e de novo no passo seguinte do plano).
+            return semResultados + GoalExecutionLoop.secaoDoPlanoParaEtapa(goal, step, state, Math.max(0, chars - semResultados.length));
+        };
+        // Este texto vai ao roteador e aos juízes, que julgam o pedido sem o resto do contexto do agente. O agente recebe o pedido
+        // remontado (`pedidoNoTamanho`), no espaço que sobra na janela do modelo do turno depois das instruções e ferramentas.
+        const stepPrompt = montarPedido(teto.chars, teto.origem);
         const { channel: goalCh, userId: sessionUserId } = parseSessionKey(goal.sessionKey);
         const stepSessionKey = { channel: goalCh || 'unknown', userId: sessionUserId || goal.conversationId };
         this.sessionManager?.resetTurnToolCounts(stepSessionKey);
@@ -3366,6 +3358,7 @@ export class GoalExecutionLoop {
             // ADR-059, incremento 4: o texto das skills que o plano escolheu vai neste passo, sem nova escolha.
             skillsDoObjetivo: this.goalStore.getById(goal.id)?.skillsDoPlano ?? goal.skillsDoPlano ?? [],
             acoesJaAprovadas: GoalExecutionLoop.acoesJaAprovadasNaEtapa(this.goalStore.getById(goal.id) ?? goal, step.id),
+            pedidoNoTamanho: montarPedido,
             priorStepEvidence,
             deliveryTracking: {
                 deferSendDocument: (args) => {

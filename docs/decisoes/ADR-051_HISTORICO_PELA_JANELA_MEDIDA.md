@@ -67,6 +67,7 @@ Todos os números ficam no `.env` (`HISTORICO_FRACAO`, `HISTORICO_MAX_TOKENS`, `
 - O teto total do `ContextBudget` continua o de sempre (num_ctx), não a janela medida: com a reserva fixa de 4.000 para a
   resposta, uma janela de 8.192 deixava 4.192 de entrada e o ajuste por prioridade cortava o histórico que a compactação
   acabara de garantir (achado da revisão; S514-9). A janela real segue guardada no `AgentLoop` (`capacidadeDeContexto`).
+  **Revisto em 23/12/2026** para janelas maiores que o num_ctx — ver a segunda revisão, no fim.
 - O resumo é pedido ao modelo padrão (`ContextCompressor`), cuja janela pode ser menor que a do modelo do turno: cada parte
   cabe no orçamento das duas janelas (S514-8). Sem LLM, o resumo determinístico encadeado tem teto que corta o mais antigo,
   declarado (S514-10).
@@ -91,3 +92,42 @@ A operadora temeu que 16.000 tokens de histórico multiplicassem o consumo na nu
 investigação (`docs/analises-arquiteturais/EFICIENCIA_DE_CONTEXTO_E_CACHE_DE_PREFIXO.md`, PR da ADR-052) mostrou que o custo
 real depende do cache de prefixo do provedor, que o NewClaw ainda não mede. Decisão: padrão `HISTORICO_MAX_TOKENS=4000` até a
 ADR-052 estabelecer a linha de base; o teto volta a ser discutido com os números dela. O mecanismo não muda — só o padrão.
+
+## Revisão (23/12/2026) — uma medida só para montar a etapa, cortar o contexto e parar o agente
+
+Dois defeitos com a mesma causa: tetos que não se falavam.
+
+1. **Janela pequena.** `GoalExecutionLoop` montava o pedido da etapa até a capacidade inteira do `MODEL_CHAT`, e
+   `AgentLoop.checkContextGrowthGuard` encerra o trabalho ao passar da mesma capacidade. Com 32.768 tokens (73.728 caracteres),
+   as instruções, a lista de skills e a conversa iam por cima: a etapa com muitos resultados anteriores já começava acima do
+   limite e parava depois da primeira ferramenta. Achado lendo o código e reproduzido no S559; não foi visto nos logs.
+2. **Janela grande.** O teto total do `ContextBudget` era sempre o num_ctx − 4.000 = 28.768 tokens, também para um modelo de
+   nuvem com 1.048.576. Num objetivo longo de 23/12/2026, 6 de 1.100 montagens passaram do teto (30.606 a 33.833 tokens) e o
+   histórico enviado caiu para entre 0 e 143 tokens.
+
+Decisão:
+
+- O pedido da etapa é montado por último (`ChannelContext.pedidoNoTamanho`), quando o agente já sabe o modelo do turno e quanto
+  o resto ocupa. Recebe a capacidade medida, menos o ocupado, menos um terço para o trabalho da etapa — o mesmo terço de
+  `AgentLoop.textoJuntoDaChamada`. O que não cabe sai só dos resultados anteriores, com o corte declarado.
+- A conta inclui tudo o que vai na chamada: mensagens, argumentos das chamadas de ferramenta e definições das ferramentas. Vale
+  para o espaço da etapa, para o limite que encerra o trabalho e para o teto total.
+- Janela medida maior que o padrão: o teto total é a parte de entrada dela (75%), menos as ferramentas. Janela até o num_ctx, ou
+  não medida: o padrão de sempre (S514-9).
+
+Alternativas recusadas: um gerenciador de contexto novo (os componentes já existiam; o defeito era cada um medir de um jeito);
+reserva configurável (sem medição que a justifique); contar com o tokenizador de cada modelo (a conta de 3 caracteres por token já
+é conservadora, e o Ollama informa os tokens reais de cada chamada, que é melhor fonte se isso for preciso).
+
+Fica para depois: quando o contexto enche no meio do trabalho, o agente ainda é mandado responder com o que tem.
+
+Junto veio a auditoria dos cortes: `exec_command`, `ssh_exec`, `read_document`, a leitura de páginas (`web_search`,
+`web_navigate`), as listas de links e de elementos e o começo dos itens de memória eram cortados sem dizer. Agora declaram quanto
+foi mostrado e o tamanho original; na saída de comando ficam o começo e o fim, onde vêm o erro e o código de saída. O registro do
+objetivo continua guardando só um trecho da saída das ferramentas, o que os prompts já declaram.
+
+Verificado com um modelo local real de 32.768 tokens: uma etapa que lê três arquivos e soma os totais, com 201.397 caracteres
+de resultados anteriores. Antes: começava com 78.725 caracteres, foi encerrada depois do segundo arquivo e não deu a soma. Agora:
+começa com cerca de 48 mil, lê os três e responde certo. É uma rodada de cada versão.
+
+Cobertura: S559.

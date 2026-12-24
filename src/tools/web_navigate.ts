@@ -9,6 +9,7 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
+import { truncateToChars } from '../shared/orcamentoDeTexto';
 import { errorMessage } from '../shared/errors';
 import { decodeHtmlEntities } from '../shared/htmlEntities';
 import { WebSearchTool } from './web_search';
@@ -131,7 +132,8 @@ export class WebNavigateTool implements ToolExecutor {
         const html = await this.fetchHtml(validatedUrl);
         const title = extractPageTitle(html) || validatedUrl;
         const browserDump = await this.getTextView(validatedUrl, html, Math.floor(maxChars * 0.7));
-        const links = this.extractLinks(html, validatedUrl).slice(0, 12);
+        const todosOsLinks = this.extractLinks(html, validatedUrl);
+        const links = todosOsLinks.slice(0, 12);
 
         const lines: string[] = [];
         lines.push(`Pagina aberta: ${title}`);
@@ -143,7 +145,7 @@ export class WebNavigateTool implements ToolExecutor {
         lines.push('');
 
         if (links.length > 0) {
-            lines.push('Links detectados na pagina:');
+            lines.push(`Links detectados na pagina${todosOsLinks.length > links.length ? ` (os primeiros ${links.length} de ${todosOsLinks.length})` : ''}:`);
             links.forEach((link, index) => {
                 lines.push(`${index + 1}. ${link.text}`);
                 lines.push(`URL: ${link.url}`);
@@ -163,7 +165,7 @@ export class WebNavigateTool implements ToolExecutor {
 
         if (!selected) {
             const available = links.slice(0, 8).map(link => `- ${link.text} -> ${link.url}`).join('\n');
-            throw new Error(`Link nao encontrado para "${linkText}". Links disponiveis:\n${available || '- nenhum link detectado'}`);
+            throw new Error(`Link nao encontrado para "${linkText}". Links disponiveis${links.length > 8 ? ` (os primeiros 8 de ${links.length})` : ''}:\n${available || '- nenhum link detectado'}`);
         }
 
         const opened = await this.openUrl(selected.url, maxChars);
@@ -192,9 +194,9 @@ export class WebNavigateTool implements ToolExecutor {
             return { mode: 'html-fallback', content: staticContent };
         }
 
-        const jinaRaw = await fetchPageViaJina(url, maxChars);
+        const jinaRaw = await fetchPageViaJina(url);
         if (jinaRaw) {
-            const content = jinaRaw.replace(/^(Title|URL|Published Time):.*$/gm, '').trim();
+            const content = truncateToChars(jinaRaw.replace(/^(Title|URL|Published Time):.*$/gm, '').trim(), maxChars);
             if (content.length > 0) {
                 return { mode: 'html-fallback', content: `[jina-reader]\n${content}` };
             }
@@ -310,8 +312,7 @@ export class WebNavigateTool implements ToolExecutor {
 
 
     private limitOutput(text: string, maxChars: number): string {
-        if (text.length <= maxChars) return text;
-        return `${text.slice(0, maxChars)}\n\n[... conteudo truncado]`;
+        return truncateToChars(text, maxChars);
     }
 
     private describeMode(result: BrowserDumpResult): string {

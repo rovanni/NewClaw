@@ -286,6 +286,12 @@ export interface ChannelContext {
      * (VPS, 10/12/2026 19:18: vídeo pronto perdido). Ausente: turno sem registro (teste, agendador).
      */
     registroDoTurno?: { arquivoPronto(caminho: string): void; arquivoEntregue(caminho: string): void };
+    /**
+     * Etapa de objetivo: remonta o pedido para caber em `caracteres`, cortando (com aviso) só os resultados anteriores. O AgentLoop
+     * chama depois de saber o modelo do turno e quanto o resto do contexto ocupa. Sem isto a etapa era montada até o limite
+     * em que o agente para, sem contar as instruções, as ferramentas e a conversa. Ausente: vale o texto do pedido como veio.
+     */
+    pedidoNoTamanho?: (caracteres: number, origem: string) => string;
 }
 
 export interface AgentLoopConfig {

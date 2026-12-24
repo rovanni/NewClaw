@@ -4693,32 +4693,49 @@ export class AgentLoop {
         // 15/10/2026: 108.294 tokens processados com num_ctx=32768). Sem medição: o num_ctx, como sempre. Medida ANTES do
         // contexto: o orçamento do histórico vem dela (ADR-051).
         const janela = await this.providerFactory.janelaMedida?.(chatProfile.model, chatProfile.provider).catch(() => undefined);
+        const capacidadeDeContexto = janela ? caracteresQueCabem(janela.tokens) : AgentLoop.contextCapacityChars();
+        const origemDaCapacidade = janela?.origem ?? 'padrão (num_ctx)';
+        // Tudo o que vai em cada chamada: as mensagens, os argumentos das chamadas de ferramenta e as definições das ferramentas.
+        // A lista é lida na hora: `carregar_ferramenta` acrescenta ferramentas no meio do turno.
+        const tamanho = (defs: ToolDefinition[]) => defs.reduce((s, d) => s + JSON.stringify(d).length, 0);
+        const ferramentasChars = tamanho(toolDefs);
+        const pedidoNoTamanho = channelContext?.pedidoNoTamanho;
+        const pedido = pedidoNoTamanho
+            ? (outrosBlocos: number) => {
+                const espaco = AgentLoop.espacoDoPedido(capacidadeDeContexto, outrosBlocos + ferramentasChars);
+                const texto = pedidoNoTamanho(espaco, origemDaCapacidade);
+                log.info(`[ORCAMENTO-ETAPA] model=${chatProfile.model || '(padrão)'} capacidade=${capacidadeDeContexto} outros_blocos=${outrosBlocos} ` +
+                    `ferramentas=${ferramentasChars} espaco=${espaco} pedido=${texto.length} (antes de medir: ${userText.length})`);
+                return texto;
+            }
+            : userText;
         const { messages: sessionMessages } = await this.sessionContext.buildLLMMessages(
             sessionKey,
             buildMasterPrompt(chatProfile.category),
-            userText,
+            pedido,
             skillContext,
             contextTier,
             channelContext?.metadata,
             janela,
             indiceDeSkillsDoTurno,
+            ferramentasChars,
         );
         const loopMessages = sessionMessages;
         // Context growth guard helpers — defined here so loopMessages is in scope.
-        const getContextChars = () => loopMessages.reduce((s, m) => s + (m.content?.length ?? 0), 0);
+        const mensagensChars = () => loopMessages.reduce((s, m) => s + (m.content?.length ?? 0) + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0), 0);
+        const getContextChars = () => mensagensChars() + tamanho(toolDefs);
         const initialContextChars = getContextChars();
-        const capacidadeDeContexto = janela ? caracteresQueCabem(janela.tokens) : AgentLoop.contextCapacityChars();
-        log.info(`[${this.ts()}] [CONTEXT-CAPACITY] model=${chatProfile.model || '(padrão)'} capacidade=${capacidadeDeContexto} chars origem=${janela?.origem ?? 'padrão (num_ctx)'}`);
+        log.info(`[${this.ts()}] [CONTEXT-CAPACITY] model=${chatProfile.model || '(padrão)'} capacidade=${capacidadeDeContexto} chars inicial=${initialContextChars} origem=${origemDaCapacidade}`);
         // ADR-021, critério da árvore (Fase 4, item 5), MEDIDO a cada turno: ela compensa quando o catálogo plano (mandado em toda
         // chamada) passa do tamanho de uma chamada — o custo de uma volta extra para abrir uma categoria. Os dois lados medidos aqui.
-        const tamanho = (defs: ToolDefinition[]) => defs.reduce((s, d) => s + JSON.stringify(d).length, 0);
+        const mensagensIniciais = mensagensChars();
         const catalogo = toolDefs.filter(d => d.name === AgentLoop.CARREGAR_FERRAMENTA);
         const completas = toolDefs.filter(d => d.name !== AgentLoop.CARREGAR_FERRAMENTA);
         const catalogoChars = tamanho(catalogo);
         log.info(
             `[${this.ts()}] [TOOLS-CATALOGO] completas=${completas.length} completas_chars=${tamanho(completas)} ` +
-            `fora_da_lista=${this.tools.size - completas.length} catalogo_chars=${catalogoChars} contexto_chars=${initialContextChars} ` +
-            `arvore_compensaria=${catalogoChars > initialContextChars}`
+            `fora_da_lista=${this.tools.size - completas.length} catalogo_chars=${catalogoChars} contexto_chars=${mensagensIniciais} ` +
+            `arvore_compensaria=${catalogoChars > mensagensIniciais}`
         );
 
         // ── DecisionContext ─────────────────────────────────────────────────
@@ -4813,6 +4830,16 @@ export class AgentLoop {
         const parsed = parseInt(process.env.OLLAMA_NUM_CTX || '32768', 10);
         const numCtx = Number.isFinite(parsed) && parsed > 0 ? parsed : 32768;
         return caracteresQueCabem(numCtx);   // a mesma conversão do teto do juiz (3 chars/token, 25% para a saída)
+    }
+
+    /**
+     * Quantos caracteres o pedido de uma etapa pode ocupar: a capacidade medida, menos o que já está ocupado, menos um terço
+     * para o trabalho da etapa (os resultados das ferramentas dela, antes de `checkContextGrowthGuard` mandar parar) — o mesmo
+     * terço de `textoJuntoDaChamada`. Com o resto do contexto grande demais, o pedido ainda recebe um terço.
+     */
+    static espacoDoPedido(capacidade: number, ocupado: number): number {
+        const terco = Math.floor(capacidade / 3);
+        return Math.max(terco, capacidade - ocupado - terco);
     }
 
     private checkContextGrowthGuard(
