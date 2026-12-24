@@ -26,7 +26,7 @@ import { GOAL_LIMITS } from '../../loop/GoalLimits';
 import { GoalOrchestrator } from '../../loop/GoalOrchestrator';
 import { GoalStore } from '../../loop/GoalStore';
 import { WorkflowEngine } from '../../loop/WorkflowEngine';
-import { MENSAGEM_PEDIDO_FECHADO } from '../../loop/WorkflowTypes';
+import { MENSAGEM_PEDIDO_FECHADO, MENSAGEM_TAREFA_CANCELADA } from '../../loop/WorkflowTypes';
 import { MemoryManager } from '../../memory/MemoryManager';
 import { makeGoal } from './_fixtures/goalLoopHarness';
 
@@ -237,6 +237,19 @@ async function main(): Promise<void> {
         durante = () => { c.orq.cancelarTurno('telegram', USUARIO); };
         await c.clicar();
         assert(await c.clicar() === MENSAGEM_PEDIDO_FECHADO && executadas === 1, 'cancelar durante a ação não reabre o pedido', executadas);
+
+        // A resposta escrita chega enquanto a ação aprovada pelo botão ainda roda.
+        for (const texto of ['cancela', 'cancela isso agora por favor']) {
+            c = montar();
+            durante = espera;
+            const [doBotao, daRecusa] = await Promise.all([c.clicar(), c.escrever(texto)]);
+            assert(daRecusa === MENSAGEM_TAREFA_CANCELADA && c.goalStore.getById(c.goal.id)!.status === 'abandoned' && doBotao !== 'objetivo retomado' && executadas === 1,
+                `"${texto}" durante a ação: o objetivo é encerrado e não continua depois dela`, { doBotao, daRecusa });
+        }
+        c = montar();
+        durante = espera;
+        const [, nova] = await Promise.all([c.clicar(), c.escrever('faz um resumo da reunião de ontem')]);
+        assert(nova === 'classificada: faz um resumo da reunião de ontem' && executadas === 1, 'pedido novo durante a ação: é classificado, não vai direto ao agente', nova);
     }
 
     console.log('\n=== S565-6 — queda e reinício ===');

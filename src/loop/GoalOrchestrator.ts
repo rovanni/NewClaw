@@ -44,7 +44,7 @@ import { MODALIDADE_FALA, pedidoFalado } from '../channels/ChannelAdapter';
 import type { SessionManager } from '../session/SessionManager';
 import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory';
 import type { WorkflowEngine } from './WorkflowEngine';
-import { falhaDaAcaoAprovada, MENSAGEM_PEDIDO_FECHADO, soRespondeAoPedido, type AcaoAprovada } from './WorkflowTypes';
+import { falhaDaAcaoAprovada, MENSAGEM_PEDIDO_FECHADO, MENSAGEM_TAREFA_CANCELADA, soRespondeAoPedido, type AcaoAprovada } from './WorkflowTypes';
 
 const log = createLogger('GoalOrchestrator');
 
@@ -350,11 +350,18 @@ export class GoalOrchestrator {
                     }
                     log.warn(`[GoalOrchestrator] [AUTH-DETECTED] workflowEngine.resume=null txn=${txnId} — pedido não está mais aberto`);
                     this.agentLoop.esquecerAutorizacao(txnId);
+                    // O objetivo ainda está aberto (a ação aprovada pode estar rodando agora): a recusa vale para ele.
+                    if (decision === 'rejected') {
+                        const { channel, userId: dono } = parseSessionKey(activeGoal.sessionKey);
+                        this.cancelActiveGoal(channel, dono);
+                        return MENSAGEM_TAREFA_CANCELADA;
+                    }
                     if (soRespondeAoPedido(message)) return MENSAGEM_PEDIDO_FECHADO;
+                    // Só começa como um "sim": é uma mensagem nova, classificada abaixo como qualquer outra.
                 } else {
                     log.info(`[GoalOrchestrator] [AUTH-DETECTED] workflowEngine not set — delegating to AgentLoop`);
+                    return this.entregarAoAgente(signal, conversationId, message, userId, context);
                 }
-                return this.entregarAoAgente(signal, conversationId, message, userId, context);
             }
         }
 

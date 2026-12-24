@@ -338,7 +338,8 @@ objetivo vencido só é encerrado quando chega alguma mensagem: sem ela, o cliqu
 - A aprovação é de uso único; a ação, não. Se ela falhar, o agente pode propor outra, com novo pedido.
 - O aviso do botão antigo fala só daquela resposta ("não executou nada"): depois de uma queda, a ação pode ter rodado em parte.
 - Um "sim" de até duas palavras recebe o mesmo aviso. Uma mensagem maior que começa igual ("faz um resumo…") segue como nova.
+- Um "não" ou "cancela" escrito enquanto a ação aprovada roda encerra o objetivo. A ação em curso pode terminar; o resto não é feito.
 - Se outra mensagem já encerrou o objetivo vencido, um "sim" posterior é uma mensagem comum: não há mais pedido a que responder.
 - Pedidos gravados com validade de 30 dias passam ao prazo atual na primeira partida.
 
-**Cobertura:** `S565` (57 asserções; 26 mutações, todas reprovadas pelo teste).
+**Cobertura:** `S565` (60 asserções; 29 mutações, todas reprovadas pelo teste).
