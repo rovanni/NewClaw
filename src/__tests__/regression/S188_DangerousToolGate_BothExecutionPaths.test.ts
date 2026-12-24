@@ -82,9 +82,11 @@ async function main() {
                 // o segundo pedaço age, qualquer que seja o separador
                 'cat a.txt | tee b.txt', 'cat a.txt | python x.py', 'marp --version || npm install -g x', 'ls & del a.txt', 'ls\nrm a.txt', 'ls && mkdir x', 'cd /tmp && rm a.txt',
                 // comando dentro do comando
-                'cat $(rm a.txt)', 'echo "$(rm a.txt)"', 'echo `rm a.txt`', 'echo (Remove-Item a.txt)', 'cat <(rm a.txt)',
+                'cat $(rm a.txt)', 'echo "$(rm a.txt)"', 'echo `rm a.txt`', 'echo (Remove-Item a.txt)', 'cat <(rm a.txt)', 'ls | where { Remove-Item $_ }', 'ls | sort {rm a.txt}',
+                // script pela entrada: `-v` aqui não é consulta de versão
+                'cat x.sh | bash -v', 'cat x.sh |& bash -v', 'cat x.sh |\nbash -v',
                 // o próprio comando age, conforme os argumentos
-                'find . -name x -delete', 'find . "-delete"', "find . -d'elete'", "find . -name '*.xml' -exec sed -i s/a/b/ {} +", 'sort a.txt -o a.txt', 'sort --output=a.txt b.txt',
+                'find . -name x -delete', 'find . -exec rm a.txt \\;', 'find . "-delete"', "find . $'-delete'", "sort a.txt $'-o' a.txt", 'file -C -m magia', "find . -d'elete'", "find . -name '*.xml' -exec sed -i s/a/b/ {} +", 'sort a.txt -o a.txt', 'sort --output=a.txt b.txt',
                 'uniq a.txt b.txt', 'command rm a.txt', 'env rm a.txt', 'date -s 2020-01-01', 'date +%Y -s 2020-01-01', 'hostname outro',
                 // roda código
                 'node x.js', 'npm install x', 'npm run build', 'npx tsc', './ls', '/tmp/cat a.txt', 'node -v x.js',
@@ -94,12 +96,13 @@ async function main() {
             for (const cmd of [
                 'grep -rE "a|b" src', "grep -rnE 'a|b' src | head -5", "grep -c '</html>' a.html && echo '---'", 'ls x 2>/dev/null || echo "não achei"', 'ls 2>&1 | tail -5', 'type a.txt 2>nul',
                 'find . -name "*.md" -type f | sort | uniq -c', 'cat a.txt | wc -l', 'node -v && npm -v', 'npm ls --depth=0', 'command -v git', 'env', 'date', "date '+%Y-%m-%d %H:%M'",
-                'hostname', '/usr/bin/cat a.txt', 'cd src && ls', 'Get-Command node',
+                'hostname', 'echo ${HOME}', 'grep -E "a{2}" a.txt', 'file a.txt', 'node -v || npm -v', '/usr/bin/cat a.txt', 'cd src && ls', 'Get-Command node',
             ]) assert(!pede(cmd), `SAFE (${so}): leitura passa sem autorização: ${JSON.stringify(cmd)}`);
         }
         // No `cmd` aspas simples são texto comum: o `&` dentro delas separa comandos. Nos outros shells, não.
         assert(pede("echo 'a & del x.txt'"), 'Windows sem shell declarado: roda no cmd, e o operador vale');
         assert(pede("echo 'a & del x.txt'", 'cmd') && !pede("echo 'a & rm x.txt'", 'bash'), 'o shell declarado decide se aspas simples protegem');
+        assert(pede("echo 'a & del x.txt'", ' CMD ') && pede("echo 'a & del x.txt'", '  '), 'shell escrito de outro jeito: a mesma leitura de quem executa');
         assert(pede('echo ^" & del x.txt & echo ^"'), 'cmd: `^"` não abre aspas');
         Object.defineProperty(process, 'platform', { ...plataforma, value: 'linux' });
         assert(!pede("echo 'a & rm x.txt'"), 'Linux: aspas simples protegem');

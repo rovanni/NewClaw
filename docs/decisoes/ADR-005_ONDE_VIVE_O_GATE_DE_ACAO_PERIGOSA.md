@@ -355,9 +355,10 @@ usados nas duas instalações passavam do mesmo jeito `find … -exec sed -i`, `
 
 - cada pedaço, separado por `;`, `|`, `&` ou quebra de linha, começa com um comando de leitura;
 - nada vai para arquivo (`2>&1`, `/dev/null`, `nul` e `$null` não são arquivo);
-- não há comando dentro do comando (`$( )`, crase, `( )`);
-- `find`, `sort`, `date`, `env`, `command`, `hostname`, `uniq` e `npm` dependem dos argumentos;
-- `node` e `npx` rodam código e saíram da lista. A consulta de versão ou de ajuda de qualquer programa continua livre;
+- não há comando dentro do comando (`$( )`, crase, `( )`, `{ }`);
+- `find`, `file`, `sort`, `date`, `env`, `command`, `hostname`, `uniq` e `npm` dependem dos argumentos;
+- `node` e `npx` rodam código e saíram da lista. A consulta de versão ou de ajuda de qualquer programa continua livre, menos depois
+  de um `|`: `cat x.sh | bash -v` roda o script;
 - `./ls` é um arquivo qualquer com nome conhecido: caminho completo só vale nas pastas do sistema.
 
 O operador entre aspas é texto (`grep "a|b"`), conforme o shell em que o comando roda. Quando não dá para saber onde a aspa fecha,
@@ -372,4 +373,4 @@ um, os que passam a pedir gravam, instalam, rodam código ou têm comando dentro
 - O avaliador que confere a saída de um comando que age passa a ver também estes. Os de leitura continuam fora.
 - `marp` continua na lista, como decidido em 23/05/2026, embora grave o arquivo convertido.
 
-**Cobertura:** `S188` (40 mutações, todas reprovadas pelo teste) e `S555`.
+**Cobertura:** `S188` (52 mutações, todas reprovadas pelo teste) e `S555`.

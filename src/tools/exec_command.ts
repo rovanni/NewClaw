@@ -155,8 +155,8 @@ const COMMAND_SEPARATOR = /&&|\|\||;|\|/;
 /** Descarte de saída e junção de fluxos: os únicos redirecionamentos que não gravam arquivo. */
 const REDIRECIONAMENTO_SEM_ARQUIVO = /(?:\d|&|\*)?>>?\s*(?:&\d|\/dev\/null|\$null|nul)(?=$|[\s;|&])/gi;
 
-/** Crase, `$( )`, `<( )` e o `( )` do PowerShell rodam outro comando dentro dos argumentos. `\(` do `find` não. */
-const COMANDO_DENTRO_DO_COMANDO = /`|(?<!\\)\(/;
+/** Crase, `$( )`, `<( )` e os `( )` e `{ }` do PowerShell rodam outro comando dentro dos argumentos. `\(` do `find` e `${VAR}` não. */
+const COMANDO_DENTRO_DO_COMANDO = /`|(?<!\\)\(|(?<!\$)\{/;
 
 /** Onde não dá para saber, sem ser o próprio shell, em que ponto uma aspa abre ou fecha. */
 const ASPAS_INCERTAS = /\\["']|`|<#|[\u2018-\u201E]|[\r\n]/;
@@ -166,9 +166,10 @@ const ASPAS_INCERTAS = /\\["']|`|<#|[\u2018-\u201E]|[\r\n]/;
  * Windows quando a chamada não declara outro nem o comando vai para o PowerShell. Na dúvida nada some, e o operador pede autorização.
  */
 function semOperadorEntreAspas(cmd: string, shell: unknown): string {
-    const noCmd = shell ? shell === 'cmd' : process.platform === 'win32' && !needsPowerShellWrap(cmd);
+    const declarado = typeof shell === 'string' ? shell.trim().toLowerCase() : '';   // a mesma leitura de `execute`
+    const noCmd = declarado ? declarado === 'cmd' : process.platform === 'win32' && !needsPowerShellWrap(cmd);
     if (ASPAS_INCERTAS.test(cmd) || (noCmd && cmd.includes('^'))) return cmd;
-    return cmd.replace(noCmd ? /"[^"]*"/g : /"[^"]*"|'[^']*'/g, t => (t[0] === '"' && t.includes('$(') ? t : t.replace(/[|&;<>()]/g, '_')));
+    return cmd.replace(noCmd ? /"[^"]*"/g : /"[^"]*"|'[^']*'/g, t => (t[0] === '"' && t.includes('$(') ? t : t.replace(/[|&;<>(){}]/g, '_')));
 }
 
 const NOME_SO_LEITURA = new Set([
@@ -178,7 +179,7 @@ const NOME_SO_LEITURA = new Set([
     // no Linux: comportamento dependente de sistema operacional num projeto que roda nos
     // três. Achado ao mapear os despachantes de tool (05/08/2026).
     'where', 'where.exe', 'get-command',
-    'head', 'tail', 'grep', 'findstr', 'wc', 'cut', 'tr', 'stat', 'file',
+    'head', 'tail', 'grep', 'findstr', 'wc', 'cut', 'tr', 'stat',
     'printenv', 'df', 'du', 'ps', 'uname',
     'id', 'whoami', 'uptime', 'lsb_release', 'readlink',
     'marp',  // conversor de formato, não destrutivo
@@ -186,8 +187,9 @@ const NOME_SO_LEITURA = new Set([
 
 /** Só leem com parte dos argumentos: os outros apagam, gravam, mudam o sistema ou rodam outro programa. */
 const SO_LEITURA_CONFORME_OS_ARGUMENTOS: Record<string, RegExp> = {
-    find: /^(?!.*\s-(?:delete|exec|ok|fprint|fls))/s,
-    sort: /^(?!.*\s(?:-\S*o|--o|\/o))/is,
+    find: /^(?!.*\W-(?:delete|exec|ok|fprint|fls))/s,
+    file: /^(?!.*\W-(?:\w*C|-comp))/s,
+    sort: /^(?!.*(?:\W-\S*o|\s\/o))/is,
     uniq: /^(?:\s+-\S+)*$/,
     command: /^\s+-[vV]\s/,
     env: /^$/,
@@ -220,14 +222,15 @@ export function isReadOnlyExecCommand(toolName: string, args: Record<string, unk
     const semDescarte = semOperadorEntreAspas(cmd, args.shell).replace(REDIRECIONAMENTO_SEM_ARQUIVO, ' ');
     if (semDescarte.includes('>') || COMANDO_DENTRO_DO_COMANDO.test(semDescarte)) return false;
 
-    const pedacos = semDescarte.split(/[;|&\r\n]+/).map(s => s.trim()).filter(Boolean)
-        .filter(s => !/^cd(\s|$)/i.test(s));
-    return pedacos.length > 0 && pedacos.every(soLeitura);   // `cd` puro não entrega leitura nenhuma
+    const pedacos = semDescarte.replace(/\|[&\s]+/g, '|').split(/\|\||[;&\r\n]+/)
+        .flatMap(s => s.split('|').map((p, i) => ({ texto: p.trim(), recebeDeOutro: i > 0 })))
+        .filter(p => p.texto && !/^cd(\s|$)/i.test(p.texto));
+    return pedacos.length > 0 && pedacos.every(p => soLeitura(p.texto, p.recebeDeOutro));   // `cd` puro não entrega leitura nenhuma
 }
 
-function soLeitura(pedaco: string): boolean {
-    // Checagem de versão/ajuda é leitura-apenas, seja qual for o binário
-    if (/^\S+\s+(--version|-v|-V|--help|-h)$/.test(pedaco)) return true;
+function soLeitura(pedaco: string, recebeDeOutro: boolean): boolean {
+    // Checagem de versão/ajuda é leitura-apenas, seja qual for o binário. Depois de um `|`, não: `cat x.sh | bash -v` roda o script.
+    if (!recebeDeOutro && /^\S+\s+(--version|-v|-V|--help|-h)$/.test(pedaco)) return true;
     const palavra = pedaco.split(/\s/, 1)[0];
     const argumentos = pedaco.slice(palavra.length).replace(/["'\\]/g, '').trimEnd();   // `find . "-delete"` também apaga
     // Caminho completo só vale nas pastas do sistema (/usr/local/bin/marp): `./ls` é um arquivo qualquer com nome conhecido.
