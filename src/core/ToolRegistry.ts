@@ -151,7 +151,7 @@ const NOME_CURTO_DO_TIPO: Record<string, string> = {
 /**
  * O histórico mostra ao modelo a marca no lugar do valor sigiloso. Copiada para uma chamada nova, seria digitada na página.
  * O mesmo com o nome do segredo sem o marcador em volta: em 24/12/2026 um modelo digitou "senha_2" no campo da senha, duas vezes.
- * `comSegredos` recusa sempre, em qualquer caminho; por isso `requiresAuthorization` não pede aprovação de uma chamada assim.
+ * `comSegredos` recusa sempre, em qualquer caminho.
  */
 function recusaDoSigiloso(tool: Partial<ToolExecutor>, args: Record<string, unknown>): string | null {
     const comNome = tool.argumentosSigilosos?.find(n => ehNomeGeradoPeloCofre(args?.[n]));
@@ -439,13 +439,16 @@ export class ToolRegistryClass {
      * Decide por nome de tool, flag `dangerous` do registro, modo operacional, análise
      * estrutural do comando e a declaração da própria tool de que a chamada apaga dado do
      * usuário (ADR-028) — nunca por texto de interface ou mensagem traduzida.
+     *
+     * Chamada que o esquema recusa não pede (ADR-005 §11): ela não vai rodar, e o clique da pessoa seria por nada. `false`
+     * aqui não é licença para executar: todo despacho confere o esquema antes de `tool.execute()` e devolve o motivo.
      */
     requiresAuthorization(name: string, args: Record<string, unknown>): boolean {
+        const tool = this.tools.get(name)?.tool;
+        if (tool && validateToolArgs(tool as unknown as { parameters?: unknown }, args)) return false;
         // ADR-028: apagar dado do usuário pede confirmação em TODOS os modos — inclusive DEVELOPER/GOD, cujo
         // `auto_approve_exec` diz respeito a comandos, não à memória dela.
         if (this.confirmacaoDoDono(name, args)) return true;
-        const tool = this.tools.get(name)?.tool;
-        if (tool && recusaDoSigiloso(tool, args)) return false;   // não vai rodar: a recusa volta ao modelo sem incomodar a pessoa
         return this.isDangerous(name)
             && !isReadOnlyExecCommand(name, args)
             && !permissionRegistry.can('auto_approve_exec');

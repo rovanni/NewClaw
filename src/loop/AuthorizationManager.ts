@@ -33,6 +33,33 @@ export function textoOuLiteral(s: string): string {
     return CARACTERE_DE_FORMATACAO.test(s) ? literalNoMarkdown(s) : s;
 }
 
+/**
+ * Quanto do pedido se mostra, somados os argumentos. Com o resto do texto, cabe numa mensagem do Telegram (4096). Acima disso o
+ * corte é dito, com o tamanho verdadeiro.
+ */
+const LIMITE_DO_PEDIDO = 3000;
+
+/**
+ * Os argumentos como a ação vai recebê-los (ADR-005 §11). Antes o comando saía cortado em 70 caracteres e as outras ferramentas
+ * mostravam dois argumentos de 60: a pessoa aprovava o que não via. `semNome`: o argumento que dispensa o nome (o comando).
+ */
+function argumentosInteiros(args: Record<string, unknown>, semNome?: string): string[] {
+    let resta = LIMITE_DO_PEDIDO;
+    const nomes = Object.keys(args).filter(n => args[n] !== undefined).sort((a, b) => Number(b === semNome) - Number(a === semNome));
+    return nomes.map(nome => {
+        const valor = args[nome];
+        const texto = typeof valor === 'string' ? valor : JSON.stringify(valor);
+        const visto = texto.slice(0, resta);
+        resta -= visto.length;
+        const rotulo = nome === semNome ? '' : `${nome}: `;
+        const corte = visto.length < texto.length ? `_(só os primeiros ${visto.length} de ${texto.length} caracteres; a ação usa todos)_` : '';
+        // Várias linhas, crase ou texto longo (que o canal pode ter de dividir): bloco de código. Um espaço de largura zero entre
+        // crases vizinhas impede que o conteúdo feche o bloco.
+        if (/[\n`]/.test(visto) || visto.length > 400) return `${rotulo}\n\`\`\`\n${visto.replace(/`(?=`)/g, '`\u200b')}\n\`\`\`${corte ? `\n${corte}` : ''}`;
+        return [`${rotulo}${visto ? `\`${visto}\`` : texto === '' ? '(vazio)' : ''}`.trim(), corte].filter(Boolean).join(' ');
+    });
+}
+
 export interface PendingAction {
     toolName: string;
     arguments: Record<string, any>;
@@ -124,20 +151,11 @@ export class AuthorizationManager {
 
         switch (toolName) {
             case 'exec_command': {
-                const cmd = String(args.command || '').trim();
-                const lines = cmd.split('\n').map(l => l.trim()).filter(Boolean);
-                // Infer intent from first non-comment, non-variable line
-                const meaningful = lines.find(l => !l.startsWith('#') && !l.match(/^[A-Z_]+=/) && l.length > 3) || lines[0] || cmd;
-                const preview = meaningful.length > 70 ? meaningful.slice(0, 70) + '…' : meaningful;
                 return {
                     emoji: '🖥️',
                     action: 'Executar comando no servidor',
-                    details: [
-                        `\`${preview}\``,
-                        lines.length > 1 ? `_(script com ${lines.length} linhas)_` : '',
-                        args.workdir ? `Diretório: \`${args.workdir}\`` : '',
-                    ].filter(Boolean),
-                    risk: isDestructiveCommand(cmd) ? 'high' : 'medium',
+                    details: argumentosInteiros(args, 'command'),
+                    risk: isDestructiveCommand(String(args.command || '')) ? 'high' : 'medium',
                 };
             }
 
@@ -203,14 +221,10 @@ export class AuthorizationManager {
             }
 
             default: {
-                // Generic fallback: show first 2 params in readable form
-                const pairs = Object.entries(semSigilosos(toolName, args))
-                    .slice(0, 2)
-                    .map(([k, v]) => `${k}: \`${String(v).slice(0, 60)}\``);
                 return {
                     emoji: '🛠️',
                     action: `Usar ferramenta: ${toolName}`,
-                    details: pairs,
+                    details: argumentosInteiros(semSigilosos(toolName, args)),
                     risk: 'medium',
                 };
             }

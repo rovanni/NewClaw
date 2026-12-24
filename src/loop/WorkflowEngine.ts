@@ -13,6 +13,7 @@
 import { createLogger } from '../shared/AppLogger';
 import { validateToolArgs } from '../core/ToolRegistry';
 import { semSigilosos } from '../shared/argumentosDaChamada';
+import { ocultarCredenciais } from '../shared/segredos';
 import type { ToolExecutor } from './AgentLoop';
 import {
     AuthDecision,
@@ -213,7 +214,8 @@ export class WorkflowEngine {
                 ...('argumentosRecusados' in result && result.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
                 artifactPaths: result.artifactPaths,
                 ...(result.alteracao ? { alteracao: result.alteracao } : {}),
-                acao: { tool: txn.tool, args: txn.params as Record<string, unknown>, pedidoId: txnId, ...(result.resultado ? { resultado: result.resultado } : {}), ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}) },
+                acao: { tool: txn.tool, args: txn.params as Record<string, unknown>, pedidoId: txnId, ...(result.resultado ? { resultado: result.resultado } : {}), ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
+                    ...(txn.continuationCtx.entradaAlterada ? { entradaAlterada: txn.continuationCtx.entradaAlterada } : {}) },
                 continuationCtx: {
                     ...txn.continuationCtx,
                     metadata: {
@@ -248,7 +250,9 @@ export class WorkflowEngine {
             : this.mem.get(txnId);
         if (!txn) return false;
         const params = 'params_json' in txn ? JSON.parse(txn.params_json) as Record<string, unknown> : txn.params;
-        if (semSigilosos(txn.tool, params) === params) return false;
+        // Também a credencial que veio do resultado de outro passo (ADR-005 §11): está no argumento, em claro, só para a execução.
+        const comCredencial = Object.values(params).some(v => typeof v === 'string' && ocultarCredenciais(v).ocultadas > 0);
+        if (!comCredencial && semSigilosos(txn.tool, params) === params) return false;
         this.deleteTxn(txnId);
         log.info(`[WF] discarded ${txnId} tool=${txn.tool} (o objetivo terminou sem a decisão)`);
         return true;

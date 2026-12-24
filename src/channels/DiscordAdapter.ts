@@ -37,6 +37,7 @@ import { isSenderAllowed, isWithinScope } from './accessControl';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import { stripHtmlTags } from '../shared/stripHtmlTags';
+import { partesDaMensagem } from '../shared/orcamentoDeTexto';
 
 const log = createLogger('DiscordAdapter');
 
@@ -202,7 +203,10 @@ export class DiscordAdapter implements ChannelAdapter {
                             .setStyle(isApprove ? ButtonStyle.Success : ButtonStyle.Danger);
                     })
                 );
-                await channel.send({ content: response.text.slice(0, 2000), components: [row] });
+                // O pedido inteiro, em partes de 2000 (limite do Discord); os botões vão na última.
+                const partes = partesDaMensagem(response.text, 2000);
+                for (const parte of partes.slice(0, -1)) await channel.send(parte);
+                await channel.send({ content: partes[partes.length - 1], components: [row] });
                 return;
             }
 

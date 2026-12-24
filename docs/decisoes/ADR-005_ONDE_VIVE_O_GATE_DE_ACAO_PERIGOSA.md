@@ -301,3 +301,35 @@ não recusou nenhuma vez, então o defeito não teve como aparecer. A versão no
 teria deixado) e a anterior com 0 (o valor gravado). Quem prova a diferença entre as versões é o `S558`.
 
 **Cobertura:** `S558` (13 asserções; 13 mutações, todas reprovadas pelo teste).
+
+## 11. Emenda de 24/12/2026 — o pedido mostra o que vai rodar, e só existe para o que pode rodar
+
+**Achado (leitura do código no PR 137, reproduzido pelo `S566`).** No passo do plano, em modo SAFE:
+
+1. o pedido levava `{{step_1.output}}` sem resolver: a pessoa via a referência e a ação aprovada rodava com esse texto;
+2. o portão julgava a referência, não o conteúdo: `cat {{step_1.output}}` parecia leitura, passava sem pedido, e o executor
+   comum recusava o comando resolvido. O passo falhava sem a pessoa ter como aprovar;
+3. uma chamada que o esquema recusa pedia aprovação, e a recusa só vinha depois do clique. Valia também para a etapa do
+   agente (chamada nativa e JSON);
+4. o texto do pedido cortava o comando em 70 caracteres, mostrava só a primeira linha de um script e só dois argumentos das
+   outras ferramentas.
+
+**O que muda.**
+
+* `GoalExecutionLoop.executeStep` resolve as referências uma vez, antes do portão. O que ele julga, o que a pessoa lê, o que a
+  transação guarda e o que roda são os mesmos argumentos. Se o texto resolvido não é o original (credencial ocultada, parte
+  perdida), o pedido diz, e a tentativa registra, como no passo sem aprovação (ADR-061).
+* `requiresAuthorization` devolve `false` para a chamada que o esquema recusa. Ela não roda por nenhum caminho: todo despacho
+  confere o esquema antes de executar, e o motivo volta a quem pediu.
+* No `ProactiveRecovery`, argumentos ajustados e ferramenta alternativa são outra chamada: se ela precisa de aprovação, não
+  roda. A alternativa também passou a conferir o esquema, que ela não conferia. Sem isso, a recusa do esquema poderia abrir um
+  desvio do portão.
+* O pedido mostra todos os argumentos. Discord e WhatsApp o dividem em partes em vez de cortar, com os botões na última, e o
+  Telegram deixou de aplicar formatação dentro de código (`__init__.py` aparecia como `init.py`).
+
+**Limites declarados.** (a) Acima de 3000 caracteres somados, o pedido mostra o começo e diz o tamanho verdadeiro. (b) O valor
+sigiloso aparece como marca, de propósito (ADR-019), e a credencial que veio do resultado de outro passo também: o pedido diz
+quantas foram ocultadas, a ação recebe o valor, e a transação é apagada se o objetivo termina sem a decisão. (c) A referência a um passo que não produziu resultado continua como
+antes: vazia, ou literal se nenhum passo produziu; o pedido a mostra assim.
+
+**Cobertura:** `S566`.
