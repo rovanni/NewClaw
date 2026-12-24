@@ -248,6 +248,12 @@ async function main(): Promise<void> {
             nav.dumpUrlWithTextBrowser = async () => null;
             const aberta = await nav.openUrl('https://exemplo.test/', 12_000) as string;
             assert(aberta.includes(`de ${inteiro} caracteres`) && aberta.includes('(os primeiros 12 de 20)'), 'web_navigate: texto e lista de links declaram o que ficou de fora', aberta.slice(0, 300));
+            // Página que enche o limite: a página seguida por um link diz o mesmo tamanho que ela diz aberta sozinha.
+            const tamanhoDito = (t: string) => Number([...t.matchAll(/de (\d+) caracteres mostrados/g)].pop()?.[1]);
+            const seguida = await nav.followLink('https://exemplo.test/', 'n3', 1000) as string;
+            const original = (await nav.openUrl('https://exemplo.test/3', 1_000_000) as string).length;
+            assert(seguida.length <= 1000 && seguida.startsWith('Link seguido: n3') && tamanhoDito(seguida) > 1100 && tamanhoDito(seguida) <= original,
+                'web_navigate: seguir um link corta uma vez só e diz o tamanho da página, não o do texto já cortado', { dito: tamanhoDito(seguida), original });
         } finally { globalThis.fetch = fetchReal; }
     }
 

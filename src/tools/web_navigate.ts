@@ -168,8 +168,10 @@ export class WebNavigateTool implements ToolExecutor {
             throw new Error(`Link nao encontrado para "${linkText}". Links disponiveis${links.length > 8 ? ` (os primeiros 8 de ${links.length})` : ''}:\n${available || '- nenhum link detectado'}`);
         }
 
-        const opened = await this.openUrl(selected.url, maxChars);
-        return this.limitOutput(`Link seguido: ${selected.text}\nURL de origem: ${validatedUrl}\n\n${opened}`, maxChars);
+        // O cabeçalho sai do limite da página: um segundo corte apagaria a declaração do primeiro e informaria um tamanho original menor.
+        const cabecalho = `Link seguido: ${selected.text}\nURL de origem: ${validatedUrl}\n\n`;
+        const opened = await this.openUrl(selected.url, Math.max(0, maxChars - cabecalho.length));
+        return this.limitOutput(cabecalho + opened, maxChars);
     }
 
     /**
