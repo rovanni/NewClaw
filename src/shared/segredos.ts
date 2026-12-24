@@ -14,7 +14,7 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { applyEnvUpdates } from './envSerializer';
+import { applyEnvUpdates, PREFIXO_DO_COFRE as PREFIXO } from './envSerializer';
 
 /** Nome de campo/variável que carrega credencial. */
 export const NOME_SENSIVEL = /(pass(word|wd)?|senha|secret|segredo|token|api[_-]?key|apikey|auth|credential|credencial|private[_-]?key|contrase(ñ|n)a)/i;
@@ -84,7 +84,6 @@ const TOKEN_EM_LINK = [
 /** Variável com nome sensível cujo VALOR não é segredo (ex.: WHATSAPP_AUTH_DIR é uma pasta) — não é mascarada. */
 const NAO_E_VALOR_SECRETO = /_(DIR|PATH|FILE|URL|MODE|ENABLED|TIMEOUT|PORT)$/i;
 
-const PREFIXO = 'SEGREDO_';
 const MARCADOR = /<SEGREDO:([A-Za-z0-9_]+)>/g;
 
 /**

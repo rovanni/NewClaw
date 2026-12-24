@@ -11,11 +11,11 @@
 // toda a árvore de módulos, sem exigir que os três pacotes mudem para consumo via dist/.
 require('ts-node/register');
 
-import dotenv from 'dotenv';
+import { carregarEnv } from './shared/envSerializer';
 import fs from 'fs';
 import path from 'path';
 // Carregar .env IMEDIATAMENTE (antes de outros imports que dependem de env vars)
-dotenv.config();
+const envCarregado = carregarEnv(process.cwd());
 
 import { AgentController } from './core/AgentController';
 import { AgentLoop } from './loop/AgentLoop';
@@ -30,6 +30,12 @@ const log = createLogger('Index');
 
 // Inicializar Logger (adiciona timestamps ao console.log)
 Logger.hookGlobalConsole();
+
+// Só nomes de chaves: há segredos entre elas.
+for (const aviso of envCarregado.avisos) log.warn(`[CONFIG] ${aviso}`);
+if (envCarregado.trocadas.length > 0) log.warn(`[CONFIG] O PM2 guardava valores antigos; valeu o .env (o que o painel salvou): ${envCarregado.trocadas.join(', ')}`);
+if (envCarregado.apagadasDoCofre.length > 0) log.warn(`[CONFIG] Senhas já apagadas do cofre que o PM2 ainda guardava; não foram carregadas: ${envCarregado.apagadasDoCofre.join(', ')}`);
+if (envCarregado.soNoPm2.length > 0) log.warn(`[CONFIG] Valores que só existem no PM2, fora do .env, e continuam valendo: ${envCarregado.soNoPm2.join(', ')}`);
 
 /** CUSTOM_PROVIDERS é um array JSON ({label,baseUrl,apiKey,model}[]) — env var malformada não deve derrubar o boot. */
 function parseCustomProviders(raw?: string): { label: string; baseUrl: string; apiKey?: string; model?: string }[] {

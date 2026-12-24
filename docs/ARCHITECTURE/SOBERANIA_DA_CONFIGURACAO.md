@@ -22,7 +22,7 @@ O NewClaw substitui recursos indisponíveis em pelo menos cinco subsistemas inde
 (modelos, busca web, transcrição, síntese de voz, ferramentas). Nenhuma dessas substituições é
 errada por existir — fallback é técnica legítima e o projeto depende dela. O defeito é o silêncio.
 
-Dois casos reais mostram o custo:
+Três casos reais mostram o custo:
 
 * **Modelo local trocado por nuvem** (produção, 05/08/2026): o turno pediu `GLM-4.7-Flash` local,
   o llamafile não respondeu, e a resposta veio de `glm-5.2:cloud`. O usuário recebeu resposta de
@@ -32,6 +32,11 @@ Dois casos reais mostram o custo:
   instância SearXNG local justamente para que suas buscas não saiam da máquina; encontrando-a fora
   do ar, o sistema envia a mesma consulta a `searx.be`. Aqui a implicação é privacidade, não
   disponibilidade — o que prova que o princípio não é sobre modelos.
+
+* **Escolha do painel desfeita pelo reinício** (VPS, 17/12/2026): o modelo trocado no painel ficou salvo no `.env`, mas o PM2
+  guardava o ambiente do dia em que o serviço foi registrado e o devolvia a cada partida; o `dotenv` não troca variável já
+  definida. O processo voltou ao modelo anterior, ~9x mais caro, por uma semana. Desde então o `.env`, onde o painel salva, é a
+  fonte da configuração no serviço do PM2, e o log diz quais chaves foram trocadas (`carregarEnv`, S561).
 
 ## 3. Definição
 
