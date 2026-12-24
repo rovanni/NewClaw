@@ -32,6 +32,10 @@
  * aproximação "quase certa" salva sem avisar.
  */
 
+import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
+
 /** Serializa um valor para uma linha `.env`, ou `null` se não houver representação fiel nesse
  *  formato — nunca inventa uma aproximação. */
 export function encodeEnvValue(value: string): string | null {
@@ -98,4 +102,80 @@ export function applyEnvUpdates(existingContent: string, updates: Record<string,
 
     const content = lines.join('\n');
     return { content: content.length > 0 ? content.trim() + '\n' : '', rejected };
+}
+
+/** O cofre de senhas é o próprio `.env`: cada segredo é uma chave com este prefixo (ver `segredos.ts`). */
+export const PREFIXO_DO_COFRE = 'SEGREDO_';
+
+export interface CarregamentoDoEnv {
+    /** Chaves cujo valor guardado pelo PM2 era outro: valeu o do `.env`. Só nomes — há segredos entre elas. */
+    trocadas: string[];
+    /** Chaves do NewClaw que só existem no PM2 (não estão no `.env`): continuam valendo, e quem chama avisa. Só nomes. */
+    soNoPm2: string[];
+    /** Senhas já apagadas do cofre que o PM2 devolveria: retiradas do ambiente. Só nomes. */
+    apagadasDoCofre: string[];
+    /** Problemas ao carregar, para quem chama registrar (aqui o log ainda não existe). */
+    avisos: string[];
+}
+
+/** Este processo é o serviço registrado no PM2 a partir desta pasta? Um filho dele em outra pasta (instância isolada) não é. */
+function eOServicoDoPm2(pasta: string, env: NodeJS.ProcessEnv): boolean {
+    if (env.pm_id === undefined || !env.pm_cwd) return false;
+    const normal = (p: string) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+    return normal(env.pm_cwd) === normal(pasta);
+}
+
+/**
+ * Carrega o `.env` de `pasta` em `env`. O `.env` é a fonte da configuração: é nele que o painel salva.
+ *
+ * Fora do PM2 vale o padrão do `dotenv`: a variável já definida por quem iniciou o processo ganha (instância isolada, CI).
+ * No serviço do PM2 é o contrário. O PM2 guarda o ambiente do dia em que o serviço foi registrado e o devolve a cada
+ * reinício; se ele contém as chaves do `.env`, o `dotenv` as respeita e a escolha salva depois no painel é desfeita sem aviso.
+ * Caso real (VPS, 17/12/2026): modelo trocado no painel à 01:22; no reinício das 14:02 voltou o anterior, ~9x mais caro, e
+ * ficou nele por uma semana. Só as variáveis que o próprio `ecosystem.config.cjs` define continuam com o valor do serviço.
+ */
+export function carregarEnv(pasta: string, env: NodeJS.ProcessEnv = process.env): CarregamentoDoEnv {
+    const resultado: CarregamentoDoEnv = { trocadas: [], soNoPm2: [], apagadasDoCofre: [], avisos: [] };
+    const arquivo = path.join(pasta, '.env');
+    if (!eOServicoDoPm2(pasta, env)) {
+        dotenv.config({ path: arquivo, processEnv: env as Record<string, string> });
+        return resultado;
+    }
+
+    let salvo: Record<string, string>;
+    try {
+        salvo = dotenv.parse(fs.readFileSync(arquivo));
+    } catch (e) {
+        resultado.avisos.push(`.env não lido (${(e as NodeJS.ErrnoException).code ?? e}): valem os valores guardados pelo PM2, que podem ser antigos`);
+        return resultado;
+    }
+
+    let doServico: string[] = [];
+    try {
+        const { apps } = require(path.join(pasta, 'ecosystem.config.cjs')) as { apps: Array<{ name: string; env?: Record<string, string> }> };
+        doServico = Object.keys(apps.find(a => a.name === 'newclaw')?.env ?? {});
+    } catch (e) {
+        resultado.avisos.push(`ecosystem.config.cjs não lido (${(e as NodeJS.ErrnoException).code ?? e}): o .env vale para todas as variáveis`);
+    }
+
+    for (const [chave, valor] of Object.entries(salvo)) {
+        if (doServico.includes(chave)) continue;
+        if (env[chave] !== undefined && env[chave] !== valor) resultado.trocadas.push(chave);
+        env[chave] = valor;
+    }
+
+    // Senha fora do .env é senha apagada do cofre (`apagarSegredo`): sem isto ela voltaria a ser listada e entregue às ferramentas.
+    for (const chave of Object.keys(env)) {
+        if (!chave.startsWith(PREFIXO_DO_COFRE) || chave in salvo) continue;
+        delete env[chave];
+        resultado.apagadasDoCofre.push(chave);
+    }
+
+    // Chave apagada do .env à mão continua no PM2. Não dá para saber se foi esquecida ou posta de propósito: só o fato.
+    try {
+        const conhecidas = fs.readFileSync(path.join(pasta, '.env.example'), 'utf-8').matchAll(/^\s*#?\s*([A-Z][A-Z0-9_]*)=/gm);
+        resultado.soNoPm2 = [...new Set([...conhecidas].map(m => m[1]))]
+            .filter(chave => env[chave] && !(chave in salvo) && !doServico.includes(chave));
+    } catch { /* sem o exemplo não há lista de chaves conhecidas: nada a informar */ }
+    return resultado;
 }
