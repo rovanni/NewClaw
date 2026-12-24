@@ -10,7 +10,7 @@
  *
  * Bounded autonomy:
  *   - maxCycles: máximo de ciclos totais
- *   - retryBudget: por step
+ *   - retryBudget: por plano; só a repetição de uma etapa gasta (handlePartialOutcome)
  *   - replanBudget: por goal
  *   - Sem relógio (ADR-027): o objetivo só para por travamento (ciclos sem avanço, replanejamentos esgotados, silêncio do
  *     modelo, comando sem sinal), pelo usuário ("Parar" / /cancelar) ou ao concluir. O TTL do GoalStore.expireStale() vale
@@ -1384,7 +1384,7 @@ export class GoalExecutionLoop {
         if (cycleResult.blocker) {
             this.goalStore.recordBlocker(goal.id, cycleResult.blocker);
         }
-        // Retryável — registra como 'in_progress' e diminui retry budget
+        // Retryável — registra como 'in_progress' e gasta uma repetição. Único ponto que desconta o retryBudget (S558).
         this.updateProgressModel(step, 'in_progress', cycleResult.output, state);
         this.goalStore.update(goal.id, {
             retryBudget: Math.max(0, goal.retryBudget - 1),
@@ -1812,6 +1812,8 @@ export class GoalExecutionLoop {
                 cycleFocus: planResult.strategy || undefined,
                 successCriteria: criteriosDoMarco,
                 deliveryToolsEverPromised: promessasDoMarco,
+                // Plano novo, orçamento inteiro — o mesmo que o replano faz em planWithSpiral (S558).
+                retryBudget: GOAL_LIMITS.MAX_RETRY_BUDGET,
                 ...GoalExecutionLoop.skillsDoPlanoAdotado(planResult),
                 // Sprint de Provenance: avanço de marco gera um plano inteiramente novo (nova
                 // chamada de `GoalPlanner.plan()`), estruturalmente idêntico a um replan mesmo

@@ -15,7 +15,7 @@ function minutosDoAmbiente(nome: string, padrao: number): number {
 
 export const GOAL_LIMITS = {
     // ── Orçamentos por goal ──────────────────────────────────────────────────
-    /** Tentativas por step antes de considerar bloqueado */
+    /** Repetições de etapa por plano. Só repetir gasta: etapa concluída e pausa para aprovação, não (S558) */
     MAX_RETRY_BUDGET: 5,
     /** Replans totais por goal antes de declarar falha */
     MAX_REPLAN_BUDGET: 5,

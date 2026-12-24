@@ -450,7 +450,7 @@ export interface Goal {
     /** Checklist de critérios para validar conclusão do goal sem LLM. Gerado no plan inicial e preservado entre replans. */
     successCriteria: SuccessCriterion[];
 
-    retryBudget: number;               // tentativas restantes por step
+    retryBudget: number;               // repetições de etapa restantes neste plano
     replanBudget: number;              // replans restantes
 
     confidence: number;                // 0-1: confiança de que o objetivo é alcançável

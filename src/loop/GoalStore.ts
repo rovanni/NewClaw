@@ -502,6 +502,11 @@ export class GoalStore {
         return (this.supplements.get(id)?.length ?? 0) > 0;
     }
 
+    /**
+     * Registra a tentativa. Não mexe em `retryBudget`: quem gasta o orçamento é quem decide repetir a etapa
+     * (`GoalExecutionLoop.handlePartialOutcome`). O desconto aqui valia para toda tentativa gravada — etapa concluída, pausa para
+     * aprovação e ação aprovada incluídas — e zerava o orçamento sem nenhuma repetição (S558).
+     */
     addAttempt(goalId: string, attempt: GoalAttempt): void {
         this.db.transaction(() => {
             const goal = this.getById(goalId);
@@ -520,7 +525,7 @@ export class GoalStore {
             const confidence = attempt.evaluation?.confidence !== undefined
                 ? attempt.evaluation.confidence
                 : goal.confidence;
-            this.update(goalId, { attempts, retryBudget: Math.max(0, goal.retryBudget - 1), confidence });
+            this.update(goalId, { attempts, confidence });
             log.debug(`[GoalStore] goal=${goalId} attempt: tool=${attempt.toolName} result=${attempt.result} durationMs=${attempt.durationMs}${attempt.error ? ` error="${attempt.error.slice(0, 80)}"` : ''}`);
         })();
     }

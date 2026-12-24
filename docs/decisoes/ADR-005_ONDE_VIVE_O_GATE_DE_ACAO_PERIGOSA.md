@@ -268,3 +268,36 @@ recomeça o trabalho, com pedidos novos em planos novos. Em duas rodadas com o p
 sem pedido repetido, mas com o total errado, porque o modelo reescreveu o cálculo do script.
 
 **Cobertura:** `S556` (37 asserções; 24 mutações, todas reprovadas pelo teste).
+
+## 10. Emenda de 23/12/2026 — aprovar uma ação não gasta mais o orçamento de repetições
+
+**Achado.** O `retryBudget=0` citado no §9 não vinha de repetições. `GoalStore.addAttempt` descontava 1 a cada tentativa
+gravada, inclusive etapa concluída, pausa para aprovação e ação aprovada; `handlePartialOutcome` descontava de novo quando
+a etapa era repetida. Com o teto de 5 por plano, duas aprovações na mesma etapa e a resposta dela já zeravam o orçamento.
+A partir daí, a primeira recusa do juiz do passo ia direto ao replano. O desconto está no código desde o primeiro commit
+(23/05/2026), sem justificativa registrada. O comentário do campo dizia "tentativas restantes por step", mas o valor é um
+só para o plano inteiro: uma etapa certa gastava o que a seguinte teria para repetir.
+
+**O que muda.** Só gasta quem decide repetir a etapa (`handlePartialOutcome`). O marco novo começa com o orçamento
+inteiro, como o replano já fazia.
+
+**Por que não abre laço.** Cada caminho de repetição tem trava própria, por etapa: aviso do juiz já dado, verificação de
+evidência já pedida, falha anterior do provedor, tentativa idêntica que falhou. Acima delas seguem o limite de ciclos sem
+avanço (ADR-027) e o de replanos. O `S558` conta quantas vezes roda a etapa que nunca dá certo: o número é o mesmo nas
+duas versões.
+
+**Evidência.** Nos registros das rodadas do §9 houve 5 recusas com `retryBudget=0`. Em 3 delas a etapa ainda não tinha
+sido repetida, e só o orçamento impediu a repetição; nas outras 2 o replano viria de qualquer forma.
+
+Depois da correção, o mesmo objetivo foi retomado 3 vezes em cada versão (modelo local, modo SAFE, instância isolada):
+
+| | Terminou com o total certo | Recusas do juiz do passo |
+|---|---|---|
+| Código anterior | 3 de 3 | 0 |
+| Código novo | 3 de 3 | 1: a etapa foi repetida com o motivo e terminou certa, sem replano |
+
+As rodadas mostram o caminho corrigido funcionando, mas **não** medem ganho na taxa de acerto: na versão anterior o juiz
+não recusou nenhuma vez, então o defeito não teve como aparecer. A versão nova partiu com orçamento 4 (o que a regra nova
+teria deixado) e a anterior com 0 (o valor gravado). Quem prova a diferença entre as versões é o `S558`.
+
+**Cobertura:** `S558` (13 asserções; 13 mutações, todas reprovadas pelo teste).
