@@ -256,13 +256,16 @@ export class ReadDocumentTool implements ToolExecutor {
 
         // 3. tesseract OCR (for scanned PDFs)
         const ocrResult = await this.pdfOcr(filePath, leitura);
-        if (ocrResult.success) return ocrResult;
+        if (ocrResult.success) return this.formatOutput(ocrResult.output, filePath, 'tesseract-ocr', leitura);
         tentativas.push(`OCR (pdftoppm + tesseract) — ${ocrResult.error ?? 'falhou'}`);
 
         // As páginas pedidas não têm texto (ou não existem): a extração bruta é do arquivo inteiro e passaria por elas.
         if (paginas) {
             // Uma página pode ter só um título: o pouco que há nela é a resposta.
-            if (textoCurto) return this.formatOutput(textoCurto, filePath, 'texto da página', leitura);
+            if (textoCurto) {
+                leitura.avisos.push(`[só ${textoCurto.length} caracteres de texto nestas páginas; se houver mais em imagem, não foi lido. Tentativas: ${tentativas.join('; ')}]`);
+                return this.formatOutput(textoCurto, filePath, 'texto da página', leitura);
+            }
             return { success: false, output: '', error: `Nenhum texto extraído das páginas ${paginas.de} a ${paginas.ate} de "${path.basename(filePath)}". Tentativas: ${tentativas.join('; ')}.` };
         }
 
@@ -270,6 +273,7 @@ export class ReadDocumentTool implements ToolExecutor {
         return this.extractStrings(filePath, leitura, tentativas);
     }
 
+    /** Só o texto lido (em `output`); o que ficou sem ler vai para `leitura.avisos`. Quem formata é `extractPdf`. */
     private async pdfOcr(filePath: string, leitura: Leitura): Promise<ToolResult> {
         try {
             // Convert PDF pages to PNG then OCR with tesseract
@@ -310,7 +314,7 @@ export class ReadDocumentTool implements ToolExecutor {
                     const fim = de + PAGINAS_POR_OCR - 1;
                     leitura.avisos.push(`[OCR das páginas ${de} a ${fim}; o documento continua — para ler as seguintes, use pages="${fim + 1}-${fim + PAGINAS_POR_OCR}"]`);
                 }
-                return this.formatOutput(combined, filePath, 'tesseract-ocr', leitura);
+                return { success: true, output: combined };
             }
         } catch (e) {
             log.info(`read_document: OCR failed: ${errorMessage(e)}`);
@@ -391,10 +395,11 @@ export class ReadDocumentTool implements ToolExecutor {
      */
     private noLimite(texto: string, max: number, leitura: Leitura): ToolResult {
         const { inicio } = leitura;
-        if (inicio > 0 && inicio >= texto.length) {
-            return { success: false, output: '', error: `start_char=${inicio} passa do fim: o texto deste documento tem ${texto.length} caracteres.` };
-        }
         const avisos = leitura.avisos.map(a => `${a}\n`).join('');
+        if (inicio > 0 && inicio >= texto.length) {
+            const deOnde = leitura.paginas ? `das páginas ${leitura.paginas.de} a ${leitura.paginas.ate}` : 'lido deste documento';
+            return { success: false, output: '', error: `${avisos}start_char=${inicio} passa do fim: o texto ${deOnde} tem ${texto.length} caracteres.` };
+        }
         const cabecalho = avisos + (inicio > 0 ? `[a partir do caractere ${inicio} de ${texto.length}]\n` : '');
         // A posição é contada no texto das páginas pedidas: sem repetir `pages`, a continuação leria outro trecho.
         const mesmasPaginas = leitura.paginas ? ` e o mesmo pages="${leitura.paginas.de}-${leitura.paginas.ate}"` : '';

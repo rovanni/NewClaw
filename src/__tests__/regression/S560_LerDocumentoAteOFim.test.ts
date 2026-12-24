@@ -54,6 +54,15 @@ function pdf(textos: string[][], fonte = 11): Buffer {
     return Buffer.from(s + `trailer\n<< /Size ${objetos.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`, 'latin1');
 }
 
+/** PDF de uma página que é só uma imagem JPEG, como um documento escaneado. */
+function pdfDeImagem(jpg: Buffer, largura: number, altura: number): Buffer {
+    const c = 'q 612 0 0 792 0 0 cm /I Do Q';
+    return Buffer.concat([Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n`
+        + `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length ${c.length} >>\nstream\n${c}\nendstream\nendobj\n`
+        + `5 0 obj\n<< /Type /XObject /Subtype /Image /Width ${largura} /Height ${altura} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`, 'latin1'),
+    jpg, Buffer.from('\nendstream\nendobj\ntrailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n', 'latin1')]);
+}
+
 const roda = (cmd: string, args: string[]): string | null => { try { return execFileSync(cmd, args, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); } catch { return null; } };
 const existe = (cmd: string) => { try { execFileSync(cmd, ['-v'], { stdio: 'ignore', windowsHide: true }); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ENOENT'; } };
 
@@ -133,12 +142,29 @@ async function main(): Promise<void> {
         } finally { process.env.PATH = caminho; }
     }
     if (existe('pdftoppm') && /\bpor\b/.test(roda('tesseract', ['--list-langs']) ?? '')) {
-        const leitura = (paginas?: { de: number; ate: number }) => ({ inicio: 0, avisos: [], ...(paginas ? { paginas } : {}) });
-        const ocr = async (l: unknown) => (await (new ReadDocumentTool() as any).pdfOcr(doc, l)) as { output: string };
-        const tudo = await ocr(leitura());
+        const ocr = async (paginas?: { de: number; ate: number }, inicio = 0) => {
+            const t = new ReadDocumentTool() as any;
+            const leitura = { inicio, avisos: [] as string[], ...(paginas ? { paginas } : {}) };
+            const lido = await t.pdfOcr(doc, leitura) as { success: boolean; output: string };
+            const r = t.formatOutput(lido.output, doc, 'tesseract-ocr', leitura) as { success: boolean; output: string; error?: string };
+            return { lido, ...r };
+        };
+        const tudo = await ocr();
         assert(tudo.output.includes('[OCR das páginas 1 a 10; o documento continua — para ler as seguintes, use pages="11-20"]') && so(tudo.output, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10), 'OCR: lê 10 páginas e diz como ler as outras', tudo.output.slice(0, 300));
-        const resto = await ocr(leitura({ de: 11, ate: 20 }));
+        const resto = await ocr({ de: 11, ate: 20 });
         assert(so(resto.output, 11, 12) && !resto.output.includes('o documento continua'), 'OCR: as seguintes, sem aviso de continuação', resto.output.slice(0, 300));
+        const alem = await ocr(undefined, 90_000);
+        assert(alem.lido.success && !alem.success && /o documento continua/.test(String(alem.error)) && /passa do fim: o texto lido/.test(String(alem.error)), 'OCR parcial e start_char além: o erro diz que faltam páginas, e o OCR não conta como falha', alem.error);
+        // Pela ferramenta inteira, com um PDF que é só a imagem da página.
+        const base = path.join(PASTA, 'pagina');
+        execFileSync('pdftoppm', ['-jpeg', '-r', '100', '-f', '1', '-l', '1', doc, base], { stdio: 'ignore', windowsHide: true });
+        const jpg = fs.readFileSync(path.join(PASTA, fs.readdirSync(PASTA).find(f => f.startsWith('pagina') && f.endsWith('.jpg'))!));
+        const escaneado = path.join(PASTA, 'escaneado.pdf');
+        fs.writeFileSync(escaneado, pdfDeImagem(jpg, 850, 1100));
+        const lido = await ler({ filename: escaneado });
+        assert(lido.success && lido.output.includes('tesseract-ocr') && lido.output.includes('M1F'), 'PDF escaneado: lido pelo OCR', lido);
+        const fora = await ler({ filename: escaneado, start_char: 130_000 });
+        assert(!fora.success && String(fora.error).includes(`o texto lido deste documento tem ${lido.output.split(':\n\n').slice(1).join(':\n\n').length} caracteres`), 'PDF escaneado e start_char além do fim: o erro certo, nunca a extração bruta do arquivo', fora);
     } else console.log('  ⏭️ sem pdftoppm e tesseract em português nesta máquina');
     {
         const r = await ler({ filename: doc, pages: '90' });
@@ -148,7 +174,9 @@ async function main(): Promise<void> {
         const curto = path.join(PASTA, 'curto.pdf');
         fs.writeFileSync(curto, pdf([[frase(1)], ['Capitulo 2']]));
         const r = await ler({ filename: curto, pages: '2' });
-        assert(r.success && r.output.includes('Capitulo 2') && !r.output.includes('M1F'), 'página só com um título: o título, sem aviso de falha', r);
+        assert(r.success && r.output.includes('Capitulo 2') && !r.output.includes('M1F') && /\[só 10 caracteres de texto nestas páginas; .*Tentativas: pdftotext — .*OCR/.test(r.output), 'página com pouco texto: o que há nela, dizendo o que mais foi tentado', r);
+        const alemDaPagina = await ler({ filename: doc, pages: '2-3', start_char: 5000 });
+        assert(!alemDaPagina.success && /o texto das páginas 2 a 3 tem \d+ caracteres/.test(String(alemDaPagina.error)), 'start_char além das páginas pedidas: o tamanho é o delas, não o do documento', alemDaPagina.error);
         const denso = path.join(PASTA, 'denso.pdf');
         fs.writeFileSync(denso, pdf(['CAPA', 'MEIO', 'FINAL'].map(n => Array.from({ length: 150 }, (_, i) => `${n}-${i}. ${'texto comum '.repeat(14)}`)), 4));
         const p1 = await ler({ filename: denso, pages: '2-3' });
