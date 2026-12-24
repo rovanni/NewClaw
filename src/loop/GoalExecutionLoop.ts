@@ -24,6 +24,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { createLogger } from '../shared/AppLogger';
+import { semSigilosos } from '../shared/argumentosDaChamada';
 import { gravarEfeito } from '../shared/evaluatorFlightRecorder';
 import { comecoEFim, limiteComum, mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import type { DecisaoDeConclusao } from '../validation/tipos/demaisTipos';
@@ -3214,8 +3215,8 @@ export class GoalExecutionLoop {
             const kind = recoveryResult.mutationKind ?? 'arg_mutation';
             log.info(
                 `[MUTATION] tool_mutation:\n  tool: ${recoveryResult.originalToolName ?? toolName}\n  kind: ${kind}\n` +
-                `  original: ${JSON.stringify(recoveryResult.originalArgs ?? {})}\n` +
-                `  modified: ${JSON.stringify(recoveryResult.finalArgs)}`
+                `  original: ${JSON.stringify(semSigilosos(recoveryResult.originalToolName ?? toolName, recoveryResult.originalArgs ?? {}))}\n` +
+                `  modified: ${JSON.stringify(semSigilosos(recoveryResult.finalToolName, recoveryResult.finalArgs))}`
             );
             stepMutations = [{
                 originalTool: recoveryResult.originalToolName ?? toolName,

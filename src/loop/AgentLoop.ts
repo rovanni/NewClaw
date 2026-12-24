@@ -39,7 +39,7 @@ import { DecisionMemory } from '../memory/DecisionMemory';
 import { traceManager, ExecutionTrace } from '../core/ExecutionTrace';
 import { AgentFSM, AgentFSMEvent, type AgentFSMState } from './AgentFSM';
 import { FSMHistoryStore } from './FSMHistoryStore';
-import { descreverArgumentos } from '../shared/argumentosDaChamada';
+import { descreverArgumentos, semSigilosos } from '../shared/argumentosDaChamada';
 import { ToolRegistry, DIRECT_DELIVERABLE_TOOLS } from '../core/ToolRegistry';
 import { comSegredos, validateToolArgs } from '../core/ToolRegistry';
 import { isReadOnlyExecCommand } from '../tools/exec_command';
@@ -929,7 +929,7 @@ export class AgentLoop {
             const sinalDoTurnoAtual = this.getTurnState(conversationId).validacoesEmSegundoPlano?.signal;
             const validation = await this.observer.validate(
                 userText, intent, toolName, toolOutput, finalResponse ?? '', sinalDoTurnoAtual,
-                [{ tool: toolName, input: descreverArgumentos(toolInput), output: toolOutput }],
+                [{ tool: toolName, input: descreverArgumentos(semSigilosos(toolName, toolInput)), output: toolOutput }],
             );
             if (sinalDoTurnoAtual?.aborted) {
                 log.info(`[OBSERVER] validação de ${toolName} interrompida: um pedido novo chegou nesta conversa (resultado descartado)`);
@@ -2661,7 +2661,7 @@ export class AgentLoop {
             return null;
         }
 
-        log.info(`[${this.ts()}] [FAST-PATH] Tool-first "${toolName}" args=${JSON.stringify(toolArgs)}`);
+        log.info(`[${this.ts()}] [FAST-PATH] Tool-first "${toolName}" args=${JSON.stringify(semSigilosos(toolName, toolArgs))}`);
 
         if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
             (tool as unknown as ContextAwareTool).setContext(channelContext.chatId || '', channelContext.channel, channelContext.userId);
@@ -2982,7 +2982,7 @@ export class AgentLoop {
                         const result = await this.proactiveRecovery.execute(toolCall.name, toolCall.arguments, (n) => this.ferramentaDoTurno(n, channelContext) as import('./ProactiveRecovery').ToolExecutorLike | undefined, usedToolInputs, turnSignal);
                         if (result.recovered && result.recoveryNote) {
                             const kind = result.mutationKind ?? 'arg_mutation';
-                            log.info(`[MUTATION] tool_mutation:\n  tool: ${result.originalToolName ?? toolCall.name}\n  kind: ${kind}\n  original: ${JSON.stringify(result.originalArgs ?? {})}\n  modified: ${JSON.stringify(result.finalArgs)}`);
+                            log.info(`[MUTATION] tool_mutation:\n  tool: ${result.originalToolName ?? toolCall.name}\n  kind: ${kind}\n  original: ${JSON.stringify(semSigilosos(result.originalToolName ?? toolCall.name, result.originalArgs ?? {}))}\n  modified: ${JSON.stringify(semSigilosos(result.finalToolName, result.finalArgs))}`);
                         }
                         log.info(`[${this.ts()}] [DELIVERY] ${result.finalToolName} -> ${result.result.success ? '✓' : '✗'}`);
                         loopMessages.push({ role: 'tool', content: toolResultForModel(result.result), tool_call_id: toolCall.id });
@@ -3527,8 +3527,8 @@ export class AgentLoop {
                     const kind = atomicRecovery.mutationKind ?? 'arg_mutation';
                     log.info(
                         `[MUTATION] tool_mutation:\n  tool: ${origTool}\n  kind: ${kind}\n` +
-                        `  original: ${JSON.stringify(atomicRecovery.originalArgs ?? {})}\n` +
-                        `  modified: ${JSON.stringify(resolvedArgs)}`
+                        `  original: ${JSON.stringify(semSigilosos(origTool, atomicRecovery.originalArgs ?? {}))}\n` +
+                        `  modified: ${JSON.stringify(semSigilosos(resolvedToolName, resolvedArgs))}`
                     );
                     loopMessages.push({
                         role: 'system',
@@ -3906,7 +3906,7 @@ export class AgentLoop {
                 workflow: this.inferWorkflowName(intentDecision.intent, toolName),
                 step: toolName,
                 userGoal: userText.slice(0, 200),
-                activeResources: this.extractResourceNames(args),
+                activeResources: this.extractResourceNames(semSigilosos(toolName, args)),
                 alternativeTools: this.findSafeAlternatives(toolName),
                 ...(alteracoesAntes?.length ? { alteracoesAntes: [...alteracoesAntes] } : {}),
                 ...(naoExecutadas.length ? { naoExecutadas } : {}),
@@ -3996,8 +3996,8 @@ export class AgentLoop {
             const kind = recovery.mutationKind ?? 'arg_mutation';
             log.info(
                 `[MUTATION] tool_mutation:\n  tool: ${origTool}\n  kind: ${kind}\n` +
-                `  original: ${JSON.stringify(recovery.originalArgs ?? {})}\n` +
-                `  modified: ${JSON.stringify(resolvedArgs)}`
+                `  original: ${JSON.stringify(semSigilosos(origTool, recovery.originalArgs ?? {}))}\n` +
+                `  modified: ${JSON.stringify(semSigilosos(resolvedToolName, resolvedArgs))}`
             );
             loopMessages.push({
                 role: 'system',

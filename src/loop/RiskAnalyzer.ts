@@ -14,6 +14,7 @@
  */
 
 import { createLogger } from '../shared/AppLogger';
+import { semSigilosos } from '../shared/argumentosDaChamada';
 import { ToolRegistry } from '../core/ToolRegistry';
 import { ReflectionMemory, RESTRICAO_PIP_PEP668, RESTRICAO_VENV_INDISPONIVEL } from '../memory/ReflectionMemory';
 import { ProviderFactory, LLMMessage } from '../core/ProviderFactory';
@@ -199,7 +200,7 @@ function summarizeSteps(steps: Array<{ id?: unknown; toolName?: unknown; descrip
         id: String(s.id ?? `step_${i + 1}`),
         tool: String(s.toolName ?? 'agentloop'),
         description: String(s.description ?? '').slice(0, 80),
-        argsHash: argsHash(s.toolArgs),
+        argsHash: argsHash(semSigilosos(String(s.toolName), s.toolArgs)),   // vai ao log
     }));
 }
 

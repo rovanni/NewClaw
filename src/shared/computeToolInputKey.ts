@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { semSigilosos } from './argumentosDaChamada';
 
 /**
  * computeToolInputKey — chave de deduplicação canônica de chamadas de ferramenta
@@ -8,6 +9,9 @@ import { createHash } from 'crypto';
  * com propriedades em ordens diferentes produzam a mesma assinatura, preservando
  * ordem de arrays, distinção de tipos, `send_document` por file_path e hash SHA-1
  * quando a chave excede 256 caracteres.
+ *
+ * O argumento sigiloso entra pela marca (`semSigilosos`): a chave é gravada na tentativa do objetivo. Os argumentos
+ * verdadeiros (plano, chamada do modelo) e os já limpos (registro) dão a mesma chave.
  */
 const LIMITE_DA_CHAVE = 256;
 
@@ -92,7 +96,7 @@ export function computeToolInputKey(toolName: string, args: unknown): string {
             return `send_document:${filePath}`;
         }
     }
-    const chave = `${toolName}:${JSON.stringify(canonicalize(args))}`;
+    const chave = `${toolName}:${JSON.stringify(canonicalize(semSigilosos(toolName, args)))}`;
     if (chave.length <= LIMITE_DA_CHAVE) return chave;
     return `${toolName}:h:${createHash('sha1').update(chave).digest('hex').slice(0, 16)}`;
 }

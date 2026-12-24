@@ -197,7 +197,7 @@ export interface ToolExecutor {
      *  o marcador guardado é trocado pelo valor quando for usado numa ferramenta que executa. Sem isto, "anote a senha"
      *  gravava o valor em claro em `memory_nodes`, no índice FTS e em `memory_index` (teste real de 29/10/2026). */
     guardaOMarcador?: true;
-    /** Argumentos que podem ser segredo sem parecer (o que se digita num campo): no pedido guardado (ADR-061) vai só o tamanho. */
+    /** Argumentos que podem ser segredo sem parecer (o que se digita num campo): em todo registro vai uma marca no lugar (`semSigilosos`). */
     argumentosSigilosos?: readonly string[];
     execute(args: Record<string, unknown>): Promise<ToolResult>;
 }

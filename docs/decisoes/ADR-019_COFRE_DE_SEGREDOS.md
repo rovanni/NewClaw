@@ -65,3 +65,33 @@ anteriores à mudança precisam de limpeza à parte (feita com backup, na mesma 
 Evidência real (o incidente), causa estrutural (nenhum ponto reconhecia credencial), uma fonte de verdade para os padrões,
 reversível. Teste: `S395` (detecção nas 3 línguas e sem falso positivo em prosa, cofre, máscara, resolução, embrulho de
 ferramenta, logger, envio a modelos, ordem no MessageBus).
+
+## Emenda de 24/12/2026 — o que o agente digita numa página (`S564`)
+
+**Problema.** Uma ferramenta pode declarar argumentos que talvez sejam uma senha (`argumentosSigilosos`; hoje só o `value` do
+`browser`). A ADR-061 já tirava esse valor do pedido guardado, mas ele continuava em claro em outros registros: os argumentos,
+os ajustes automáticos e a chave de repetição da tentativa do objetivo; o plano; o pedido de aprovação de um objetivo encerrado
+sem decisão; a transcrição da sessão; o rastro do painel; o log; e a entrada dos juízes.
+
+**Regra.** Só têm o valor quem executa a chamada, o passo ainda por fazer do plano e o pedido de aprovação à espera. Todo registro
+recebe uma marca no lugar dele: `[14 caracteres não guardados · 3fa91b2c0d4e]`. O marcador do cofre (`<SEGREDO:nome>`) não é o
+valor, por isso continua legível.
+
+| Pergunta | Decisão | Por quê |
+|---|---|---|
+| Como distinguir dois valores do mesmo tamanho? | HMAC-SHA256 do valor, cortado em 12 dígitos | Só com o tamanho, digitar outra senha seria tratado como repetição. Um SHA comum se descobre testando senhas |
+| Onde fica a chave do HMAC? | `ARGUMENTOS_SIGILOSOS_SECRET`, no `.env`, criada na primeira partida | As marcas estão no banco: chave e marcas no mesmo arquivo não protegem. Fora de `SEGREDO_*`, nenhum marcador a entrega a uma ferramenta |
+| E sem `.env`? | Uma chave que vale até o processo terminar, com aviso no log | Não se cria configuração que a instalação não tem. O custo é pedir de novo uma aprovação depois de reiniciar |
+| E se o modelo copiar a marca do histórico? | A chamada é recusada antes de rodar, sem pedir aprovação | Sem isso, a marca seria digitada no campo da página |
+| E o pedido de aprovação de um objetivo que terminou? | É apagado quando tem um valor sigiloso | Ele ficava no banco por até 30 dias. Os pedidos das outras ferramentas não mudam |
+
+Uma função só faz a troca, `semSigilosos` (`src/shared/argumentosDaChamada.ts`). Ela age onde o dado é registrado (`GoalStore`,
+`computeToolInputKey`, `SessionManager.recordToolCall`, `ExecutionTrace.addStep`), e não em cada lugar que chama.
+
+**Limites.**
+- O que a pessoa escreve na conversa e o cofre não reconhece como senha continua no pedido, no histórico e, se o planejador o
+  repetir, na descrição do passo. `/segredo <nome> <valor>` evita os três.
+- Um pedido de aprovação feito fora de um objetivo guarda o valor até a decisão, ou até a limpeza de 30 dias.
+- Quando a resposta do planejador vem malformada, o log leva o começo dela, que pode ter o valor.
+- O planejador vê a marca, não o valor. Para digitar de novo, ele usa o pedido da pessoa, o marcador do cofre ou pergunta.
+- O que já estava gravado antes desta mudança não é limpo.

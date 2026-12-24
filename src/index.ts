@@ -12,10 +12,13 @@
 require('ts-node/register');
 
 import { carregarEnv } from './shared/envSerializer';
+import { garantirChaveDosArgumentos } from './shared/argumentosDaChamada';
 import fs from 'fs';
 import path from 'path';
 // Carregar .env IMEDIATAMENTE (antes de outros imports que dependem de env vars)
 const envCarregado = carregarEnv(process.cwd());
+const avisoDaChave = garantirChaveDosArgumentos(process.cwd());
+if (avisoDaChave) envCarregado.avisos.push(avisoDaChave);
 
 import { AgentController } from './core/AgentController';
 import { AgentLoop } from './loop/AgentLoop';

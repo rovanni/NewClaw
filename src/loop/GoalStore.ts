@@ -10,6 +10,7 @@
 
 import { createLogger } from '../shared/AppLogger';
 import { podeMudarOAmbiente } from '../tools/exec_command';
+import { semSigilosos } from '../shared/argumentosDaChamada';
 import { Goal, GoalStatus, GoalBlocker, GoalAttempt, PlanStep, SuccessCriterion } from './GoalTypes';
 
 const log = createLogger('GoalStore');
@@ -17,6 +18,27 @@ const log = createLogger('GoalStore');
 /** Vale na gravação e na correção posterior: a ação autoaprovada entra como `failure` e só depois vira `success`. */
 const marcarMudanca = (a: GoalAttempt): GoalAttempt =>
     a.result !== 'failure' && podeMudarOAmbiente(a.toolName, a.args ?? {}) ? { ...a, podeTerMudadoOAmbiente: true } : a;
+
+/** A tentativa como fica no banco: o que já foi feito não precisa mais do valor sigiloso. */
+const tentativaParaGravar = (a: GoalAttempt): GoalAttempt => ({
+    ...a,
+    args: semSigilosos(a.toolName, a.args),
+    ...(a.mutations ? { mutations: a.mutations.map(m => ({
+        ...m, originalArgs: semSigilosos(m.originalTool, m.originalArgs), finalArgs: semSigilosos(m.finalTool, m.finalArgs),
+    })) } : {}),
+});
+
+/** O plano como fica no banco: o passo por fazer guarda o valor de que precisa; o concluído, ou o de um objetivo encerrado, não. */
+function planoParaGravar(plano: PlanStep[], encerrado: boolean): PlanStep[] {
+    const limpar = (s: PlanStep): PlanStep => ({
+        ...s,
+        ...(s.toolName && s.toolArgs ? { toolArgs: semSigilosos(s.toolName, s.toolArgs) } : {}),
+        ...(s.fallbackSteps ? { fallbackSteps: s.fallbackSteps.map(limpar) } : {}),
+    });
+    return plano.map(s => (encerrado || s.status === 'completed' ? limpar(s) : s));
+}
+
+const ESTADOS_FINAIS: readonly string[] = ['completed', 'failed', 'abandoned'];
 
 type SqliteDb = {
     prepare(sql: string): {
@@ -198,8 +220,8 @@ export class GoalStore {
             goal.userIntent,
             goal.objective.slice(0, 500),
             goal.status,
-            JSON.stringify(goal.currentPlan ?? []),
-            JSON.stringify(goal.attempts ?? []),
+            JSON.stringify(planoParaGravar(goal.currentPlan ?? [], ESTADOS_FINAIS.includes(goal.status))),
+            JSON.stringify((goal.attempts ?? []).map(tentativaParaGravar)),
             JSON.stringify(goal.blockers ?? []),
             JSON.stringify(goal.toolsTried ?? []),
             JSON.stringify(goal.strategiesTried ?? []),
@@ -331,17 +353,20 @@ export class GoalStore {
         const values: unknown[] = [now];
 
         let statusToWrite = patch.status;
-        if (statusToWrite !== undefined) {
+        let encerrado = false;
+        if (statusToWrite !== undefined || patch.currentPlan !== undefined) {
             const current = (this.db.prepare('SELECT status FROM goals WHERE id = ?').get(id) as { status: string } | undefined)?.status;
-            if (current !== undefined && !GoalStore.isTransitionAllowed(current, statusToWrite)) {
+            if (statusToWrite !== undefined && current !== undefined && !GoalStore.isTransitionAllowed(current, statusToWrite)) {
                 log.warn(`[GoalStore] blocked invalid transition: ${current} → ${statusToWrite} for goal=${id} (update())`);
                 statusToWrite = undefined;
             }
+            encerrado = ESTADOS_FINAIS.includes(statusToWrite ?? current ?? '');
+            if (encerrado && statusToWrite !== undefined) this.esquecerValoresSigilosos(id);
         }
 
         if (statusToWrite !== undefined)           { sets.push('status = ?');             values.push(statusToWrite); }
-        if (patch.currentPlan !== undefined)       { sets.push('current_plan = ?');       values.push(JSON.stringify(patch.currentPlan)); }
-        if (patch.attempts !== undefined)          { sets.push('attempts = ?');           values.push(JSON.stringify(patch.attempts)); }
+        if (patch.currentPlan !== undefined)       { sets.push('current_plan = ?');       values.push(JSON.stringify(planoParaGravar(patch.currentPlan, encerrado))); }
+        if (patch.attempts !== undefined)          { sets.push('attempts = ?');           values.push(JSON.stringify(patch.attempts.map(tentativaParaGravar))); }
         if (patch.blockers !== undefined)          { sets.push('blockers = ?');           values.push(JSON.stringify(patch.blockers)); }
         if (patch.toolsTried !== undefined)        { sets.push('tools_tried = ?');        values.push(JSON.stringify(patch.toolsTried)); }
         if (patch.strategiesTried !== undefined)   { sets.push('strategies_tried = ?');   values.push(JSON.stringify(patch.strategiesTried)); }
@@ -434,6 +459,21 @@ export class GoalStore {
         return (GoalStore.ALLOWED_TRANSITIONS[from] ?? []).includes(to);
     }
 
+    private aoEncerrar?: (txnId: string) => void;
+    /** Quem cuida do pedido de aprovação que um objetivo encerrado deixou sem decisão (o `WorkflowEngine`, ligado pelo `GoalOrchestrator`). */
+    aoEncerrarComPedido(fn: (txnId: string) => void): void {
+        this.aoEncerrar = fn;
+    }
+
+    /** O objetivo vai terminar: nem o plano nem o pedido de aprovação precisam mais do valor sigiloso. Antes de limpar `pending_txn_id`. */
+    private esquecerValoresSigilosos(id: string): void {
+        const row = this.db.prepare('SELECT current_plan, pending_txn_id FROM goals WHERE id = ?').get(id) as Pick<GoalRow, 'current_plan' | 'pending_txn_id'> | undefined;
+        if (!row) return;
+        const limpo = JSON.stringify(planoParaGravar(this.parseJson<PlanStep[]>(row.current_plan, []), true));
+        if (row.current_plan && limpo !== row.current_plan) this.db.prepare('UPDATE goals SET current_plan = ? WHERE id = ?').run(limpo, id);
+        if (row.pending_txn_id) this.aoEncerrar?.(row.pending_txn_id);
+    }
+
     setStatus(id: string, status: GoalStatus): void {
         const now = Date.now();
         const prev = (this.db.prepare('SELECT status FROM goals WHERE id = ?').get(id) as { status: string } | undefined)?.status ?? '?';
@@ -444,7 +484,8 @@ export class GoalStore {
             return;
         }
 
-        const isTerminal = status === 'completed' || status === 'failed' || status === 'abandoned';
+        const isTerminal = ESTADOS_FINAIS.includes(status);
+        if (isTerminal) this.esquecerValoresSigilosos(id);
         const completedAt = isTerminal ? now : null;
         // Sprint 005 (achado de código, não hipotético): resumeGoal() (GoalExecutionLoop.ts) e
         // abortGoalFromAuth() (GoalOrchestrator.ts) já limpam pending_txn_id/requires_auth
@@ -687,6 +728,7 @@ export class GoalStore {
         // Uma transação só: as N escritas viram um commit (isto roda a cada mensagem recebida).
         this.db.transaction(() => {
             for (const { id } of expirando) {
+                this.esquecerValoresSigilosos(id);
                 this.markAbandonReason(id, 'O pedido ficou parado à espera por mais tempo que o permitido e foi encerrado.');
                 changes += abandonar.run(now, id, now).changes;
             }

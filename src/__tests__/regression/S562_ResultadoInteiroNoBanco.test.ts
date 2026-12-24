@@ -145,7 +145,7 @@ async function main(): Promise<void> {
     const digitou = await usar(ANA, 'browser', { action: 'type', selector: '#senha', value: DIGITADO, submit: true });
     const gravado = db.prepare('SELECT * FROM resultados_de_ferramenta WHERE id = ?').get(digitou.resultado?.id) as { texto: Buffer; pedido: string };
     assert(inflateRawSync(gravado.texto).toString('utf8').includes('?q=[digitado]') && !inflateRawSync(gravado.texto).toString('utf8').includes(DIGITADO), 'o que se digita numa página não fica no texto guardado');
-    assert(gravado.pedido.includes('#senha') && gravado.pedido.includes('[13 caracteres não guardados]') && !gravado.pedido.includes(DIGITADO), 'nem no pedido', gravado.pedido);
+    assert(gravado.pedido.includes('#senha') && gravado.pedido.includes('[13 caracteres não guardados · ') && !gravado.pedido.includes(DIGITADO), 'nem no pedido', gravado.pedido);
     for (const comum of ['author: Fulano.Silva99', 'total_tokens=123456', 'token = getToken()', 'password: process.env.DB_PASSWORD', 'WHATSAPP_AUTH_DIR=./data/auth1', 'isso sera bem dito aqui']) {
         assert(ocultarCredenciais(comum).ocultadas === 0, `texto comum passa: ${comum}`, ocultarCredenciais(comum).texto);
     }

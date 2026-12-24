@@ -4,6 +4,7 @@
 
 import { ToolExecutor, ToolResult, ConfirmacaoDoDono, avisoDoTrecho } from '../loop/agentLoopTypes';
 import { createLogger } from '../shared/AppLogger';
+import { argumentoComMarca, registrarSigilosos, semSigilosos } from '../shared/argumentosDaChamada';
 import { resolverMarcadores, mascararProfundo } from '../shared/segredos';
 import { guardarResultado } from '../memory/ResultadosDeFerramenta';
 import { permissionRegistry } from './PermissionRegistry';
@@ -147,7 +148,21 @@ const NOME_CURTO_DO_TIPO: Record<string, string> = {
     number: 'número', integer: 'número inteiro', boolean: 'true/false', object: 'objeto', array: 'lista',
 };
 
+/**
+ * O histórico mostra ao modelo a marca no lugar do valor sigiloso. Copiada para uma chamada nova, seria digitada na página.
+ * `comSegredos` recusa sempre, em qualquer caminho; por isso `requiresAuthorization` não pede aprovação de uma chamada assim.
+ */
+function recusaDaMarca(tool: Partial<ToolExecutor>, args: Record<string, unknown>): string | null {
+    const campo = argumentoComMarca(args ?? {}, tool.argumentosSigilosos);
+    return campo
+        ? `Campo "${campo}": o texto recebido é a marca que o registro põe no lugar do valor, não é o valor. Nada foi feito. ` +
+            'Use o valor do pedido do usuário ou o marcador <SEGREDO:nome>; sem nenhum dos dois, pergunte ao usuário.'
+        : null;
+}
+
 export function validateToolArgs(tool: { parameters?: unknown }, args: Record<string, unknown>): string | null {
+    const recusa = recusaDaMarca(tool as Partial<ToolExecutor>, args);
+    if (recusa) return recusa;
     const schema = tool.parameters as ToolArgsSchema | undefined;
     if (!schema) return null;
     return conferirObjeto(schema, args ?? {}, null);
@@ -248,13 +263,6 @@ function comResultadoGuardado(ferramenta: string, pedido: unknown, bruto: unknow
     return { ...r, ...(nota && r.output ? { output: r.output + nota } : {}), ...(referencia ? { resultado: referencia } : {}) };
 }
 
-/** O pedido como será guardado: do argumento sigiloso, só o tamanho. */
-function semSigilosos(tool: ToolExecutor, args: Record<string, unknown>): Record<string, unknown> {
-    const sigilosos = (tool.argumentosSigilosos ?? []).filter(n => args?.[n] !== undefined);
-    if (sigilosos.length === 0) return args;
-    return { ...args, ...Object.fromEntries(sigilosos.map(n => [n, `[${String(args[n]).length} caracteres não guardados]`])) };
-}
-
 const EMBRULHADA = Symbol('comSegredos');
 const embrulhos = new WeakMap<ToolExecutor, ToolExecutor>();
 
@@ -274,9 +282,11 @@ export function comSegredos(tool: ToolExecutor): ToolExecutor {
             if (prop === EMBRULHADA) return true;
             if (prop === 'execute') {
                 return async (args: Record<string, unknown>, ...resto: unknown[]) => {
+                    const recusa = recusaDaMarca(alvo, args);
+                    if (recusa) return { success: false, output: '', error: recusa, argumentosRecusados: true };
                     const entrada = alvo.guardaOMarcador ? args : resolverMarcadores(args);   // S463: memória guarda o marcador
                     const resultado = await (alvo.execute as (...a: unknown[]) => Promise<unknown>).call(alvo, entrada, ...resto);
-                    return comResultadoGuardado(alvo.name, semSigilosos(alvo, args), mascararProfundo(resultado));
+                    return comResultadoGuardado(alvo.name, semSigilosos(alvo.name, args, alvo.argumentosSigilosos), mascararProfundo(resultado));
                 };
             }
             const v = Reflect.get(alvo, prop, alvo);
@@ -328,6 +338,7 @@ export class ToolRegistryClass {
             log.warn(`Tool "${tool.name}" already registered, skipping duplicate.`);
             return;
         }
+        registrarSigilosos(tool.name, tool.argumentosSigilosos);
         this.tools.set(tool.name, {
             tool,
             enabled: true,
@@ -427,6 +438,8 @@ export class ToolRegistryClass {
         // ADR-028: apagar dado do usuário pede confirmação em TODOS os modos — inclusive DEVELOPER/GOD, cujo
         // `auto_approve_exec` diz respeito a comandos, não à memória dela.
         if (this.confirmacaoDoDono(name, args)) return true;
+        const tool = this.tools.get(name)?.tool;
+        if (tool && recusaDaMarca(tool, args)) return false;   // não vai rodar: a recusa volta ao modelo sem incomodar a pessoa
         return this.isDangerous(name)
             && !isReadOnlyExecCommand(name, args)
             && !permissionRegistry.can('auto_approve_exec');

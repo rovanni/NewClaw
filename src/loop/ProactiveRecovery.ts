@@ -12,6 +12,7 @@
 
 import { ToolResult } from './AgentLoop';
 import { createLogger } from '../shared/AppLogger';
+import { semSigilosos } from '../shared/argumentosDaChamada';
 import { computeToolInputKey } from './planning/computeToolInputKey';
 import { ToolRegistry, validateToolArgs } from '../core/ToolRegistry';
 import { permissionRegistry } from '../core/PermissionRegistry';
@@ -302,7 +303,7 @@ export class ProactiveRecovery {
                 const mutKey = makeKey(toolName, mutatedArgs);
                 if (usedInputs.has(mutKey)) continue;
 
-                log.info(`[RECOVERY] Trying arg mutation for "${toolName}": ${JSON.stringify(mutatedArgs)}`);
+                log.info(`[RECOVERY] Trying arg mutation for "${toolName}": ${JSON.stringify(semSigilosos(toolName, mutatedArgs))}`);
                 const mutResult = await this.tryWithRetry(toolName, mutatedArgs, getTool, usedInputs);
                 if (mutResult.result.success) {
                     log.info(`[RECOVERY] "${toolName}" succeeded after arg mutation`);
@@ -311,7 +312,7 @@ export class ProactiveRecovery {
                         finalToolName: toolName,
                         finalArgs: mutatedArgs,
                         recovered: true,
-                        recoveryNote: `Recuperado: argumentos adaptados automaticamente (${JSON.stringify(mutatedArgs)} em vez de ${JSON.stringify(args)})`,
+                        recoveryNote: `Recuperado: argumentos adaptados automaticamente (${JSON.stringify(semSigilosos(toolName, mutatedArgs))} em vez de ${JSON.stringify(semSigilosos(toolName, args))})`,
                         originalArgs: args,
                         originalToolName: toolName,
                         mutationKind: 'arg_mutation',

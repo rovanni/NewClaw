@@ -19,7 +19,7 @@ import { createLogger } from '../shared/AppLogger';
 import type { ProviderFactory } from '../core/ProviderFactory';
 import { PlanStep } from './GoalTypes';
 import { obterMotor } from '../validation/motorPadrao';
-import { descreverArgumentos } from '../shared/argumentosDaChamada';
+import { descreverArgumentos, semSigilosos, trocarMarcas } from '../shared/argumentosDaChamada';
 import type { DecisaoDoPasso } from '../validation/tipos/demaisTipos';
 
 const log = createLogger('StepSemanticValidator');
@@ -173,7 +173,9 @@ export class StepSemanticValidator {
 
         const argTokens: string[] = [];
         if (step.toolArgs) {
-            for (const v of Object.values(step.toolArgs)) {
+            for (const bruto of Object.values(semSigilosos(step.toolName ?? '', step.toolArgs))) {
+                // As palavras da marca ("caracteres") estão em toda saída do navegador: não provam nada sobre o passo.
+                const v = typeof bruto === 'string' ? trocarMarcas(bruto, '') : bruto;
                 if (typeof v === 'string' && v.length > 2) {
                     argTokens.push(
                         ...v.toLowerCase().split(/[\s,/\\]+/).filter(t => t.length > 2 && !STOPWORDS.has(t))
@@ -234,7 +236,7 @@ export class StepSemanticValidator {
                 pedido: goalIntent,
                 resultado: toolOutput,
                 passo: `Intenção do passo: ${step.description}\nFerramenta executada: ${step.toolName ?? 'agentloop'}`,
-                argumentos: descreverArgumentos(step.toolArgs),
+                argumentos: descreverArgumentos(semSigilosos(step.toolName ?? '', step.toolArgs)),
                 fatos: facts ? describeFacts(facts).join('\n') : undefined,
             }, { stepId: step.id, phase: 'passo' });
             const confidence = Math.max(0, Math.min(1, adaptado.confidence));
