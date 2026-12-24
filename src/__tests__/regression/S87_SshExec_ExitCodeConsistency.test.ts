@@ -90,7 +90,7 @@ async function main() {
     console.log('\n=== S87.3 — exit code ≠0 SEM output, mensagem de auth: mantém o branch amigável existente ===');
     {
         const result = await withFakeExecFile(
-            (_file, _args, cb) => cb(Object.assign(new Error('Permission denied (publickey).'), { code: 255 }), '', ''),
+            (_file, _args, cb) => cb(Object.assign(new Error('Command failed: ssh -o ConnectTimeout=5 test@fakehost ls\nPermission denied (publickey).'), { code: 255 }), '', 'Permission denied (publickey).\n'),
             () => tool.execute({ host: 'test@fakehost', command: 'ls' }),
         );
         assert(result.success === false, 'success===false para falha de autenticação SSH', result);
@@ -108,6 +108,31 @@ async function main() {
             () => tool.execute({ host: 'test@fakehost', command: 'ls' }),
         );
         assert(result.success === false, 'success===false quando não há output nem padrão amigável reconhecido', result);
+    }
+
+    // 24/12/2026: o erro simulado acima não tinha a linha de comando que o Node põe na mensagem ("Command failed: ssh -o
+    // ConnectTimeout=5 ..."), e ela casava com o texto procurado: TODO comando remoto que falhava virava "conexão expirou".
+    // Aqui o processo é de verdade (um node no lugar do ssh), então a mensagem é a que o Node monta.
+    console.log('\n=== S87.5 — processo de verdade: a falha do comando não vira falha de conexão, e a interrupção é dita ===');
+    {
+        const original = cp.execFile;
+        const comoSsh = async (js: string, timeout = 20_000) => {
+            cp.execFile = (_f: string, a: string[], o: unknown, cb: unknown) => original(process.execPath, ['-e', js, '--', ...a], o, cb);
+            try { return await tool.execute({ host: 'test@fakehost', command: 'comando', timeout }); } finally { cp.execFile = original; }
+        };
+        const comum = await comoSsh("console.log('nada encontrado'); process.exitCode = 3");
+        assert(!comum.success && /nada encontrado\n\[exit code: 3\]/.test(comum.error ?? '') && !/connection|interrompido/.test(comum.error ?? ''), 'saída e código do comando chegam', comum);
+        assert(comum.textoInteiro === undefined, 'comando que terminou não é marcado como incompleto', comum.textoInteiro);
+        const semPermissao = await comoSsh("console.error('cat: dados.txt: Permission denied'); process.exitCode = 1");
+        assert(/cat: dados\.txt: Permission denied/.test(semPermissao.error ?? '') && !/authentication/.test(semPermissao.error ?? ''), 'arquivo sem permissão não é falha de autenticação', semPermissao);
+        const semRede = await comoSsh("console.error('ssh: connect to host fakehost port 22: Connection timed out'); process.exitCode = 255");
+        assert(/SSH connection timed out/.test(semRede.error ?? ''), 'a falha de conexão de verdade continua reconhecida', semRede);
+        const caiu = await comoSsh("console.log('primeira parte'); console.error('Read from remote host fakehost: Connection timed out'); process.exitCode = 255");
+        assert(/código 255[^]*primeira parte[^]*Connection timed out/.test(caiu.error ?? '') && caiu.textoInteiro?.incompleto === true, 'conexão que cai no meio: o que chegou não se perde, e vai como incompleto', caiu);
+        const noPrazo = await comoSsh("console.log('parte recebida'); setInterval(() => {}, 1000)", 3000);
+        assert(!noPrazo.success && /interrompido pelo NewClaw.*3000 ms/.test(noPrazo.error ?? '') && noPrazo.textoInteiro?.incompleto === true, 'prazo: diz que foi interrompido, e o que se guarda vai como incompleto, mesmo curto', noPrazo);
+        const demais = await comoSsh("process.stdout.write('x'.repeat(1500000))");
+        assert(!demais.success && /interrompido pelo NewClaw.*bytes/.test(demais.error ?? '') && demais.textoInteiro?.incompleto === true, 'saída acima do que se recebe: também', { erro: demais.error?.slice(0, 200) });
     }
 
     console.log(`\n${'─'.repeat(60)}`);

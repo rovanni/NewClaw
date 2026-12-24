@@ -1,5 +1,7 @@
 import { errorMessage } from '../shared/errors';
 import { nomesNoCofre, apagarSegredo } from '../shared/segredos';
+import { composeSessionKey } from '../session/SessionKeyFactory';
+import { tirarResultadosDoContexto } from '../memory/ResultadosDeFerramenta';
 import type { MessageBus } from '../channels/MessageBus';
 import type { MemoryManager } from '../memory/MemoryManager';
 import type { MemoryFacade } from '../memory/MemoryFacade';
@@ -41,6 +43,7 @@ export function registerCommands(
         memory.createNewConversation(msg.userId);
         const sessionKey = { channel: msg.channel, userId: msg.userId };
         await sessionManager.closeSession(sessionKey);
+        tirarResultadosDoContexto(composeSessionKey(sessionKey));   // ADR-061: sessão nova não recebe os do assunto encerrado
         return '🧹 Sessão limpa! Contexto anterior comprimido. Nova sessão iniciada.';
     });
 

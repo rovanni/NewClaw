@@ -1,4 +1,6 @@
 import { ResponseOption } from '../channels/ChannelAdapter';
+import type { ReferenciaDoResultado } from '../shared/domainTypes';
+import { comecoEFim } from '../shared/orcamentoDeTexto';
 import { EvidenceItem, GroundingState, ClaimVerdict } from './ObserverValidator';
 
 /** Duck-type para ferramentas que suportam injeção de contexto de canal */
@@ -18,8 +20,8 @@ export interface ToolResult {
      */
     artifactPaths?: string[];
     /**
-     * Código de saída do processo, quando a tool invoca um processo externo (hoje só
-     * exec_command). Dado estruturado — GoalEvaluator usa isso antes de qualquer regex sobre
+     * Código de saída do processo, quando a tool invoca um processo externo (exec_command; ssh_exec quando
+     * termina bem). Dado estruturado — GoalEvaluator usa isso antes de qualquer regex sobre
      * `error`/`output`: exit code 127 é convenção POSIX garantida pelo shell para "comando não
      * encontrado", independente do idioma da mensagem que o SO produziu.
      */
@@ -72,6 +74,19 @@ export interface ToolResult {
      * bloqueia a resposta (antes, as mudanças sumiam junto com ela — produção, 23/10/2026).
      */
     alteracao?: string;
+    /**
+     * ADR-061: o texto que o `output` teria sem o corte da ferramenta. Preenchido por quem corta (ou por quem foi interrompida
+     * e só tem uma parte), e só vive até a fronteira das ferramentas (`comSegredos`), que o guarda e o troca por `resultado`.
+     */
+    textoInteiro?: {
+        texto: string;
+        /** A própria ferramenta não recebeu tudo (comando interrompido). */
+        incompleto?: true;
+        /** O `output` já diz como ler o resto: a fronteira não acrescenta outra instrução. */
+        jaDizComoContinuar?: true;
+    };
+    /** ADR-061: onde ficou guardado o resultado inteiro desta chamada. Escrito pela fronteira das ferramentas. */
+    resultado?: ReferenciaDoResultado;
 }
 
 /**
@@ -87,8 +102,60 @@ export interface ToolResult {
  * (`FERRAMENTAS_DE_ENTREGA.md` §4), que pode virar resposta final sem passar por LLM nenhum.
  */
 export function toolResultForModel(result: ToolResult): string {
-    if (!result.deliveryFacts || result.deliveryFacts.length === 0) return result.output;
-    return [result.output, ...result.deliveryFacts].join('\n\n');
+    const conteudo = result.success ? comFimDoComando(result.output, result.exitCode) : result.output;
+    if (!result.deliveryFacts || result.deliveryFacts.length === 0) return conteudo;
+    return [conteudo, ...result.deliveryFacts].join('\n\n');
+}
+
+/**
+ * O fim de um comando que deu certo, na mesma forma do que falha. Sem ele, só a falha tinha código: o agente escrevia "terminou
+ * sem erro" por suposição, e o juiz, com razão, dizia que nada confirmava (teste real com modelo local, 24/12/2026).
+ */
+export function fimDoComando(exitCode: number | undefined): string {
+    return exitCode === 0 ? '[exit code: 0]' : '';
+}
+
+/** Para quem mostra o resultado a um modelo. `entradaAlterada`: o fato que a tentativa registrou sobre o que ela usou. Quem usa a saída como dado (JSON, argumento de outro passo) lê o `output`. */
+export function comFimDoComando(texto: string, exitCode: number | undefined, entradaAlterada?: string): string {
+    return [texto, fimDoComando(exitCode), entradaAlterada ? `[${entradaAlterada}]` : ''].filter(Boolean).join('\n');
+}
+
+/** O registro de um resultado no rastro do turno: a mesma forma para todo despacho. */
+export function resultadoNoRastro(tool: string, r: ToolResult): Record<string, unknown> {
+    return {
+        tool, success: r.success, output: r.output, error: r.error,
+        ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}),
+        ...(r.resultado ? { resultado: r.resultado } : {}),
+        ...(r.deliveryFacts?.length ? { deliveryFacts: r.deliveryFacts } : {}),
+        ...(r.alteracao ? { alteracao: r.alteracao } : {}),
+        ...(r.argumentosRecusados ? { argumentosRecusados: true } : {}),
+    };
+}
+
+const COMECO_DA_LEITURA = 'use read_document com filename="';
+
+/** O texto manda ler o resto de um resultado guardado: quem o recebe precisa ter o `read_document` à mão. */
+export function mandaLerResultado(texto: string): boolean {
+    return texto.includes(`${COMECO_DA_LEITURA}resultado:`);
+}
+
+/** ADR-061: como o agente lê um resultado guardado. Fonte única da frase: a nota do corte, o erro cortado e o texto da etapa. */
+export function comoLerOResultado(r: Pick<ReferenciaDoResultado, 'id'>): string {
+    return `para ler o resto sem repetir a chamada, ${COMECO_DA_LEITURA}${r.id}" e procurar="<texto>" (só as linhas que o contêm), sem="<texto>" (só as linhas que não o contêm) ou start_char=<posição>`;
+}
+
+/**
+ * O aviso que vem DEPOIS de um trecho: quanto falta ver e como ler. Fonte única da saída cortada, da ação repetida e dos
+ * passos anteriores. Nos testes com modelos locais (24/12/2026), com o aviso só no cabeçalho, vários responderam sobre o texto
+ * inteiro ("todas as notas estão pagas") tendo visto 16 mil de 351 mil caracteres.
+ */
+export function avisoDoTrecho(mostrados: number, r: ReferenciaDoResultado): string {
+    // Tudo o que há guardado já está à mostra: não há o que ler, mas o que a ferramenta não entregou continua desconhecido.
+    if (mostrados >= r.tamanho && !r.completo) return '[o resultado acima está INCOMPLETO: a ferramenta foi interrompida, só alcançou uma parte ou devolveu mais do que se guarda; sobre o que falta não dá para afirmar nada]';
+    // Ocultar credenciais pode encurtar o que ficou guardado: os números só valem quando mostram a diferença.
+    const quanto = mostrados < r.tamanho ? `${mostrados} de ${r.tamanho} caracteres` : 'um trecho';
+    return `[acima há só ${quanto}; o que ficou de fora você ainda não viu, e sobre ele não dá para afirmar nada. `
+        + `${r.completo ? 'O resultado inteiro está guardado' : 'O resultado está guardado, mas INCOMPLETO'}: ${comoLerOResultado(r)}]`;
 }
 
 /** Teto do texto de erro devolvido ao modelo — limite de tamanho do prompt, declarado quando corta. */
@@ -98,14 +165,15 @@ export const LIMITE_DO_ERRO_PARA_O_MODELO = 1500;
  * O motivo de uma falha de ferramenta, como o modelo o recebe no `[FALHA]`. Fonte única dos caminhos nativo e json_action do
  * AgentLoop. O corte (se houver) é declarado com os números — antes era `.slice(0, 300)` em silêncio: validação real
  * (21/10/2026), o `memory_write` devolveu as duas saídas possíveis depois do trecho do nó parecido, o modelo recebeu só os
- * 300 primeiros caracteres, repetiu a mesma chamada duas vezes e desistiu.
+ * 300 primeiros caracteres, repetiu a mesma chamada duas vezes e desistiu. Ficam o começo e o FIM: num comando, o erro e o
+ * código de saída vêm por último, e só o começo os escondia (ADR-061).
  */
 export function motivoDaFalhaParaOModelo(result: ToolResult): string {
     const texto = (result.error ?? result.output ?? '').trim();
     if (!texto) return 'sem detalhes do erro retornados pela ferramenta';
-    return texto.length > LIMITE_DO_ERRO_PARA_O_MODELO
-        ? `${texto.slice(0, LIMITE_DO_ERRO_PARA_O_MODELO)}[… erro cortado pelo sistema: primeiros ${LIMITE_DO_ERRO_PARA_O_MODELO} de ${texto.length} caracteres]`
-        : texto;
+    if (texto.length <= LIMITE_DO_ERRO_PARA_O_MODELO) return texto;
+    const ondeEsta = result.resultado ? `; ${comoLerOResultado(result.resultado)}` : '';
+    return `${comecoEFim(texto, LIMITE_DO_ERRO_PARA_O_MODELO)}\n[… erro cortado pelo sistema: começo e fim, ${LIMITE_DO_ERRO_PARA_O_MODELO} de ${texto.length} caracteres${ondeEsta}]`;
 }
 
 export interface ToolExecutor {
@@ -129,6 +197,8 @@ export interface ToolExecutor {
      *  o marcador guardado é trocado pelo valor quando for usado numa ferramenta que executa. Sem isto, "anote a senha"
      *  gravava o valor em claro em `memory_nodes`, no índice FTS e em `memory_index` (teste real de 29/10/2026). */
     guardaOMarcador?: true;
+    /** Argumentos que podem ser segredo sem parecer (o que se digita num campo): no pedido guardado (ADR-061) vai só o tamanho. */
+    argumentosSigilosos?: readonly string[];
     execute(args: Record<string, unknown>): Promise<ToolResult>;
 }
 
@@ -188,8 +258,10 @@ export interface AcaoJaExecutada {
     inputKey: string;
     tool: string;
     output: string;
-    /** O registro do objetivo guardou só o começo da saída. */
+    /** `output` não é a saída inteira. */
     soTrecho: boolean;
+    /** Onde a inteira ficou guardada (ADR-061). */
+    resultado?: ReferenciaDoResultado;
     executadaEm: number;
     pedidoId?: string;
     /**
@@ -203,7 +275,8 @@ export interface AcaoJaExecutada {
 export function textoDaAcaoJaExecutada(a: AcaoJaExecutada): string {
     const d = new Date(a.executadaEm);
     return `[JÁ EXECUTADO NESTE OBJETIVO] Esta mesma chamada de "${a.tool}" já foi aprovada e executada com sucesso ${a.repetiuIgual ? 'mais de uma vez, com a mesma saída, a última ' : ''}em ${d.toLocaleDateString('pt-BR')} às ${d.toLocaleTimeString('pt-BR', { hour12: false })}${a.repetiuIgual ? '. Nenhum arquivo foi gravado desde então' : ', e nada registrado depois dela pode ter mudado o resultado'}. Ela não rodou de novo e a pessoa não foi consultada outra vez. Use este resultado para terminar a tarefa.`
-        + `${a.soTrecho ? ` Ficaram guardados só os primeiros ${a.output.length} caracteres.` : ''}\n\nResultado:\n${a.output || '(sem saída)'}`;
+        + `${a.soTrecho && !a.resultado ? ` Ficaram guardados só os primeiros ${a.output.length} caracteres.` : ''}\n\nResultado:\n${a.output || '(sem saída)'}`
+        + (a.soTrecho && a.resultado ? `\n${avisoDoTrecho(a.output.length, a.resultado)}` : '');
 }
 
 export interface ChannelContext {

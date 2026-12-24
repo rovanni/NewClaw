@@ -48,7 +48,7 @@ async function main(): Promise<void> {
         const corpo = src.slice(i, src.indexOf('private registerSkills(', i));
         const resume = corpo.indexOf('this.workflowEngine.resume(');
         const esquece = corpo.indexOf('this.agentLoop.esquecerAutorizacao(txnId)');
-        const ramoGoal = corpo.indexOf('getByTxnId(txnId)');
+        const ramoGoal = corpo.indexOf('const pendingGoal =');
         assert(i > 0 && resume > 0 && ramoGoal > 0, 'o callback existe com o resume e o ramo do objetivo');
         assert(esquece > resume && esquece < ramoGoal, 'esquecerAutorizacao vem logo depois do resume e antes do ramo do objetivo', corpo.slice(resume, ramoGoal));
         assert(esquece < corpo.indexOf('if (!result)'), 'vale também para a transação expirada');

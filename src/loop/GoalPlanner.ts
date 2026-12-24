@@ -19,6 +19,7 @@ import { errorMessage } from '../shared/errors';
 import { ProviderFactory, LLMMessage } from '../core/ProviderFactory';
 import { computeDynamicTimeout } from '../shared/dynamicTimeout';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
+import { blocoDosResultadosGuardados, resultadoGuardado } from '../memory/ResultadosDeFerramenta';
 import { ToolRegistry, argumentosDoEsquema } from '../core/ToolRegistry';
 import { SkillLoader } from '../skills/SkillLoader';
 import { PromptComposer } from '../core/PromptComposer';
@@ -103,6 +104,7 @@ CATEGORIAS DE FERRAMENTAS — leia antes de planejar:
   pandoc   → exec_command: {"command": "pandoc input.md -o output.html --standalone"}
   ffmpeg   → exec_command: {"command": "ffmpeg -i entrada.mp4 saida.mp3"}
   node/npm → exec_command: {"command": "node script.js"}
+  A saída inteira de cada comando já fica guardada, e um passo seguinte a lê com read_document: não a grave em arquivo (>, tee) só para reler.
 
 ▶ SKILLS DE CONTEXTO (instruções no prompt — NUNCA são toolNames):
   pptx-generator, content-validator, html-pdf-converter, system-provisioner
@@ -217,6 +219,12 @@ function regrasDosCriteriosDeSucesso(): string {
 Inclua SEMPRE um critério tool_succeeded para send_document quando o objetivo envolve entrega de arquivo, e um critério tool_succeeded para send_audio quando o objetivo envolve entrega de áudio. Isso é reforço de qualidade — mesmo que você esqueça, o sistema garante esses critérios automaticamente com base nas tools do plano final.`;
 }
 
+/** ADR-061: o que a conversa já obteve em pedidos anteriores. Fora do orçamento da memória, que é menor que a lista e cortaria os dois. */
+function blocoDoJaObtido(goal: Goal): string {
+    const bloco = goal.sessionKey ? blocoDosResultadosGuardados(goal.sessionKey, goal.id) : '';
+    return bloco && `\n${bloco}\n`;
+}
+
 function buildPlanPrompt(goal: Goal, availableTools: string[], skillContext?: string, runtimeContext?: string, capabilityContext?: string, skillsSummary?: string, activeMilestone?: string, toolDescriptions?: string): string {
     const goalText  = `${goal.objective} ${goal.userIntent}`;
     // ADR-059, incremento 4: a lista de skills vai no bloco de escolha (nome e para que serve), não repetida no [ENV].
@@ -229,6 +237,7 @@ function buildPlanPrompt(goal: Goal, availableTools: string[], skillContext?: st
     const contextBlock = memContext
         ? `\nCONTEXTO (memória + feedback de ciclos anteriores):\n${memContext}\n`
         : '';
+    const jaObtidos = blocoDoJaObtido(goal);
 
     const userPaths = extractUnixPaths(goal.userIntent);
     const pathsBlock = userPaths.length > 0
@@ -261,7 +270,7 @@ ESTRATÉGIA OBRIGATÓRIA — siga exatamente esta ordem:
 OBJETIVO GLOBAL: ${goal.objective}
 INTENÇÃO ORIGINAL: ${goal.userIntent}
 ${milestoneInstruction}
-${pathsBlock}${contentRefBlock}${capBlock ? `\n${capBlock}\n` : ''}${escolhaDeSkills}${skillBlock}${contextBlock}
+${pathsBlock}${contentRefBlock}${capBlock ? `\n${capBlock}\n` : ''}${escolhaDeSkills}${skillBlock}${contextBlock}${jaObtidos}
 Ferramentas disponíveis (use EXATAMENTE esses nomes): ${availableTools.join(', ')}
 ${toolDescriptions ?? ''}
 ${buildToolContracts(availableTools)}
@@ -407,7 +416,8 @@ export function buildAttemptFactsBlock(
 
     for (let i = attempts.length - 1; i >= 0 && chosen.length < limites.maxPassos; i--) {
         const a = attempts[i];
-        const body = a.result === 'failure' ? (a.error ?? '') : (a.output ?? '');
+        // ADR-061: o registro guarda só o começo da saída; o fim de verdade está no resultado inteiro.
+        const body = a.result === 'failure' ? (a.error ?? '') : (resultadoGuardado(a.resultado)?.texto ?? a.output ?? '');
         const subFailures = (a.subToolFailures ?? [])
             .filter(f => f.tool)
             .map(f => `${f.tool}${f.error ? ` (${headAndTail(f.error, 80)})` : ''}`);
@@ -415,7 +425,7 @@ export function buildAttemptFactsBlock(
         if (!body.trim() && !subPart) continue;
         const target = a.args?.['command'] ?? a.args?.['path'] ?? a.args?.['file_path'];
         const targetPart = typeof target === 'string' ? ` — ${headAndTail(target, 100)}` : '';
-        const label = `Passo ${i + 1} — ${a.toolName} — ${a.result}${targetPart}${subPart}\n  saída: `;
+        const label = `Passo ${i + 1} — ${a.toolName} — ${a.result}${targetPart}${subPart}${a.entradaAlterada ? ` [${a.entradaAlterada}]` : ''}\n  saída: `;
         const line = label + (body.trim() ? headAndTail(body, limites.maxPorPasso) : '(sem saída textual)');
         if (used + line.length + 1 > budget) break;
         chosen.push(line);
@@ -504,6 +514,7 @@ ${attemptFacts}
     const contextBlock = memContext
         ? `\nCONTEXTO (memória + feedback):\n${memContext}\n`
         : '';
+    const jaObtidos = blocoDoJaObtido(goal);
 
     // ARCH-007: as 4 diretivas de loop abaixo (pip/venv, exec_command, análise-sem-implementar,
     // content-stub) não têm nenhum enforcement de código por trás — "será bloqueado/descartado
@@ -714,7 +725,7 @@ INTENÇÃO ORIGINAL: ${goal.userIntent}
 ${milestoneInstruction}
 BLOCKER ATUAL: ${blocker.description} (tipo: ${blocker.kind})
 AÇÕES SUGERIDAS PELO SISTEMA: ${blocker.suggestedActions.join('; ')}${retryHint}${ratioLimitHint}
-${pipVenvLoopDirective}${execCommandBanDirective}${execCommandEvidenceHint}${contentStubDirective}${implementDirective}${escolhaDeSkills}${skillBlock}${capBlock}${strategiesBlock}${factsSection}${blockersBlock}${reflectionBlock}${operationalSection}${contextBlock}${progressSection}${diversitySection}
+${pipVenvLoopDirective}${execCommandBanDirective}${execCommandEvidenceHint}${contentStubDirective}${implementDirective}${escolhaDeSkills}${skillBlock}${capBlock}${strategiesBlock}${factsSection}${blockersBlock}${reflectionBlock}${operationalSection}${contextBlock}${jaObtidos}${progressSection}${diversitySection}
 IMPORTANTE: Não repita estratégias já tentadas. Proponha abordagem genuinamente diferente.
 
 ${buildToolContracts(availableTools)}

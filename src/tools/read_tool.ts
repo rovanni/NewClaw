@@ -15,6 +15,7 @@ import path from 'path';
 import * as crypto from 'crypto';
 import { resolvePath } from '../utils/crossPlatform';
 import { errorMessage } from '../shared/errors';
+import { lerArquivoDeTexto } from '../shared/arquivoDeTexto';
 import { createLogger } from '../shared/AppLogger';
 import { PLACEHOLDER_ARG_PATTERN as PATH_PLACEHOLDER_PATTERN } from '../shared/placeholderPatterns';
 import { ferramentaQueLe } from './formatosDeDocumento';
@@ -126,7 +127,7 @@ export class ReadTool implements ToolExecutor {
             }
 
             // Se é arquivo, ler conteúdo
-            let content = fs.readFileSync(filePath, 'utf-8');
+            let content = lerArquivoDeTexto(filePath).texto;
 
             const filename = path.basename(filePath);
             const sizeKb = (stat.size / 1024).toFixed(1);

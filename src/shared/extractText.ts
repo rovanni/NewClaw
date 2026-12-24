@@ -10,7 +10,7 @@
  * próprios consumidores em `loop/`).
  */
 
-import { ehJsonInterno, parseProtocolJson } from './protocolJson';
+import { ehMensagemInterna, parseProtocolJson } from './protocolJson';
 
 /** Resultado de extração leve — apenas o texto. */
 export type ExtractedText = string;
@@ -44,7 +44,7 @@ export function extractText(content: string): ExtractedText {
 
     // Mesmo leitor do laço: o protocolo que o JSON.parse acima não lê (quebras de linha cruas, `action` em lista). Tem texto para
     // entregar, sai o texto; não tem, é controle interno e não sai nada.
-    if (ehJsonInterno(text)) {
+    if (ehMensagemInterna(text)) {
         const acao = parseProtocolJson(text)?.action;
         return acao?.type === 'final_answer' ? acao.content ?? '' : '';
     }

@@ -18,6 +18,7 @@ import { extractVerifiedArtifacts } from '../loop/planning/artifactContract';
 import { amostradorDaPlataforma, AmostraDeAtividade } from './atividadeDoProcesso';
 import { sinalDoTurno, aguardarComandos } from '../shared/turnCancellation';
 import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
+import { mascararSegredos } from '../shared/segredos';
 import { registroDeProcessos, ProcessoRegistrado } from './registroDeProcessos';
 import { fatosDoAmbiente, shellsDisponiveis, decodificarSaidaDoConsole, type ShellDeclaravel } from '../shared/ambienteDeExecucao';
 
@@ -29,13 +30,17 @@ const MAX_SAIDA_BYTES = 1024 * 1024;
 /** Quanto da saída de um comando vai ao agente. Acima disso ficam o começo e o fim (onde vêm o erro e o código de saída), com o corte declarado. */
 const MAX_SAIDA_CHARS = 16_000;
 
-function saidaParaOAgente(saida: string): string {
-    if (saida.length > MAX_SAIDA_CHARS) log.info(`[SAIDA-CORTADA] tool=exec_command limite=${MAX_SAIDA_CHARS} original=${saida.length}`);
-    return mensagemNoLimite(saida, MAX_SAIDA_CHARS);
+/** A saída que o agente vê e, quando ela foi cortada, a inteira para guardar (ADR-061). Mascarada antes do corte: um segredo partido por ele não seria reconhecido depois. */
+function saidaParaOAgente(bruta: string): { output: string; textoInteiro?: ToolResult['textoInteiro'] } {
+    const saida = mascararSegredos(bruta);
+    if (saida.length <= MAX_SAIDA_CHARS) return { output: saida };
+    log.info(`[SAIDA-CORTADA] tool=exec_command limite=${MAX_SAIDA_CHARS} original=${saida.length}`);
+    return { output: mensagemNoLimite(saida, MAX_SAIDA_CHARS), textoInteiro: { texto: saida } };
 }
 
 /** O fim da saída de um comando que não terminou, dizendo quanto ficou de fora. */
-function finalDaSaida(rotulo: string, saida: string, max: number): string {
+function finalDaSaida(rotulo: string, bruta: string, max: number): string {
+    const saida = mascararSegredos(bruta);
     return `${rotulo} (final${saida.length > max ? `: os últimos ${max} de ${saida.length} caracteres` : ''}):\n${saida.slice(-max)}`;
 }
 
@@ -91,7 +96,7 @@ export function encerrarArvore(pid: number | undefined): void {
 function looksLikeForeignWorkspaceReference(token: string, allowRelativePrefix: boolean): boolean {
     if (path.isAbsolute(token) && /[\\/]workspace(?:[\\/]|$)/.test(token)) return true;
     // "workspace/x" e também "workspace\x" (o modelo no Windows escreve com barra invertida) — mesma regra de semPrefixoDoWorkspace.
-    if (allowRelativePrefix && /^workspace[\\/]/.test(token)) return true;
+    if (allowRelativePrefix && /^(?:\.[\\/]+)*workspace[\\/]/.test(token)) return true;
     return false;
 }
 
@@ -211,6 +216,41 @@ export function isReadOnlyExecCommand(toolName: string, args: Record<string, unk
         if (POWERSHELL_CMDLET_PATTERN.test(basename)) return SAFE_COMMANDS.has(basename.toLowerCase());
         return false;
     });
+}
+
+/** Procuram texto ou arquivos. grep, rg e findstr saem com código 1 quando nada foi encontrado. */
+const COMANDO_DE_BUSCA = /^(?:\S*[\\/])?(?:[ef]?grep|rg|find|findstr)(?:\.exe)?(?=\s|$)/i;
+
+/**
+ * O código de saída deste comando é o de uma busca? 'só ela': o comando é só a busca. 'no fim': ela filtra a saída de outro
+ * (`x | findstr y`). '' quando o código pode ser de outro programa: num encadeamento por `|`, ele é do último.
+ *
+ * Antes valia a primeira palavra (24/12/2026): `grep x f | python y.py` que falhava virava "Nenhum resultado encontrado.", e
+ * `node y.js | findstr z` sem achado virava falha.
+ */
+export function buscaQueDaOCodigo(command: string): 'só ela' | 'no fim' | '' {
+    const semTextos = command.trim().replace(/"[^"]*"|'[^']*'/g, '""');
+    const ultimo = semTextos.split(/\|\||;|\n/).pop() ?? '';
+    // Num `a && b` que termina em 1, `b` só rodou se `a` deu certo: sem saída nenhuma, quem parou foi `a`. `cd` não procura nada.
+    const primeiro = ultimo.split('&&').map(s => s.trim()).find(s => !/^cd(\s|$)/i.test(s)) ?? '';
+    const partes = primeiro.split('|').map(s => s.trim());
+    if (!COMANDO_DE_BUSCA.test(partes[partes.length - 1])) return '';
+    return partes.length === 1 && semTextos === primeiro ? 'só ela' : 'no fim';
+}
+
+/**
+ * O `findstr` procura cada palavra de "a b c" separada; a frase inteira exige `/C:`. Nada na saída mostra a diferença: nos testes
+ * com modelos locais (24/12/2026), `findstr /V "nada a relatar"` escondeu justamente a linha procurada (tinha um "a"), e a
+ * resposta foi "nenhum bloco diferente". O fato vai junto com o resultado; o comando não é alterado.
+ */
+export function comoOFindstrProcurou(command: string): string {
+    const notas: string[] = [];
+    for (const m of command.matchAll(/(?:^|[\s|&;(\\/])findstr(?:\.exe)?((?:\s+\/[^\s"]+(?:"[^"]*")?)*)\s+"([^"]*)"/gi)) {
+        const palavras = [...new Set(m[2].split(/\s+/).filter(Boolean))];
+        if (palavras.length < 2 || /\/[CG]:/i.test(m[1])) continue;
+        notas.push(`[o findstr procurou cada palavra separada: ${palavras.map(p => `"${p}"`).join(', ')}. Para procurar a frase inteira: /C:"${m[2]}"]`);
+    }
+    return notas.join('\n');
 }
 
 /** Roda código ou grava (`npm install`, `cat x | python y.py`): `isReadOnlyExecCommand` aceita sem autorização — só olha a 1ª palavra. */
@@ -536,11 +576,11 @@ interface CommandFixupStep {
 // abaixo — não um `for` batelado, de propósito: os 2 gates de validação (isMarpWithoutInputFile,
 // isPandocWithoutInputFile) precisam continuar INTERCALADOS entre os fixups, exatamente como já
 // eram, e `wrap_powershell` precisa continuar sendo o ÚLTIMO fixup aplicado, depois que
-// `isSearchCommand` já leu o comando original (grep/rg/find) — se rodasse mais cedo,
-// `isSearchCommand` veria o comando já embrulhado em PowerShell/Base64 e nunca mais
+// `buscaQueDaOCodigo` já leu o comando original (grep/rg/find) — se rodasse mais cedo,
+// `buscaQueDaOCodigo` veria o comando já embrulhado em PowerShell/Base64 e nunca mais
 // reconheceria os binários originais). A lista existe para dar UMA fonte nomeada, legível e
 // testável do que cada fixup faz — não para forçar todos a rodar num loop só, o que exigiria
-// quebrar a interleaving com os gates ou arriscar essa regressão de `isSearchCommand`.
+// quebrar a interleaving com os gates ou arriscar essa regressão de `buscaQueDaOCodigo`.
 const COMMAND_FIXUP_PIPELINE: CommandFixupStep[] = [
     {
         name: 'remap_foreign_workspace_paths',
@@ -597,7 +637,7 @@ function descreverShellsMedidos(): string {
 
 export class ExecCommandTool implements ToolExecutor {
     name = 'exec_command';
-    description = 'Execute shell commands. Workspace como cwd padrão. Suporta ssh://host/command para remoto. O comando roda enquanto trabalha (saída, CPU ou disco/rede); é encerrado se ficar parado, sem nenhum sinal, pela tolerância (padrão 30 s). A entrada do teclado é fechada.';
+    description = 'Execute shell commands. Workspace como cwd padrão. Suporta ssh://host/command para remoto. O comando roda enquanto trabalha (saída, CPU ou disco/rede); é encerrado se ficar parado, sem nenhum sinal, pela tolerância (padrão 30 s). A entrada do teclado é fechada. A saída inteira já fica guardada para o read_document ler depois: não precisa gravá-la em arquivo (`>`, `tee`) só para isso.';
     // Getter: a lista de shells vem da medição do ambiente, que termina depois de a ferramenta ser registrada (CapabilityRegistry).
     get parameters() { return {
         type: 'object',
@@ -763,8 +803,9 @@ export class ExecCommandTool implements ToolExecutor {
         execOptions.env.PYTHONUTF8 = '1';
 
         // Comandos de busca retornam exit code 1 quando não há resultados — isso é um
-        // resultado válido ("nenhum match"), não um erro. grep, rg, find -quit, etc.
-        const isSearchCommand = /^\s*(grep|rg|find)\b/.test(command.replace(/^ssh[^\s]+\s+/, ''));
+        // resultado válido ("nenhum match"), não um erro. grep, rg, findstr etc.
+        const busca = buscaQueDaOCodigo(command.replace(/^ssh[^\s]+\s+/, ''));
+        const notaDaBusca = comoOFindstrProcurou(command);
 
         // Encaminha cmdlets PowerShell para powershell.exe quando o processo local é Windows.
         // Roda por ÚLTIMO, depois de toda normalização de path acima — o comando final (já com
@@ -795,6 +836,8 @@ export class ExecCommandTool implements ToolExecutor {
         let encerradoPeloAgente = false;
         let acesso: { saida: () => string; ultimoSinal: () => number; pid?: number; encerrar: () => void } | undefined;
         const fim: Promise<ToolResult> = (async (): Promise<ToolResult> => {
+        // Uma busca que não achou nada sai com 1 e não é falha: o código vai junto com o resultado.
+        let codigoDeSaida = 0;
         try {
             const output = await new Promise<string>((resolve, reject) => {
                 // Entrada FECHADA (ADR-023): o exec_command não tem como digitar nada, então uma entrada aberta e vazia só servia
@@ -840,6 +883,7 @@ export class ExecCommandTool implements ToolExecutor {
                     reject(Object.assign(new Error(fato), {
                         ...extra,
                         combinedOutput: saida ? `${fato}\n${finalDaSaida('Saída até a interrupção', saida, 12_000)}` : fato,
+                        ...(saida ? { saidaInterrompida: `${fato}\nSaída até a interrupção:\n${saida}` } : {}),
                     }));
                 };
                 const fatoDoPrazo = () => `[interrompido pelo NewClaw: o comando passou do limite de ${timeout} ms do exec_command ` +
@@ -876,16 +920,18 @@ export class ExecCommandTool implements ToolExecutor {
                     if (code === 0) { resolve(combined); return; }
                     const exitCode: number | string = code ?? (signal ? `sinal ${signal}` : 'unknown');
                     // Exit code 1 em comandos de busca = "nenhum resultado encontrado" (válido).
-                    // Apenas exit code 2+ indica erro real no grep/rg/find.
-                    if (isSearchCommand && exitCode === 1) {
-                        resolve('Nenhum resultado encontrado.');
-                        return;
+                    // Apenas exit code 2+ indica erro real no grep/rg/find. Só quando nada foi escrito: `find` sai com 1 por
+                    // uma pasta sem permissão e mesmo assim lista o que achou, e a lista não pode sumir.
+                    if (busca && exitCode === 1) {
+                        codigoDeSaida = 1;
+                        if (!combined.trim()) { resolve('Nenhum resultado encontrado.'); return; }
+                        if (busca === 'só ela' && saidaPadrao.some(b => b.length > 0)) { resolve(`${combined}\n[exit code: 1]`); return; }
                     }
                     // Non-zero exit is a failure — reject so the caller sees success: false.
                     // Preserve stdout/stderr in combinedOutput so GoalEvaluator can classify it.
                     // exitCode também propagado como dado estruturado (ToolResult.exitCode) —
                     // GoalEvaluator não precisa mais fazer regex sobre "[exit code: N]" no texto.
-                    const fullOutput = (combined.trim() || `Command failed: ${command}`) + `
+                    const fullOutput = (combined.trim() || `O comando não escreveu nada na saída: ${command}`) + `
 [exit code: ${exitCode}]`;
                     reject(Object.assign(new Error(fullOutput), {
                         combinedOutput: fullOutput.trim(),
@@ -967,16 +1013,20 @@ export class ExecCommandTool implements ToolExecutor {
             // declaração é verificada contra o disco antes de virar evidência confiável.
             const artifactPaths = extractVerifiedArtifacts(output, (raw) => resolvePath(raw));
 
+            const saida = saidaParaOAgente(output.trim());
             return {
                 success: true,
-                output: saidaParaOAgente(output.trim()),
+                ...saida,
+                ...(notaDaBusca ? { output: `${saida.output}\n${notaDaBusca}` } : {}),
                 ...(artifactPaths.length > 0 ? { artifactPaths } : {}),
+                exitCode: codigoDeSaida,
             };
         } catch (err) {
-            const e = err as NodeJS.ErrnoException & { combinedOutput?: string; exitCode?: number; prazoEsgotado?: true };
-            const msg = saidaParaOAgente(e.combinedOutput || errorMessage(err));
+            const e = err as NodeJS.ErrnoException & { combinedOutput?: string; exitCode?: number; prazoEsgotado?: true; saidaInterrompida?: string };
+            const { output: msg, textoInteiro } = saidaParaOAgente(e.combinedOutput || errorMessage(err));
             return {
                 success: false, output: msg, error: msg,
+                ...(e.saidaInterrompida ? { textoInteiro: { texto: e.saidaInterrompida, incompleto: true as const } } : textoInteiro ? { textoInteiro } : {}),
                 ...(e.exitCode !== undefined ? { exitCode: e.exitCode } : {}),
                 // O teto pedido estourou: fato estruturado para quem classifica a falha (ADR-056, seção 8).
                 ...(e.prazoEsgotado ? { prazoEsgotado: true as const } : {}),

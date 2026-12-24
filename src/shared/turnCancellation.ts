@@ -39,6 +39,14 @@ export function executarNoTurno<T>(signal: AbortSignal, fn: () => Promise<T>, co
     return contexto.run({ ...contexto.getStore(), signal, ...(conversa ? { conversa } : {}) }, fn);
 }
 
+/**
+ * Roda `fn` como parte da conversa (`canal:usuário`), mantendo o resto do contexto. Para o que não entra por uma mensagem: o
+ * objetivo retomado por uma aprovação, a tarefa agendada (ADR-061: o resultado guardado tem sempre uma conversa dona).
+ */
+export function executarNaConversa<T>(conversa: string, fn: () => Promise<T>): Promise<T> {
+    return contexto.run({ ...contexto.getStore(), conversa }, fn);
+}
+
 /** A conversa do turno em que o código atual roda; `undefined` fora de um turno. */
 export function conversaDoTurno(): string | undefined {
     return contexto.getStore()?.conversa;

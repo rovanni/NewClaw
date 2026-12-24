@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
+import { ensureResultadosSchema } from './ResultadosDeFerramenta';
 import { PragmaColumnRow, isCharacterDecomposedMetadata } from './memoryTypes';
 
 const log = createLogger('Memoryschema');
@@ -605,6 +606,7 @@ export function initializeSchema(db: Database.Database): Record<string, string> 
     ensureUserProfileSchema(db);
     ensureMemorySchema(db);
     ensureCMISchema(db);
+    ensureResultadosSchema(db);
 
     return { ...INVERSE_RELATIONS };
 }

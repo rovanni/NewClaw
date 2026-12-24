@@ -100,17 +100,25 @@ function ehRespostaFinal(v: unknown): v is AcaoDoProtocolo {
     return ehObjeto(v) && v.type === 'final_answer' && typeof v.content === 'string' && v.content.trim() !== '';
 }
 
+/** O cabeçalho de cada resultado do turno, como a síntese o recebe. Só o sistema o escreve. */
+export function cabecalhoDoResultado(posicao: number, total: number, ferramenta: string, falhou?: boolean): string {
+    return `[Resultado ${posicao} de ${total} — ${ferramenta}${falhou ? ' — FALHOU' : ''}]`;
+}
+/** Teste com modelo local (24/12/2026): em vez de responder, a síntese inventou um "[Resultado 4 de 4 — read_document]" que não existiu, e ele foi entregue. */
+const COMECA_COMO_RESULTADO = /^\[Resultado \d+ de \d+ — [\w.-]+(?: — FALHOU)?\]/;
+
 /**
- * Este texto é uma mensagem interna do protocolo (thought/action), e não uma resposta? Só FORMA. Quem chama tira antes o que há
+ * Este texto é uma mensagem interna do protocolo (thought/action, ou o resultado de uma ferramenta), e não uma resposta? Só FORMA. Quem chama tira antes o que há
  * para entregar (`action.content`); o que sobra e responde `true` aqui nunca vai ao usuário.
  *
  * JSON lido: a ação é das nossas, ou o texto todo é o JSON com `thought`/`action`. Com prosa em volta, um `thought` sozinho num
  * bloco de código pode ser o exemplo que o usuário pediu: aí, e no JSON que não se lê (cortado, malformado), valem as marcas do
  * protocolo fora de code fences.
  */
-export function ehJsonInterno(texto: string): boolean {
+export function ehMensagemInterna(texto: string): boolean {
     const limpo = texto.trim();
     if (!limpo) return false;
+    if (COMECA_COMO_RESULTADO.test(limpo)) return true;
     const parsed = parseProtocolJson(limpo);
     const lido = parsed !== null && hasProtocolKeys(parsed);
     if (lido) {

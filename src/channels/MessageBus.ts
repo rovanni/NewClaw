@@ -13,6 +13,7 @@ import crypto from 'crypto';
 import { AgentLoop } from '../loop/AgentLoop';
 import { SessionManager, type SessionKey } from '../session/SessionManager';
 import { composeSessionKey } from '../session/SessionKeyFactory';
+import { registrarDiaDeUso } from '../memory/ResultadosDeFerramenta';
 import type { OnboardingService } from '../services/OnboardingService';
 import {
     ChannelAdapter,
@@ -418,6 +419,8 @@ export class MessageBus {
             }
             this.recentMessageIds.set(dedupeKey, { status: 'in_flight', ts: Date.now() });
         }
+        // ADR-061: uma pessoa escreveu. O que o sistema reenvia (retomada, mensagens juntadas) não é um uso novo.
+        if (msg.metadata?.[MENSAGEM_JA_GRAVADA] !== true) registrarDiaDeUso();
         const markDone = () => { if (dedupeKey) this.recentMessageIds.set(dedupeKey, { status: 'done', ts: Date.now() }); };
         const markFailed = () => { if (dedupeKey) this.recentMessageIds.delete(dedupeKey); };
 

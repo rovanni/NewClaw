@@ -8,6 +8,7 @@ const log = createLogger('Memorycurator');
 import type { DomainSummaryService } from './DomainSummaryService';
 import { getDomainById } from './DomainRegistry';
 import type { ReflectionMemory } from './ReflectionMemory';
+import { resultadosDeFerramenta } from './ResultadosDeFerramenta';
 import { parseNodeMetadata } from './memoryTypes';
 
 interface CuratorResult {
@@ -251,6 +252,8 @@ export class MemoryCurator {
             // (30 dias) — não um número novo. Evidência de suficiência (ver relatório): nenhum
             // consumidor real de reflection_annotations lê além de 30 dias.
             const prunedReflections = this.reflectionMemory?.prune() ?? 0;
+            // ADR-061: os resultados de ferramenta vencidos (em dias de uso). Registra no log o que saiu.
+            resultadosDeFerramenta()?.limpar();
 
             if (prunedTraces > 0 || prunedMessages > 0 || prunedProcedural > 0 || prunedReflections > 0) {
                 log.info(`[StorageQuotas] Pruned ${prunedTraces} traces, ${prunedMessages} messages, ${prunedProcedural} procedural executions, ${prunedReflections} reflection annotations.`);

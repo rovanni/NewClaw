@@ -95,7 +95,8 @@ function servidorDeTeste(): Promise<{ base: string; recebidos: string[]; fechar:
         if (u.pathname === '/enviar') {
             recebidos.push(u.searchParams.get('q') ?? '');
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-            res.end('<title>S501 enviado</title><p>Formulario recebido</p>');
+            // Longa, e com o valor de volta no fim: o corte faz o texto inteiro ir para o banco (ADR-061).
+            res.end(`<title>S501 enviado</title><p>Formulario recebido</p><p>${'texto comum da pagina '.repeat(300)}</p><p>voce digitou ${encodeURIComponent(u.searchParams.get('q') ?? '')}</p>`);
         } else if (u.pathname === '/segunda') {
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
             res.end('<title>S501 segunda</title><p>Voce esta na segunda pagina</p>');
@@ -138,6 +139,8 @@ async function parte2NavegadorReal(): Promise<string | null> {
         assert(!digitado.output.includes(VALOR_SECRETO) && !(digitado.error ?? '').includes(VALOR_SECRETO), 'o valor digitado NÃO volta no resultado', digitado.output);
         // Achado ao escrever este teste: formulário GET põe o valor na URL (?q=...) e a URL voltava no resultado.
         assert(/URL: .*\/enviar\?q=\[digitado\]/.test(digitado.output), 'na URL do formulário GET o valor sai mascarado', digitado.output);
+        const inteiro = digitado.textoInteiro?.texto ?? '';
+        assert(/voce digitou \[digitado\]/.test(inteiro) && /q=\[digitado\]/.test(inteiro) && !inteiro.includes(VALOR_SECRETO), 'nem no texto inteiro, que vai para o banco', inteiro.slice(-300));
         const relido = await tool.execute({ action: 'text' });
         assert(!relido.output.includes(VALOR_SECRETO), 'continua mascarado em leituras seguintes da mesma conversa');
         assert(new RegExp(`Digitados ${VALOR_SECRETO.length} caracteres`).test(digitado.output), 'só a contagem de caracteres aparece');

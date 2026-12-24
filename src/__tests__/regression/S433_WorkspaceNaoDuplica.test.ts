@@ -31,6 +31,8 @@ async function main(): Promise<void> {
     console.log('\n=== S433-1 — a regra única ===');
     assert(semPrefixoDoWorkspace('workspace') === '', '"workspace" → raiz do workspace');
     assert(semPrefixoDoWorkspace('workspace/app') === 'app' && semPrefixoDoWorkspace('workspace\\app') === 'app', '"workspace/app" e "workspace\\app" → "app"');
+    assert(['./workspace', './workspace/', '.\\workspace', '././workspace'].every(c => semPrefixoDoWorkspace(c) === '') && semPrefixoDoWorkspace('./workspace/app') === 'app', '"./workspace" é o mesmo caminho');
+    assert(semPrefixoDoWorkspace('./app') === './app' && semPrefixoDoWorkspace('../workspace/app') === '../workspace/app' && semPrefixoDoWorkspace('.workspace') === '.workspace', 'só ele: outra pasta relativa não é tocada');
     assert(semPrefixoDoWorkspace('workspaces/app') === 'workspaces/app' && semPrefixoDoWorkspace('meu-workspace/app') === 'meu-workspace/app', 'nomes parecidos não são tocados');
     assert(semPrefixoDoWorkspace(path.join(ws, 'app')) === path.join(ws, 'app'), 'caminho absoluto não é tocado');
 
@@ -50,6 +52,11 @@ async function main(): Promise<void> {
     assert(r1.success === true && /genoffice-app/.test(r1.output), 'workdir "workspace" = a raiz do workspace (onde está genoffice-app)', r1.output);
     const r2 = await t.execute({ command: listar, workdir: process.platform === 'win32' ? 'workspace\\genoffice-app' : 'workspace/genoffice-app' });
     assert(r2.success === true && /marca\.txt/.test(r2.output), 'workdir "workspace\\genoffice-app" = a pasta certa', r2.output);
+    const r3 = await t.execute({ command: listar, workdir: './workspace' });
+    assert(r3.success === true && /genoffice-app/.test(r3.output), 'workdir "./workspace" também é a raiz', r3.output);
+    const ler = process.platform === 'win32' ? 'type .\\workspace\\genoffice-app\\marca.txt' : 'cat ./workspace/genoffice-app/marca.txt';
+    const r4 = await t.execute({ command: ler });
+    assert(r4.success === true && r4.output.includes('x'), 'e o caminho "./workspace/..." dentro do comando', r4);
     assert(!fs.existsSync(path.join(ws, 'workspace')), 'nenhuma pasta workspace\\workspace foi criada');
 
     try { fs.rmSync(ws, { recursive: true, force: true }); } catch { /* temporário */ }

@@ -25,7 +25,7 @@ import { MemoryManager, descreverNoDaMemoria } from '../memory/MemoryManager';
 import { SkillLearner } from './SkillLearner';
 import { AgentStateManager } from '../core/AgentStateManager';
 import { extractText } from './ResponseAdapter';
-import { ehJsonInterno } from '../shared/protocolJson';
+import { cabecalhoDoResultado, ehMensagemInterna } from '../shared/protocolJson';
 import { AuthorizationManager, textoOuLiteral } from './AuthorizationManager';
 import { ProtocolParser, detectDegeneratedOutput } from './ProtocolParser';
 import { createLogger } from '../shared/AppLogger';
@@ -58,7 +58,7 @@ import type { ContinuationContext, WorkflowStepResult, AuthDecision } from './Wo
 
 import {
     ToolResult, ToolExecutor, LoopMetrics, ChannelContext,
-    AcaoJaExecutada, AgentLoopConfig, ProcessedResult, ContextAwareTool, toolResultForModel, textoDaAcaoJaExecutada, motivoDaFalhaParaOModelo, GroundingBlock, ProviderFailure
+    AcaoJaExecutada, AgentLoopConfig, ProcessedResult, ContextAwareTool, toolResultForModel, resultadoNoRastro, textoDaAcaoJaExecutada, motivoDaFalhaParaOModelo, mandaLerResultado, GroundingBlock, ProviderFailure
 } from './agentLoopTypes';
 import { buildMasterPrompt } from './agentPrompts';
 import { parseLLMResponse, extractFinalText } from './agentOutputParser';
@@ -870,7 +870,7 @@ export class AgentLoop {
         return AgentLoop.resultadosQueCabem(itens, disponivel).map((r, i) => ({
             role: 'tool' as const,
             content: r.ferramenta
-                ? `[Resultado ${i + 1} de ${itens.length} — ${r.ferramenta}${r.falhou ? ' — FALHOU' : ''}]${r.argumentos ? `\nChamada: ${r.argumentos}` : ''}\n${r.resultado}`
+                ? `${cabecalhoDoResultado(i + 1, itens.length, r.ferramenta, r.falhou)}${r.argumentos ? `\nChamada: ${r.argumentos}` : ''}\n${r.resultado}`
                 : r.resultado,
         }));
     }
@@ -1065,9 +1065,9 @@ export class AgentLoop {
         for (let i = 0; i < steps.length; i++) {
             const step = steps[i];
             if (step.type !== 'tool_result') continue;
-            const d = step.data as { tool: string; success?: boolean; output?: string; error?: string; deliveryFacts?: string[] };
+            const d = step.data as { tool: string; success?: boolean; output?: string; error?: string; deliveryFacts?: string[]; exitCode?: number };
             // Com os fatos da entrega (ADR-007), como o modelo recebeu: sem eles a resposta final deixava de contar o fato.
-            const output = d.success === false ? String(d.error ?? '') : toolResultForModel({ success: true, output: String(d.output ?? ''), deliveryFacts: d.deliveryFacts });
+            const output = d.success === false ? String(d.error ?? '') : toolResultForModel({ success: true, output: String(d.output ?? ''), deliveryFacts: d.deliveryFacts, exitCode: d.exitCode });
             if (!output) continue;
 
             let input: string | undefined;
@@ -2419,6 +2419,15 @@ export class AgentLoop {
         return texto || 'Nenhum nome de ferramenta informado.';
     }
 
+    /**
+     * ADR-061: se o agente está diante de um resultado cortado, a ferramenta que lê o resto entra na lista. Num pedido de "rodar
+     * comando" ela ficava só no catálogo, e o modelo repetia o comando em vez de carregá-la (teste real, 24/12/2026).
+     */
+    private porLeitorDeResultadoNaLista(mensagens: LLMMessage[], toolDefs: ToolDefinition[], channelContext?: ChannelContext): void {
+        if (toolDefs.some(d => d.name === 'read_document') || !this.registroDoTurno(channelContext).has('read_document')) return;
+        if (mensagens.some(m => mandaLerResultado(m.content ?? ''))) this.carregarFerramentas(['read_document'], toolDefs, channelContext);
+    }
+
     // ── LLM call with fallback ─────────────────────────────────────────────────
 
     private async callLLMWithFallback(messages: LLMMessage[], toolDefs: ToolDefinition[], chatProfile: ModelProfile, signal?: AbortSignal, phase: string = 'loop'): Promise<LLMResult> {
@@ -2665,7 +2674,7 @@ export class AgentLoop {
             // para que subToolFailures descreva todas as falhas ocorridas, não só as
             // registradas pelos outros dois dispatches. FSM permanece em THINKING.
             traceManager.addStep(trace, 'tool_call',   { tool: toolName, input: toolArgs });
-            traceManager.addStep(trace, 'tool_result', { tool: toolName, success: false, error: toolResult.error });
+            traceManager.addStep(trace, 'tool_result', resultadoNoRastro(toolName, toolResult));
             log.warn(`[FAST-PATH] Tool "${toolName}" failed (${toolResult.error}) — falling back`);
             return null; // FSM stays in THINKING — loop proceeds normally
         }
@@ -2677,7 +2686,7 @@ export class AgentLoop {
         move('TOOL_COMPLETED', { step: 1, tool: toolName, success: true });
 
         traceManager.addStep(trace, 'tool_call',   { tool: toolName, input: toolArgs });
-        traceManager.addStep(trace, 'tool_result', { tool: toolName, success: true, output: toolResult.output, ...(toolResult.alteracao ? { alteracao: toolResult.alteracao } : {}) });
+        traceManager.addStep(trace, 'tool_result', resultadoNoRastro(toolName, toolResult));
         this.registrarAlteracao(conversationId, toolResult);
         this.decisionMemory.recordFromLoop(toolName, true, 0, userText);
         this.skillLearner.recordPattern(toolName, true, 0, intentDecision.topicSlug);
@@ -2980,7 +2989,7 @@ export class AgentLoop {
                         cycleHistory.push({ step: stepCount, tool: toolCall.name, input: JSON.stringify(toolCall.arguments), status: result.result.success ? 'success' : 'error' });
                         // No registro do turno, como os outros caminhos: sem isto o juiz e a resposta final não viam o que rodou aqui.
                         traceManager.addStep(trace, 'tool_call', { tool: result.finalToolName, input: result.finalArgs ?? toolCall.arguments });
-                        traceManager.addStep(trace, 'tool_result', { tool: result.finalToolName, success: result.result.success, output: result.result.output, error: result.result.error, ...(result.result.deliveryFacts?.length ? { deliveryFacts: result.result.deliveryFacts } : {}), ...(result.result.alteracao ? { alteracao: result.result.alteracao } : {}), ...(result.result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
+                        traceManager.addStep(trace, 'tool_result', resultadoNoRastro(result.finalToolName, result.result));
                         this.registrarAlteracao(conversationId, result.result);
                         // Mesmo fix dos caminhos nativo/json_action acima — este é justamente o
                         // caminho que despacha send_audio/send_document/send_image/send_video
@@ -3197,7 +3206,7 @@ export class AgentLoop {
             if (!synthesisText || synthesisText.length < 20) {
                 synthesisText = extractFinalText(synthesisResponse, parseLLMResponse(rawSynthesis));
             }
-            if ((!synthesisText || synthesisText.length < 20) && !ehJsonInterno(rawSynthesis)) {
+            if ((!synthesisText || synthesisText.length < 20) && !ehMensagemInterna(rawSynthesis)) {
                 synthesisText = rawSynthesis
                     .replace(/^\s*\{[\s\S]*\}\s*$/, '')
                     .replace(/```[\s\S]*?```/g, '')
@@ -3537,7 +3546,7 @@ export class AgentLoop {
                 // (as tools retornam `{ success: false, output: '', error }`), então gravar só
                 // `output` registrava QUE falhou e perdia o PORQUÊ — e o GoalExecutionLoop, sem o
                 // motivo, acabava reusando a resposta ao usuário como se fosse erro.
-                traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.deliveryFacts?.length ? { deliveryFacts: result.deliveryFacts } : {}), ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
+                traceManager.addStep(trace, 'tool_result', resultadoNoRastro(resolvedToolName, result));
                 this.registrarAlteracao(conversationId, result);
                 this.decisionMemory.recordFromLoop(resolvedToolName, result.success, toolDuration, userText);
                 this.skillLearner.recordPattern(resolvedToolName, result.success, toolDuration, intentDecision.topicSlug);
@@ -4013,7 +4022,7 @@ export class AgentLoop {
         traceManager.addStep(trace, 'tool_call', { tool: resolvedToolName, input: resolvedArgs });
         // ADR-011 — mesma razão do caminho json_action acima: sem `error`, o trace registra a
         // falha e perde o motivo, que só existe em `ToolResult.error`.
-        traceManager.addStep(trace, 'tool_result', { tool: resolvedToolName, success: result.success, output: result.output, error: result.error, ...(result.deliveryFacts?.length ? { deliveryFacts: result.deliveryFacts } : {}), ...(result.alteracao ? { alteracao: result.alteracao } : {}), ...(result.argumentosRecusados ? { argumentosRecusados: true } : {}) });
+        traceManager.addStep(trace, 'tool_result', resultadoNoRastro(resolvedToolName, result));
         this.registrarAlteracao(conversationId, result);
         this.decisionMemory.recordFromLoop(resolvedToolName, result.success, toolDuration, userText);
         this.skillLearner.recordPattern(resolvedToolName, result.success, toolDuration, intentDecision.topicSlug);
@@ -5157,6 +5166,7 @@ export class AgentLoop {
                 }
             }
 
+            this.porLeitorDeResultadoNaLista(loopMessages, toolDefs, channelContext);
             move('LLM_REQUEST', { step: stepCount });
             const response = await this.callLLMWithFallback(loopMessages, toolDefs, chatProfile, turnSignal);
             move('LLM_RESPONSE', { step: stepCount, status: response.status });

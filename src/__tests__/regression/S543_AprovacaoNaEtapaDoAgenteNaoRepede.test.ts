@@ -103,7 +103,7 @@ async function main(): Promise<void> {
         const secao = GoalExecutionLoop.secaoDoPlanoParaEtapa(goal, goal.currentPlan[3], { saidasCompletas: new Map() } as any, 60000);
         const doStep3 = secao.slice(secao.indexOf('--- step_3'), secao.indexOf('[FIM DOS RESULTADOS ANTERIORES]'));
         assert(doStep3.includes('Patrimonio final apos 40 anos: R$ 15164493.32'), 'o resultado do step_3 chega à etapa seguinte', doStep3);
-        assert(!doStep3.includes(MARCA_NOTA_FALSA) && !doStep3.includes('só o trecho guardado'),
+        assert(!doStep3.includes(MARCA_NOTA_FALSA) && !doStep3.includes('ficaram guardados'),
             `saída de ${SAIDA_DO_SCRIPT.length} caracteres, inteira no registro: sem nota de corte`, doStep3);
 
         // Controle: o trecho guardado no limite do registro (web_search guarda 300) segue com o corte declarado.
@@ -111,7 +111,7 @@ async function main(): Promise<void> {
             { id: 'b1', planStepId: 'step_1', toolName: 'web_search', args: {}, result: 'success', output: 'x'.repeat(300), durationMs: 1, executedAt: Date.now(), planGeneration: 0 },
         ] };
         const secaoCheia = GoalExecutionLoop.secaoDoPlanoParaEtapa(cheio, cheio.currentPlan[3], { saidasCompletas: new Map() } as any, 60000);
-        assert(secaoCheia.includes('só o trecho guardado no registro do objetivo'), 'trecho no limite do registro: o corte continua declarado', secaoCheia.slice(0, 300));
+        assert(secaoCheia.includes('só os primeiros 300 caracteres ficaram guardados'), 'trecho no limite do registro: o corte continua declarado', secaoCheia.slice(0, 300));
     }
 
     console.log('\n--- S543.2 — "apresentar" com o dado já obtido: a regra não manda executar de novo ---');

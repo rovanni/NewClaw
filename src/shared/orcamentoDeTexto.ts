@@ -95,3 +95,83 @@ export function mensagemNoLimite(text: string, maxChars: number): string {
     const util = Math.max(0, maxChars - aviso(maxChars).length);
     return util > 0 ? comecoEFim(text, util + aviso(util).length, aviso(util)) : aviso(0);
 }
+
+/** Quanto de uma linha vai em cada achado: uma linha pode ter o texto inteiro (JSON sem quebras). */
+const TRECHO_DA_LINHA = 300;
+
+/** Quais linhas mostrar: as que têm um destes textos e nenhum daqueles. Vários textos num campo vêm separados por `|`. */
+export interface FiltroDeLinhas { com?: string; sem?: string }
+
+/** `a|b` vira os dois textos. Só separadores: vale como está escrito. */
+function textosDoFiltro(pedido: string | undefined): string[] {
+    const inteiro = (pedido ?? '').trim();
+    if (!inteiro) return [];
+    const partes = [...new Set(inteiro.split('|').map(t => t.trim()).filter(Boolean))];
+    return partes.length > 0 ? partes : [inteiro];
+}
+
+/** Cada texto é literal: `(x) [y]` é o que está escrito, não uma expressão regular. */
+const algumDe = (textos: string[], flags: string): RegExp => new RegExp(textos.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), flags);
+
+/** Onde está cada achado: `[início, fim]` do texto procurado, ou o começo da linha quando só se excluem linhas. */
+function* achadosDoFiltro(texto: string, com: string[], sem: string[], inicio: number): Generator<[number, number]> {
+    if (sem.length === 0) {
+        for (const m of texto.slice(inicio).matchAll(algumDe(com, 'gi'))) yield [inicio + m.index, inicio + m.index + m[0].length];
+        return;
+    }
+    const excluida = algumDe(sem, 'i'), pedida = com.length > 0 ? algumDe(com, 'i') : undefined;
+    for (let de = inicio; de < texto.length;) {
+        const quebra = texto.indexOf('\n', de), ate = quebra < 0 ? texto.length : quebra;
+        const linha = texto.slice(de, ate);
+        const m = pedida?.exec(linha);
+        if (linha.trim() && (!pedida || m) && !excluida.test(linha)) yield [de + (m?.index ?? 0), de + (m ? m.index + m[0].length : 0)];
+        de = ate + 1;
+    }
+}
+
+/**
+ * As linhas de `texto` que passam no filtro (sem distinguir maiúsculas), a partir do caractere `inicio`, em até `max`
+ * caracteres. Cada uma leva o número da linha e a posição do achado, para ler em volta dela. O que não coube é declarado, com
+ * a posição de onde continuar. Uma linha com o texto várias vezes conta uma vez por trecho mostrado.
+ *
+ * `|` e `sem` vieram do teste com modelos locais (24/12/2026): eles procuravam `erro|alerta|diferente` como um texto só,
+ * liam "nenhuma linha" e diziam que não havia nada; e, para achar a linha diferente, precisavam excluir a comum.
+ */
+export function linhasDoFiltro(texto: string, filtro: FiltroDeLinhas, max: number, inicio = 0): string {
+    const com = textosDoFiltro(filtro.com), sem = textosDoFiltro(filtro.sem);
+    const achados: string[] = [];
+    let usado = 0, total = 0, linha = 1, contadaAte = 0, continuarEm = -1, mostradoAte = 0;
+    for (const [onde, fimDoTermo] of achadosDoFiltro(texto, com, sem, inicio)) {
+        if (onde < mostradoAte) continue;
+        total++;
+        // As pontas da linha só são procuradas até onde o trecho alcança: numa linha de 1 MB, cada achado varreria o texto todo.
+        const janela = Math.max(0, onde - TRECHO_DA_LINHA);
+        const antes = texto.slice(janela, onde).lastIndexOf('\n');
+        const inicioDaLinha = antes >= 0 ? janela + antes + 1 : janela;
+        const depois = texto.slice(fimDoTermo, fimDoTermo + TRECHO_DA_LINHA).indexOf('\n');
+        const fimDaLinha = depois >= 0 ? fimDoTermo + depois : Math.min(texto.length, fimDoTermo + TRECHO_DA_LINHA);
+        const de = fimDaLinha - inicioDaLinha <= TRECHO_DA_LINHA ? inicioDaLinha : Math.max(inicioDaLinha, onde - TRECHO_DA_LINHA / 3);
+        const ate = Math.max(fimDoTermo, Math.min(fimDaLinha, de + TRECHO_DA_LINHA));
+        const cortadoAntes = de > 0 && texto[de - 1] !== '\n', cortadoDepois = ate < texto.length && texto[ate] !== '\n';
+        if (continuarEm < 0) {
+            for (let i = texto.indexOf('\n', contadaAte); i >= 0 && i < onde; i = texto.indexOf('\n', i + 1)) { linha++; contadaAte = i + 1; }
+            const achado = `[linha ${linha}, caractere ${onde}] ${cortadoAntes ? '…' : ''}${texto.slice(de, ate)}${cortadoDepois ? '…' : ''}`;
+            if (achados.length > 0 && usado + achado.length > max) continuarEm = onde;
+            else { achados.push(achado); usado += achado.length + 1; }
+        }
+        mostradoAte = Math.max(ate, onde + 1);
+    }
+    const lista = (textos: string[], juncao: string) => textos.map(t => `"${t}"`).join(juncao);
+    const pedido = [com.length > 0 ? `com ${lista(com, ' ou ')}` : '', sem.length > 0 ? `sem ${lista(sem, ' nem ')}` : ''].filter(Boolean).join(' e ');
+    const aPartir = inicio > 0 ? ` a partir do caractere ${inicio}` : '';
+    if (total === 0) {
+        // Teste com modelos locais (24/12/2026): "nenhuma linha com erro" virava "não há nada fora do comum".
+        const oQueNaoDiz = sem.length > 0 ? '' : '. Isto não diz o que as linhas têm: para ver as que fogem do comum, use sem="<o que se repete nas outras>"';
+        return `[nenhuma linha ${pedido}${aPartir}; o texto tem ${texto.length} caracteres${oQueNaoDiz}]`;
+    }
+    const resto = continuarEm < 0 ? '' : `: mostrando ${achados.length} — para ver as seguintes, repita com start_char=${continuarEm}`;
+    // Quantas linhas o texto tem: sem isso, 19.999 achados em 20.000 linhas foram lidos como "todas" (modelo local, 24/12/2026).
+    let linhasDoTexto = texto.endsWith('\n') ? 0 : 1;
+    for (let i = texto.indexOf('\n'); i >= 0; i = texto.indexOf('\n', i + 1)) linhasDoTexto++;
+    return `[${total} trecho(s) ${pedido}${aPartir}, num texto de ${linhasDoTexto} linha(s)${resto}]\n${achados.join('\n')}`;
+}

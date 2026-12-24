@@ -177,7 +177,7 @@ async function main(): Promise<void> {
         assert(doPlanoAtual.includes('--- step_1') && !doPlanoAtual.includes('de outra geração'), 'resultado de outra geração não entra como se fosse do passo de mesmo id', doPlanoAtual);
 
         const semEstado = GoalExecutionLoop.secaoDoPlanoParaEtapa(goal, passo, {} as any, 60000);
-        assert(semEstado.includes('só o trecho guardado no registro do objetivo'), 'goal retomado (sem o estado da execução): o corte do registro é declarado');
+        assert(semEstado.includes('só os primeiros 300 caracteres ficaram guardados'), 'goal retomado (sem o estado da execução): o corte do registro é declarado');
 
         const apertado = GoalExecutionLoop.secaoDoPlanoParaEtapa(goal, passo, { saidasCompletas: new Map([['0:step_1', grande]]) } as any, 2000);
         assert(/cortado para caber: mostrando \d+ de \d+ caracteres/.test(apertado), 'sem orçamento para tudo: corte declarado, com quanto foi mostrado');
@@ -185,7 +185,7 @@ async function main(): Promise<void> {
         const gel = ler('src', 'loop', 'GoalExecutionLoop.ts');
         assert(!gel.includes("'\\nOutputs relevantes dos steps anteriores:'") && !gel.includes("'\\nSteps já executados:'"),
             'a representação curta duplicada (150–200 chars) saiu do contexto cognitivo');
-        assert(/\(\(a\.acaoAprovada \? undefined : state\.saidasCompletas\?\.get\(chaveDaSaida\(a\.planGeneration, a\.planStepId\)\)\) \?\? a\.output/.test(gel),
+        assert(/GoalExecutionLoop\.resultadoDaTentativa\(goal, a, state\.saidasCompletas\)\.texto,/.test(gel),
             'o juiz recebe a mesma fonte completa dos passos anteriores');
         assert(/state\.saidasCompletas\?\.set\(chaveDaSaida\(goal\.planGeneration, step\.id\), toolResult\.output\)/.test(gel)
             && /saidasCompletas: new Map\(\)/.test(gel), 'a saída completa de cada passo é guardada no estado local da execução');

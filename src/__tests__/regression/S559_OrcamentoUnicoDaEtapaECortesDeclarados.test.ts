@@ -24,6 +24,7 @@ const PASTA = fs.mkdtempSync(path.join(os.tmpdir(), 'newclaw-s559-'));
 process.env.WORKSPACE_DIR = PASTA;
 delete process.env.OLLAMA_NUM_CTX;
 
+import { avisoDoTrecho } from '../../loop/agentLoopTypes';
 import { AgentLoop } from '../../loop/AgentLoop';
 import { WorkflowEngine } from '../../loop/WorkflowEngine';
 import { PlanStep } from '../../loop/GoalTypes';
@@ -32,6 +33,7 @@ import { SessionManager } from '../../session/SessionManager';
 import { SessionContext } from '../../session/SessionContext';
 import { MemoryManager } from '../../memory/MemoryManager';
 import { ExecCommandTool } from '../../tools/exec_command';
+import { SshExecTool } from '../../tools/ssh_exec';
 import { ReadDocumentTool } from '../../tools/read_document';
 import { WebNavigateTool } from '../../tools/web_navigate';
 import { WebSearchTool } from '../../tools/web_search';
@@ -46,7 +48,7 @@ function assert(c: boolean, m: string, d?: unknown): void {
 
 const TAREFA = 'Resumir o inventário fictício';
 const FIM = 'O inventário tem 3 itens.';
-interface Vista { mensagens: Array<{ role: string; content: string; toolCalls?: unknown }>; ferramentas: number; total: number }
+interface Vista { mensagens: Array<{ role: string; content: string; toolCalls?: unknown }>; ferramentas: number; total: number; nomes: string[] }
 interface Opcoes {
     /** Janela do modelo do turno; ausente = não medida. */
     janela?: number;
@@ -57,6 +59,10 @@ interface Opcoes {
     saidas: number[];
     descricaoDaFerramenta?: number;
     argumento?: number;
+    /** ADR-061: o que vem no fim da primeira saída da ferramenta (a nota do corte), e o `read_document` registrado. */
+    notaDaSaida?: string;
+    comLeitor?: boolean;
+    permitidas?: string[];
 }
 
 /** Uma etapa real: GoalExecutionLoop → AgentLoop → SessionContext → ContextBudget. Só o modelo e o roteador são falsos. */
@@ -78,8 +84,9 @@ async function etapa(o: Opcoes) {
     agente.registerTool({
         name: 'consultar', description: 'consulta'.padEnd(o.descricaoDaFerramenta ?? 0, ' x'),
         parameters: { type: 'object', properties: { alvo: { type: 'string' } } },
-        execute: async () => ({ success: true, output: `lote ${++executadas} `.padEnd(o.saidas[executadas - 1] ?? 10, 'dado ') }),
+        execute: async () => ({ success: true, output: `lote ${++executadas} `.padEnd(o.saidas[executadas - 1] ?? 10, 'dado ') + (executadas === 1 ? o.notaDaSaida ?? '' : '') }),
     });
+    if (o.comLeitor) agente.registerTool({ name: 'read_document', description: 'lê documento', parameters: { type: 'object', properties: { filename: { type: 'string' } } }, execute: async () => ({ success: true, output: 'x' }) });
     agente.workflowEngine = new WorkflowEngine();
     agente.intentRouter = { route: async () => ({
         intent: 'pedido', category: 'information', executionMode: 'hybrid', confidence: 0.5, source: 'llm', modelCategory: 'chat',
@@ -93,7 +100,7 @@ async function etapa(o: Opcoes) {
         if (fase !== 'loop') return { status: 'success', content: FIM, attempts: [], interrupted: false };
         const ferramentas = defs.reduce((n: number, d) => n + JSON.stringify(d).length, 0);
         const total = ferramentas + mensagens.reduce((n, m) => n + String(m.content ?? '').length + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0), 0);
-        vistas.push({ mensagens: mensagens.map(m => ({ ...m })), ferramentas, total });
+        vistas.push({ mensagens: mensagens.map(m => ({ ...m })), ferramentas, total, nomes: defs.map((d: any) => d.name) });
         const n = vistas.length;
         if (n > o.saidas.length) return { status: 'success', content: FIM, attempts: [], interrupted: false };
         return { status: 'success', content: '', toolCalls: [{ id: `c${n}`, name: 'consultar', arguments: { alvo: `alvo ${n} `.padEnd(o.argumento ?? 0, 'z') } }], attempts: [], interrupted: false };
@@ -122,7 +129,7 @@ async function etapa(o: Opcoes) {
     let log = '';
     (process.stdout.write as unknown) = (s: string): boolean => { log += s; return true; };
     try {
-        await (loop as any).dispatchAgentloopStep(goal, plano[1], { channel: 'test', chatId: 'c' }, 1,
+        await (loop as any).dispatchAgentloopStep(goal, plano[1], { channel: 'test', chatId: 'c', ...(o.permitidas ? { ferramentasPermitidas: o.permitidas } : {}) }, 1,
             { ...emptyState(goal.id), saidasCompletas: new Map([['0:s1', anterior]]) }, Date.now(), new Map(), []);
         await t.flush();
     } finally { process.stdout.write = saida; }
@@ -187,6 +194,18 @@ async function main(): Promise<void> {
             'argumentos grandes contam para o limite: nenhuma chamada sai acima da capacidade', args.vistas.map(v => v.total));
     }
 
+    console.log('\n=== S559-6 — diante de um resultado cortado, a ferramenta que lê o resto está na lista (ADR-061) ===');
+    {
+        const nota = `\n${avisoDoTrecho(10, { id: 'resultado:20260101-0123456789', tamanho: 5000, completo: true })}`;
+        const base = { janela: 32768, tetoDoChat: C32, resultadoAnterior: 400, saidas: [10, 10], comLeitor: true };
+        const com = await etapa({ ...base, notaDaSaida: nota });
+        assert(!com.vistas[0].nomes.includes('read_document') && com.vistas.slice(1).every(v => v.nomes.filter(n => n === 'read_document').length === 1), 'entra quando a nota do corte aparece, uma vez só', com.vistas.map(v => v.nomes));
+        const sem = await etapa(base);
+        assert(sem.vistas.length === 3 && sem.vistas.every(v => !v.nomes.includes('read_document')), 'sem corte, continua só no catálogo (a economia de hoje fica)', sem.vistas.map(v => v.nomes));
+        const barrada = await etapa({ ...base, notaDaSaida: nota, permitidas: ['consultar'] });
+        assert(barrada.vistas.length === 3 && barrada.vistas.every(v => !v.nomes.includes('read_document')), 'e o turno que não pode usá-la não a recebe', barrada.vistas.map(v => v.nomes));
+    }
+
     console.log('\n=== S559-5 — a conta do espaço, e o turno que não é etapa ===');
     {
         assert(AgentLoop.espacoDoPedido(90_000, 20_000) === 40_000, 'capacidade menos o ocupado menos um terço');
@@ -216,8 +235,18 @@ async function main(): Promise<void> {
             'falha: o fim e o código de saída chegam ao agente (antes: sumiam)', erro.output.slice(-120));
         const pequeno = await exec.execute({ command: script('pequeno.js', `process.stdout.write('só isto');`) });
         assert(pequeno.output === 'só isto', 'saída que cabe vai como veio', pequeno.output);
-        const ssh = fs.readFileSync(path.join(__dirname, '../../tools/ssh_exec.ts'), 'utf-8');
-        assert(!/\.slice\(0, 8000\)/.test(ssh) && (ssh.match(/saidaParaOAgente\((output\.trim\(\)|e\.combinedOutput)\)/g) ?? []).length === 2, 'ssh_exec: sucesso e falha pelo mesmo corte declarado');
+        // Um node no lugar do ssh: sem rede, com o processo e a mensagem de erro de verdade.
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const cp = require('child_process'), original = cp.execFile;
+        for (const [nome, fim] of [['sucesso', ''], ['falha', ' process.exitCode = 3;']]) {
+            cp.execFile = (_f: string, a: string[], o: unknown, cb: unknown) => original(process.execPath, ['-e', grande + fim, '--', ...a], o, cb);
+            try {
+                const remoto = await new SshExecTool().execute({ host: 'teste@exemplo', command: 'listar' });
+                const visto = remoto.output;
+                assert(remoto.success === !fim && visto.length <= 8000 && visto.includes('PRIMEIRA-LINHA') && visto.includes('ULTIMA-LINHA') && /\d+ de 400\d\d caracteres/.test(visto) && visto.includes('[exit code: 3]') === !!fim,
+                    `ssh_exec, ${nome}: começo, fim e o corte declarado`, visto.slice(-200));
+            } finally { cp.execFile = original; }
+        }
     }
 
     console.log('\n=== S559-7 — documento e página cortados dizem o tamanho original ===');
@@ -246,12 +275,12 @@ async function main(): Promise<void> {
             assert(pagina.excerpt.includes(linha(5)) && pagina.excerpt.includes(`de ${inteiro} caracteres`), 'web_search: o trecho lido diz que a página continua', pagina.excerpt);
             const nav = Object.create(WebNavigateTool.prototype) as any;
             nav.dumpUrlWithTextBrowser = async () => null;
-            const aberta = await nav.openUrl('https://exemplo.test/', 12_000) as string;
+            const aberta = (await nav.openUrl('https://exemplo.test/', 12_000)).visto as string;
             assert(aberta.includes(`de ${inteiro} caracteres`) && aberta.includes('(os primeiros 12 de 20)'), 'web_navigate: texto e lista de links declaram o que ficou de fora', aberta.slice(0, 300));
             // Página que enche o limite: a página seguida por um link diz o mesmo tamanho que ela diz aberta sozinha.
             const tamanhoDito = (t: string) => Number([...t.matchAll(/de (\d+) caracteres mostrados/g)].pop()?.[1]);
-            const seguida = await nav.followLink('https://exemplo.test/', 'n3', 1000) as string;
-            const original = (await nav.openUrl('https://exemplo.test/3', 1_000_000) as string).length;
+            const seguida = (await nav.followLink('https://exemplo.test/', 'n3', 1000)).visto as string;
+            const original = ((await nav.openUrl('https://exemplo.test/3', 1_000_000)).visto as string).length;
             assert(seguida.length <= 1000 && seguida.startsWith('Link seguido: n3') && tamanhoDito(seguida) > 1100 && tamanhoDito(seguida) <= original,
                 'web_navigate: seguir um link corta uma vez só e diz o tamanho da página, não o do texto já cortado', { dito: tamanhoDito(seguida), original });
         } finally { globalThis.fetch = fetchReal; }

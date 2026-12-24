@@ -81,6 +81,11 @@ export interface StepExecutionFacts {
      * sem chamar nada; sem isto o juiz via "nenhuma ferramenta chamada" e recusava a resposta certa.
      */
     acoesAprovadas?: Array<{ chamada: string; saida: string; soTrecho: boolean }>;
+    /**
+     * Só quando a etapa não chamou nada: o que outras etapas deste objetivo já tinham obtido, uma chamada por item. A etapa de
+     * resposta escreve a partir disto, e "ferramentas chamadas: nenhuma", sozinho, era lido como resposta inventada (24/12/2026).
+     */
+    obtidoAntes?: string[];
 }
 
 function describeFacts(facts: StepExecutionFacts): string[] {
@@ -92,6 +97,7 @@ function describeFacts(facts: StepExecutionFacts): string[] {
         `- Arquivos gravados/produzidos: ${facts.artifacts === undefined ? 'não registrado para este tipo de etapa' : facts.artifacts.length > 0 ? [...new Set(facts.artifacts)].slice(0, 8).join(', ') : 'nenhum'}`,
         ...(facts.acoesAprovadas ?? []).map(a =>
             `- Executada nesta etapa depois de aprovada pela pessoa: ${a.chamada}\n  Saída${a.soTrecho ? ` (só os primeiros ${a.saida.length} caracteres ficaram guardados)` : ''}: ${a.saida || '(vazia)'}`),
+        ...(facts.obtidoAntes?.length ? [`- Obtido por outras etapas deste objetivo antes desta, e disponível para ela sem nova chamada:\n${facts.obtidoAntes.join('\n')}`] : []),
     ];
 }
 

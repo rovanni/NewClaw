@@ -1,5 +1,5 @@
 import { normalizeFromRaw } from './ResponseAdapter';
-import { ehJsonInterno, parseProtocolJson, type ParsedLLMResponse } from '../shared/protocolJson';
+import { ehMensagemInterna, parseProtocolJson, type ParsedLLMResponse } from '../shared/protocolJson';
 import type { LLMResult } from '../core/ProviderFactory';
 import { stripHtmlTags } from '../shared/stripHtmlTags';
 
@@ -46,7 +46,7 @@ export function extractFinalText(response: LLMResult, _atomicData: unknown): str
     const sanitized = sanitizeContent(response.content || '');
     // Qualquer outra mensagem do protocolo sem texto para entregar (lista que não se entendeu, só o pensamento, resposta
     // final vazia, JSON cortado): é controle interno, nunca resposta (VPS, 23/12/2026).
-    if (ehJsonInterno(sanitized)) return '';
+    if (ehMensagemInterna(sanitized)) return '';
     if (sanitized) return sanitized;
 
     // Last resort: the model returned only thinking-tag content.
