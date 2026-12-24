@@ -420,6 +420,10 @@ export class WebSearchTool implements ToolExecutor {
      *
      * Consequência assumida: para quem nunca configurou nada, o SearXNG deixa de devolver
      * resultados — antes devolvia, via `searx.be`. É a correção, não um efeito colateral.
+     *
+     * Lista vazia só vale como "nenhum resultado" se todos os motores responderam. O SearXNG agrega motores e, com um deles
+     * bloqueado (CAPTCHA, limite de pedidos, tempo esgotado), responde HTTP 200 com `results: []` e o motor em
+     * `unresponsive_engines`: a busca ficou incompleta, e isso se relata como falha da fonte (revisão de 23/12/2026).
      */
     private async searXNG(query: string, maxResults: number): Promise<SearchCandidate[]> {
         const configurado = (process.env.SEARXNG_URL || '').trim();
@@ -434,11 +438,16 @@ export class WebSearchTool implements ToolExecutor {
         });
         exigirHttp200(resp);
 
-        const data = await resp.json() as { results?: Array<{ title?: string; url?: string; content?: string; [key: string]: unknown }> };
+        const data = await resp.json() as { results?: Array<{ title?: string; url?: string; content?: string; [key: string]: unknown }>; unresponsive_engines?: unknown };
         if (!data || typeof data !== 'object' || !Array.isArray(data.results)) {
             throw new Error('Resposta HTTP 200 inválida (campo results ausente)');
         }
         const results = data.results;
+        const semResposta = Array.isArray(data.unresponsive_engines) ? data.unresponsive_engines : [];
+        if (results.length === 0 && semResposta.length > 0) {
+            const motores = semResposta.map(m => this.cleanText(Array.isArray(m) ? m.map(String).join(': ') : String(m))).join(', ');
+            throw new Error(`busca incompleta: nenhum resultado e motores sem resposta (${motores})`);
+        }
         return results.slice(0, maxResults).map((item: { title?: string; url?: string; content?: string; [key: string]: unknown }) => ({
             title: this.cleanText(item.title || ''),
             url: String(item.url || '').trim(),

@@ -1030,6 +1030,20 @@ export class AgentLoop {
     }
 
     /**
+     * Registra no rastro um envio adiado: aceito agora, entregue pelo objetivo depois da validação. `deferred` é o que separa
+     * "adiada" de "entrega_confirmada" em `montarRegistroDeExecucaoDoTurno`; sem ele, o juiz lia como entregue o que ainda não saiu.
+     */
+    private recordDeferredDeliveryInTrace(
+        trace: ExecutionTrace,
+        tool: string,
+        input: Record<string, unknown>,
+        output: string,
+    ): void {
+        traceManager.addStep(trace, 'tool_call', { tool, input });
+        traceManager.addStep(trace, 'tool_result', { tool, success: true, deferred: true, output });
+    }
+
+    /**
      * ADR-010 §4 — evidências candidatas do turno, derivadas de ExecutionTrace.steps. Substitui
      * `lastToolExecution` (só a última execução) como fonte para C1: no incidente River
      * (08/08/2026), a resposta falava de um ativo cujo dado veio de uma chamada ANTERIOR à
@@ -1043,16 +1057,6 @@ export class AgentLoop {
      * Nunca lança: roda FORA do try que envolve a chamada ao juiz (ver commitResponse) — uma
      * exceção aqui não pode escapar para o catch fail-open externo.
      */
-    private recordDeferredDeliveryInTrace(
-        trace: ExecutionTrace,
-        tool: string,
-        input: Record<string, unknown>,
-        output: string,
-    ): void {
-        traceManager.addStep(trace, 'tool_call', { tool, input });
-        traceManager.addStep(trace, 'tool_result', { tool, success: true, output });
-    }
-
     private static evidencesFromTrace(trace: ExecutionTrace): EvidenceItem[] {
         const evidences: EvidenceItem[] = [];
         const steps = trace.steps;
@@ -1423,16 +1427,17 @@ export class AgentLoop {
             const confirmada = entries.some(e => e.tool === tool && e.state === 'entrega_confirmada')
                 || (tool === 'send_audio' && channelContext?.deliveryTracking?.isAudioAlreadySent?.() === true);
             const adiada = entries.some(e => e.tool === tool && e.state === 'adiada');
+            // Um arquivo já entregue e outro adiado pela mesma ferramenta: os dois fatos valem.
             if (confirmada) entregasConfirmadas.push(tool);
-            else if (adiada) entregasAdiadas.push(tool);
-            else entregasNaoExecutadas.push(tool);
+            if (adiada) entregasAdiadas.push(tool);
+            if (!confirmada && !adiada) entregasNaoExecutadas.push(tool);
         }
 
         if (entregasConfirmadas.length > 0) {
             lines.push(`Entregas de mídia confirmadas neste turno: ${entregasConfirmadas.join(', ')}.`);
         }
         if (entregasAdiadas.length > 0) {
-            lines.push(`Entregas de mídia adiadas (aguardando validação final, ainda NÃO entregues): ${entregasAdiadas.join(', ')}.`);
+            lines.push(`Entregas de mídia adiadas (aguardando validação final, ainda NÃO entregues): ${entregasAdiadas.join(', ')}. Estão registradas e saem sozinhas logo depois desta resposta.`);
         }
         if (entregasNaoExecutadas.length > 0) {
             lines.push(`Entregas de mídia NÃO executadas neste turno: ${entregasNaoExecutadas.join(', ')}.`);
@@ -1638,12 +1643,13 @@ export class AgentLoop {
 
             // Bug A v2: quando validateResponseCommit usou atalho determinístico (KNOWN_GOOD_TOOLS) sem rodar
             // o juiz semântico, só aciona verificarAcaoAfirmada quando houver sinal objetivo no contexto
-            // (conferência da conversa ligada ou falha/adiamento no turno), preservando latência zero nos atalhos limpos.
+            // (conferência da conversa ligada ou falha no turno), preservando latência zero nos atalhos limpos.
+            // Entrega adiada não é sinal: ela está registrada e sai sozinha. Contá-la chamaria um juiz a mais em todo objetivo com áudio.
             if (!commit.verificacaoSemanticaExecutada && !commit.juizDeQualidade && (channelContext?.priorStepEvidence?.length ?? 0) === 0) {
                 const conferenciaLigada = AgentLoop.conferenciaDaConversaLigada(process.env.CONFERENCIA_DA_CONVERSA);
-                const houveExecucaoIncompletaOuFalha = toolFailureCount > 0
-                    || (trace?.steps ?? []).some(s => s.type === 'tool_result' && ((s.data as { success?: boolean; deferred?: boolean }).success === false || (s.data as { deferred?: boolean }).deferred === true));
-                if (conferenciaLigada || houveExecucaoIncompletaOuFalha) {
+                const houveFalha = toolFailureCount > 0
+                    || (trace?.steps ?? []).some(s => s.type === 'tool_result' && (s.data as { success?: boolean }).success === false);
+                if (conferenciaLigada || houveFalha) {
                     const verificado = await this.verificarAcaoAfirmada(response, userText, conversationId, toolFailureCount, signal, channelContext, trace, true);
                     if (verificado !== response) return verificado;
                 }
