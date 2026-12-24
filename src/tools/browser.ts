@@ -159,6 +159,7 @@ const LER_PAGINA_NO_NAVEGADOR = `(() => {
 
 export class BrowserTool implements ToolExecutor {
     name = 'browser';
+    argumentosSigilosos = ['value'] as const;   // pode ser uma senha: não vai para o pedido guardado (ADR-061)
     description = 'Navegador real (Chrome sem janela) com página que continua aberta entre chamadas: executa o JavaScript do site, '
         + 'clica, digita em campos e tira screenshot. Use quando web_navigate não basta: site que só mostra conteúdo com '
         + 'JavaScript, login, formulário, busca dentro do site, ou quando a pessoa pede para ver/usar o site. '
@@ -207,7 +208,11 @@ export class BrowserTool implements ToolExecutor {
 
         try {
             const r = await this.executarAcao(acao, args, chave, maxChars);
-            return { ...r, output: this.mascarar(chave, r.output), error: r.error === undefined ? undefined : this.mascarar(chave, r.error) };
+            return {
+                ...r, output: this.mascarar(chave, r.output), error: r.error === undefined ? undefined : this.mascarar(chave, r.error),
+                // O que vai para o banco (ADR-061) também é resultado: sem isto, o valor voltava pela leitura do texto guardado.
+                ...(r.textoInteiro ? { textoInteiro: { ...r.textoInteiro, texto: this.mascarar(chave, r.textoInteiro.texto) } } : {}),
+            };
         } catch (err) {
             const msg = this.mascarar(chave, errorMessage(err) || 'falha sem mensagem no navegador');
             log.warn(`acao=${acao} conversa=${chave} erro=${msg}`);

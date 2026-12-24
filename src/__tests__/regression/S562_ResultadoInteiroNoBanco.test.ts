@@ -18,10 +18,12 @@ import * as path from 'path';
 import Database from 'better-sqlite3';
 import { openDatabase } from '../../core/agentControllerSetup';
 import { AgentController } from '../../core/AgentController';
+import { registerCommands } from '../../core/agentControllerCommands';
 import { ToolRegistry } from '../../core/ToolRegistry';
 import { MessageBus, MENSAGEM_JA_GRAVADA } from '../../channels/MessageBus';
 import { DashboardMemoryRepository } from '../../dashboard/DashboardMemoryRepository';
 import { GoalExecutionLoop, subToolHistoryFromTrace } from '../../loop/GoalExecutionLoop';
+import { GoalOrchestrator } from '../../loop/GoalOrchestrator';
 import { StepSemanticValidator } from '../../loop/StepSemanticValidator';
 import { GoalStore } from '../../loop/GoalStore';
 import { motivoDaFalhaParaOModelo, avisoDoTrecho, textoDaAcaoJaExecutada, type ToolResult } from '../../loop/agentLoopTypes';
@@ -30,6 +32,7 @@ import { linhasDoFiltro } from '../../shared/orcamentoDeTexto';
 import { guardarSegredo, ocultarCredenciais, protegerEntrada } from '../../shared/segredos';
 import { executarNaConversa } from '../../shared/turnCancellation';
 import { ExecCommandTool } from '../../tools/exec_command';
+import { BrowserTool } from '../../tools/browser';
 import { ReadDocumentTool } from '../../tools/read_document';
 import { inflateRawSync } from 'zlib';
 import { WebNavigateTool } from '../../tools/web_navigate';
@@ -131,6 +134,18 @@ async function main(): Promise<void> {
     assert(noBanco.includes('<SEGREDO:teste562>') && noBanco.includes('linha comum'), 'a senha do cofre vira o marcador, e o resto do texto fica');
     const lida = await usar(ANA, 'read_document', { filename: comCredencial.resultado!.id });
     assert(/5 trecho\(s\) com cara de credencial/.test(lida.output), 'a leitura diz quantos trechos foram ocultados', lida.output.slice(0, 300));
+    const navegador = new BrowserTool();
+    const DIGITADO = 'Girassol2026x';
+    Object.assign(navegador, { executarAcao: async () => {
+        (navegador as unknown as { paginas: Map<string, unknown> }).paginas.set(':ana', { digitados: new Set([DIGITADO]) });
+        return { success: true, output: `URL: https://exemplo.com/?q=${DIGITADO}`, textoInteiro: { texto: `URL: https://exemplo.com/?q=${DIGITADO}\n${'linha da pagina\n'.repeat(100)}` } };
+    } });
+    navegador.setContext('ana', '');
+    ToolRegistry.register(navegador);
+    const digitou = await usar(ANA, 'browser', { action: 'type', selector: '#senha', value: DIGITADO, submit: true });
+    const gravado = db.prepare('SELECT * FROM resultados_de_ferramenta WHERE id = ?').get(digitou.resultado?.id) as { texto: Buffer; pedido: string };
+    assert(inflateRawSync(gravado.texto).toString('utf8').includes('?q=[digitado]') && !inflateRawSync(gravado.texto).toString('utf8').includes(DIGITADO), 'o que se digita numa página não fica no texto guardado');
+    assert(gravado.pedido.includes('#senha') && gravado.pedido.includes('[13 caracteres não guardados]') && !gravado.pedido.includes(DIGITADO), 'nem no pedido', gravado.pedido);
     for (const comum of ['author: Fulano.Silva99', 'total_tokens=123456', 'token = getToken()', 'password: process.env.DB_PASSWORD', 'WHATSAPP_AUTH_DIR=./data/auth1', 'isso sera bem dito aqui']) {
         assert(ocultarCredenciais(comum).ocultadas === 0, `texto comum passa: ${comum}`, ocultarCredenciais(comum).texto);
     }
@@ -155,6 +170,9 @@ async function main(): Promise<void> {
     const grande = await usar(ANA, 'falsa562', {});
     assert(grande.resultado?.completo === false && /INCOMPLETO/.test(grande.output), 'acima de 1 MB: guardado como incompleto, e a prévia diz', grande.output);
     assert(/INCOMPLETO/.test((await usar(ANA, 'read_document', { filename: grande.resultado!.id })).output), 'a leitura também diz');
+    guardarSegredo('nome_bem_maior_que_o_segredo_562', 'Curta-9162', path.join(PASTA, '.env'));
+    const curtoNoLimite = r.guardar({ ferramenta: 'x', pedido: 'p', conversa: ANA, texto: `${'y '.repeat((TAMANHO_MAXIMO_GUARDADO - 60) / 2)}Curta-9162 Curta-9162 fim` })!;
+    assert(!curtoNoLimite.completo && !linhas().at(-1)!.texto.endsWith('fim'), 'coube antes de ocultar o segredo e não coube depois: incompleto', curtoNoLimite);
     db.exec('ALTER TABLE resultados_de_ferramenta RENAME TO fora_do_ar');
     devolve = { success: true, output: 'previa', textoInteiro: { texto: 'w'.repeat(5000) } };
     const semBanco = await usar(ANA, 'falsa562', {});
@@ -207,6 +225,19 @@ async function main(): Promise<void> {
     await retomar('ana', 'txn1', 'approved', {});
     assert(nDias() === 1, 'responder a um pedido de aprovação conta');
     assert(!!daAprovacao?.resultado && r.ler(daAprovacao.resultado.id, ANA).situacao === 'achado', 'a ação aprovada é guardada para a conversa de quem aprovou');
+
+    controlador.goalOrchestrator = { getGoalStore: () => ({ getByTxnId: (t: string) => (t === 'txn-g' ? { id: 'g-do-botao' } : null) }), resumeFromAuth: async () => 'feito' } as never;
+    const objetivoDe = (x?: ToolResult) => (db.prepare('SELECT objetivo FROM resultados_de_ferramenta WHERE id = ?').get(x?.resultado?.id) as { objetivo: string | null } | undefined)?.objetivo;
+    assert(objetivoDe(daAprovacao) === null, 'ação aprovada fora de um objetivo: sem dono');
+    await retomar('ana', 'txn-g', 'approved', {});
+    assert(objetivoDe(daAprovacao) === 'g-do-botao', 'aprovada pelo botão: é do objetivo que a pediu, e a limpeza o protege', objetivoDe(daAprovacao));
+    const porTexto = Object.assign(Object.create(GoalOrchestrator.prototype), {
+        goalStore: { expireStale: () => 0, getActiveBySession: () => ({ id: 'g-do-texto', status: 'blocked', pendingTxnId: 'txn-t', attempts: [] }) },
+        executionLoop: { estaExecutando: () => false }, pendingClarifications: new Map(), goalAguardandoResposta: () => undefined,
+        workflowEngine: controlador.workflowEngine, resumeFromAuth: async () => 'feito',
+    });
+    await executarNaConversa(ANA, () => porTexto.processarTurno('ana', 'sim', 'ana', { channel: 'telegram', chatId: 'ana', userId: 'ana' }, [], undefined, new AbortController().signal));
+    assert(objetivoDe(daAprovacao) === 'g-do-texto', 'aprovada por texto: também', objetivoDe(daAprovacao));
 
     console.log('\n=== S562-8 — o objetivo retomado lê o resultado de antes da pausa ===');
     const longo = Array.from({ length: 900 }, (_, i) => `item ${i + 1} valor ${i * 3}`).join('\n');
@@ -320,6 +351,7 @@ async function main(): Promise<void> {
     const da = (tool: string) => feitas.find(a => a.toolName === tool && a.result !== 'failure');
     const lidoDe = (tool: string) => { const x = da(tool)?.resultado; const l = x ? r.ler(x.id, real.sessionKey) : undefined; return l?.situacao === 'achado' ? l.resultado.texto : undefined; };
     assert(da('exec_command')?.resultado?.id === ref.id, 'a ação aprovada', feitas);
+    assert(objetivoDe(da('falsa562') as never) === real.id, 'o resultado do passo direto é do objetivo', objetivoDe(da('falsa562') as never));
     assert(lidoDe('agentloop') === respostaLonga, 'o texto da etapa do agente que não cabe no registro', da('agentloop')?.resultado);
     assert(lidoDe('falsa562') === longo, 'o passo que chama a ferramenta direto', da('falsa562'));
     const direto = makeGoal(store, [{ id: 'step_1', toolName: 'exec_command', toolArgs: { command: 'listar' }, description: 'Listar', status: 'pending', fallbackSteps: [] }] as never, { sessionKey: ANA } as never);
@@ -356,8 +388,18 @@ async function main(): Promise<void> {
     devolve = { success: true, output: arquivoGrande };
     await executarNaConversa(ANA, () => (loop as any).runLoop(objSemBanco, channelContext, undefined, 0, 0));
     assert(recebido === arquivoGrande, 'o passo seguinte recebe o texto inteiro', recebido.length);
+    const doUltimo = (id: string) => store.getById(id)!.attempts.find(a => a.planStepId === 'step_2')?.output ?? '';
+    assert(!/texto diferente do original/.test(doUltimo(objSemBanco.id)), 'texto usado como era: sem aviso', doUltimo(objSemBanco.id));
     assert(conferidos.includes('met'), 'o critério é conferido no texto inteiro', conferidos);
     usarResultadosDeFerramenta(r);
+    const comSenha = makeGoal(store, objSemBanco.currentPlan.map(s => ({ ...s, status: 'pending' })) as never, { sessionKey: ANA } as never);
+    devolve = { success: true, output: 'previa', textoInteiro: { texto: `DB_PASSWORD=Outra-Falsa-88\n${arquivoGrande}` } };
+    await executarNaConversa(ANA, () => (loop as any).runLoop(comSenha, channelContext, undefined, 0, 0));
+    assert(recebido.includes('<CREDENCIAL_OCULTADA>') && recebido.includes('FIM-DE-VERDADE'), 'o que se usa é a cópia guardada, sem a credencial', recebido.slice(0, 80));
+    assert(/^\[este passo usou um texto diferente do original: no resultado de step_1, 1 credencial\(is\) trocada\(s\) por <CREDENCIAL_OCULTADA>\]\nok$/.test(doUltimo(comSenha.id)), 'e o resultado do passo diz isso', doUltimo(comSenha.id));
+    const avisos: string[] = [];
+    (loop as any).resolveStepRefs({ a: '{{step_1.output}} {{step_1.output}}' }, comRef(undefined), undefined, avisos);
+    assert(avisos.length === 1 && /só há 300 caracteres dele, e o resto não está disponível/.test(avisos[0]), 'o que se perdeu também é dito, uma vez', avisos);
 
     console.log('\n=== S562-10 — procurar em arquivo, e apagar as conversas do painel ===');
     const arquivo = path.join(PASTA, 'doc.txt');
@@ -412,6 +454,14 @@ async function main(): Promise<void> {
     assert((await usar(CAIO, 'read_document', { filename: 'resultado:', procurar: 'galpao' })).output.includes(doGalpao.id), 'com busca');
     assert(!(await usar('telegram:sem-nada', 'read_document', { filename: 'resultado:' })).success, 'conversa sem resultado: diz que não há');
 
+    // Um documento lido só em parte: guardado com os avisos, e como incompleto.
+    const leitor = ToolRegistry.get('read_document') as unknown as { noLimite: (t: string, max: number, l: unknown) => ToolResult };
+    const emParte = leitor.noLimite('pagina digitalizada\n'.repeat(3000), 40_000, { inicio: 0, avisos: ['[OCR das páginas 1 a 10; o documento continua]'], parcial: true });
+    assert(emParte.textoInteiro?.incompleto === true && emParte.textoInteiro.texto.startsWith('[OCR das páginas 1 a 10; o documento continua]\npagina') && emParte.textoInteiro.texto.length > 60_000, 'leitura parcial longa', emParte.textoInteiro?.texto.slice(0, 100));
+    const curta = leitor.noLimite('pagina digitalizada\n'.repeat(30), 40_000, { inicio: 0, avisos: ['[OCR das páginas 1 a 10; o documento continua]'], parcial: true });
+    assert(curta.textoInteiro?.incompleto === true && curta.textoInteiro.texto === curta.output, 'leitura parcial que coube também');
+    assert(leitor.noLimite('pagina\n'.repeat(30), 40_000, { inicio: 0, avisos: [] }).textoInteiro === undefined, 'documento lido inteiro: nada a marcar');
+
     const prompts: string[] = [];
     const planejador = new GoalPlanner({
         chatWithFallback: async (m: Array<{ content: string }>) => { prompts.push(m.map(x => x.content).join('\n')); return { status: 'success', content: '{"steps":[{"id":"step_1","description":"ler","toolName":"falsa562","toolArgs":{}}],"strategy":"s"}', attempts: [] }; },
@@ -429,6 +479,13 @@ async function main(): Promise<void> {
     const sessoes = new SessionManager({ transcriptDir: path.join(PASTA, 'sessoes') }, memoria);
     const contextoDe = async (usuario: string) => (await new SessionContext(sessoes, memoria).buildLLMMessages({ channel: 'telegram', userId: usuario }, 'P', 'e naquela saida?')).messages.map(m => String(m.content));
     assert((await contextoDe('caio')).includes(cheia) && !(await contextoDe('sem-nada')).some(m => m.includes('RESULTADOS JÁ OBTIDOS')), 'o agente em conversa direta também, só quando há algo');
+    const comandos = new Map<string, (m: unknown) => Promise<string>>();
+    registerCommands({ registerCommand: (n: string, f: never) => comandos.set(n, f), registerPriorityCommand: () => {} } as never, memoria, {} as never, sessoes, {} as never, { telegramAllowedUserIds: [] } as never, {} as never, {} as never);
+    await comandos.get('/clear')!({ channel: 'telegram', userId: 'caio', text: '/clear' });
+    assert(blocoDosResultadosGuardados(CAIO) === '' && !(await contextoDe('caio')).some(m => m.includes('RESULTADOS JÁ OBTIDOS')), 'depois do /clear, a sessão nova não recebe os do assunto encerrado');
+    assert((await usar(CAIO, 'read_document', { filename: doGalpao.id })).success && (await usar(CAIO, 'read_document', { filename: 'resultado:' })).output.includes(doGalpao.id), 'mas nada foi apagado: quem pede, lê');
+    const depoisDoClear = r.guardar({ ferramenta: 'x', pedido: 'novo', texto: longo, conversa: CAIO })!;
+    assert((blocoDosResultadosGuardados(CAIO).match(/^- resultado:/gm) ?? []).length === 1 && blocoDosResultadosGuardados(CAIO).includes(depoisDoClear.id), 'e o que vier depois aparece');
     for (const usuario of ['caio', 'sem-nada']) await sessoes.closeSession({ channel: 'telegram', userId: usuario });
 
     db.close();

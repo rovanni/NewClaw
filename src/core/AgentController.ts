@@ -71,7 +71,7 @@ import { ConfidenceClassifier } from './ConfidenceClassifier';
 import { SessionAutoCleaner } from '../session/SessionAutoCleaner';
 import { MemoryCurator } from '../memory/MemoryCurator';
 import { ResultadosDeFerramenta, registrarDiaDeUso, usarResultadosDeFerramenta } from '../memory/ResultadosDeFerramenta';
-import { executarNaConversa } from '../shared/turnCancellation';
+import { executarNaConversa, executarNoPasso } from '../shared/turnCancellation';
 import { LifecycleManager } from './LifecycleManager';
 import { getEventLoopMonitor } from '../shared/EventLoopMonitor';
 import type { NewClawConfig } from './agentControllerTypes';
@@ -948,7 +948,10 @@ export class AgentController {
 
             registrarDiaDeUso();   // ADR-061: responder a um pedido de aprovação também é usar o NewClaw
             await this.sessionManager.withMutex(sid, () => executarNaConversa(sid, async () => {
-                const result = await this.workflowEngine.resume(txnId, decision, (name) => ToolRegistry.get(name));
+                const executar = () => this.workflowEngine.resume(txnId, decision, (name) => ToolRegistry.get(name));
+                // ADR-061: o resultado da ação aprovada é do objetivo que a pediu, e a limpeza não o apaga enquanto ele estiver vivo.
+                const dono = this.goalOrchestrator.getGoalStore().getByTxnId(txnId)?.id;
+                const result = await (dono ? executarNoPasso({ goalId: dono }, executar) : executar());
                 // Resolvida ou expirada, a transação acabou: a pendência dela sai do AgentLoop em qualquer caminho (S456).
                 this.agentLoop.esquecerAutorizacao(txnId);
                 if (!result) {
@@ -956,7 +959,8 @@ export class AgentController {
                     return;
                 }
 
-                // Se há um goal aguardando esta transação, retoma ou aborta conforme a decisão
+                // Se há um goal aguardando esta transação, retoma ou aborta conforme a decisão. Lido de novo: a ação pode ter
+                // demorado, e o objetivo, sido cancelado enquanto isso.
                 const pendingGoal = this.goalOrchestrator.getGoalStore().getByTxnId(txnId);
                 if (pendingGoal) {
                     const responseText = decision === 'rejected'

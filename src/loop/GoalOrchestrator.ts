@@ -28,7 +28,7 @@ import { ProviderFactory } from '../core/ProviderFactory';
 import { MemoryManager, descreverNoDaMemoria } from '../memory/MemoryManager';
 import { ContextBuilder } from './ContextBuilder';
 import { obterMotor } from '../validation/motorPadrao';
-import { executarNoTurno, conversaDoTurno } from '../shared/turnCancellation';
+import { executarNoPasso, executarNoTurno, conversaDoTurno } from '../shared/turnCancellation';
 import { formatarAchadosNaConversa } from '../memory/conversationRepository';
 import { resultadoDaTarefa } from '../shared/contratoDoTurno';
 import type { ValidationEngine } from '../validation/ValidationEngine';
@@ -316,8 +316,10 @@ export class GoalOrchestrator {
                         : this.abortFromKernelEscalation(activeGoal.id);
                 }
 
-                if (this.workflowEngine) {
-                    const wfResult = await this.workflowEngine.resume(txnId, decision, (name) => ToolRegistry.get(name));
+                const motor = this.workflowEngine;
+                if (motor) {
+                    // ADR-061: o resultado da ação aprovada é deste objetivo.
+                    const wfResult = await executarNoPasso({ goalId: activeGoal.id }, () => motor.resume(txnId, decision, (name) => ToolRegistry.get(name)));
                     if (wfResult) {
                         log.info(`[GoalOrchestrator] [AUTH-RESUMED] goal=${activeGoal.id} txn=${txnId} source=text decision=${decision} — [GOAL-EXTRACTION-SKIPPED]`);
                         if (decision === 'rejected') {

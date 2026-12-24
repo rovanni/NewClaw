@@ -151,7 +151,7 @@ export function comoLerOResultado(r: Pick<ReferenciaDoResultado, 'id'>): string 
  */
 export function avisoDoTrecho(mostrados: number, r: ReferenciaDoResultado): string {
     // Tudo o que há guardado já está à mostra: não há o que ler, mas o que a ferramenta não entregou continua desconhecido.
-    if (mostrados >= r.tamanho && !r.completo) return '[o resultado acima está INCOMPLETO: a ferramenta foi interrompida ou devolveu mais do que se guarda; sobre o que falta não dá para afirmar nada]';
+    if (mostrados >= r.tamanho && !r.completo) return '[o resultado acima está INCOMPLETO: a ferramenta foi interrompida, só alcançou uma parte ou devolveu mais do que se guarda; sobre o que falta não dá para afirmar nada]';
     // Ocultar credenciais pode encurtar o que ficou guardado: os números só valem quando mostram a diferença.
     const quanto = mostrados < r.tamanho ? `${mostrados} de ${r.tamanho} caracteres` : 'um trecho';
     return `[acima há só ${quanto}; o que ficou de fora você ainda não viu, e sobre ele não dá para afirmar nada. `
@@ -197,6 +197,8 @@ export interface ToolExecutor {
      *  o marcador guardado é trocado pelo valor quando for usado numa ferramenta que executa. Sem isto, "anote a senha"
      *  gravava o valor em claro em `memory_nodes`, no índice FTS e em `memory_index` (teste real de 29/10/2026). */
     guardaOMarcador?: true;
+    /** Argumentos que podem ser segredo sem parecer (o que se digita num campo): no pedido guardado (ADR-061) vai só o tamanho. */
+    argumentosSigilosos?: readonly string[];
     execute(args: Record<string, unknown>): Promise<ToolResult>;
 }
 

@@ -33,6 +33,7 @@ import { SessionManager } from '../../session/SessionManager';
 import { SessionContext } from '../../session/SessionContext';
 import { MemoryManager } from '../../memory/MemoryManager';
 import { ExecCommandTool } from '../../tools/exec_command';
+import { SshExecTool } from '../../tools/ssh_exec';
 import { ReadDocumentTool } from '../../tools/read_document';
 import { WebNavigateTool } from '../../tools/web_navigate';
 import { WebSearchTool } from '../../tools/web_search';
@@ -234,8 +235,18 @@ async function main(): Promise<void> {
             'falha: o fim e o código de saída chegam ao agente (antes: sumiam)', erro.output.slice(-120));
         const pequeno = await exec.execute({ command: script('pequeno.js', `process.stdout.write('só isto');`) });
         assert(pequeno.output === 'só isto', 'saída que cabe vai como veio', pequeno.output);
-        const ssh = fs.readFileSync(path.join(__dirname, '../../tools/ssh_exec.ts'), 'utf-8');
-        assert(!/\.slice\(0, 8000\)/.test(ssh) && (ssh.match(/saidaParaOAgente\((output\.trim\(\)|e\.combinedOutput)\)/g) ?? []).length === 2, 'ssh_exec: sucesso e falha pelo mesmo corte declarado');
+        // Um node no lugar do ssh: sem rede, com o processo e a mensagem de erro de verdade.
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const cp = require('child_process'), original = cp.execFile;
+        for (const [nome, fim] of [['sucesso', ''], ['falha', ' process.exitCode = 3;']]) {
+            cp.execFile = (_f: string, a: string[], o: unknown, cb: unknown) => original(process.execPath, ['-e', grande + fim, '--', ...a], o, cb);
+            try {
+                const remoto = await new SshExecTool().execute({ host: 'teste@exemplo', command: 'listar' });
+                const visto = remoto.output;
+                assert(remoto.success === !fim && visto.length <= 8000 && visto.includes('PRIMEIRA-LINHA') && visto.includes('ULTIMA-LINHA') && /\d+ de 400\d\d caracteres/.test(visto) && visto.includes('[exit code: 3]') === !!fim,
+                    `ssh_exec, ${nome}: começo, fim e o corte declarado`, visto.slice(-200));
+            } finally { cp.execFile = original; }
+        }
     }
 
     console.log('\n=== S559-7 — documento e página cortados dizem o tamanho original ===');

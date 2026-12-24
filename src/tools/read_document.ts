@@ -67,6 +67,8 @@ interface Leitura {
     /** Só as linhas que passam por aqui (`procurar` e `sem`). */
     filtro?: FiltroDeLinhas;
     avisos: string[];
+    /** Parte do documento não foi lida (o motivo está em `avisos`): o texto não é o documento inteiro. */
+    parcial?: true;
 }
 
 export class ReadDocumentTool implements ToolExecutor {
@@ -164,7 +166,7 @@ export class ReadDocumentTool implements ToolExecutor {
         const r = lido.resultado;
         const leitura: Leitura = { inicio, filtro, avisos: [] };
         if (String(pages ?? '').trim()) leitura.avisos.push(`[pages="${String(pages).trim()}" não foi aplicado: um resultado não tem páginas; use start_char, procurar ou sem]`);
-        if (!r.completo) leitura.avisos.push(`[este resultado está INCOMPLETO: a ferramenta ${r.ferramenta} foi interrompida ou devolveu mais do que se guarda; o que falta não está aqui]`);
+        if (!r.completo) leitura.avisos.push(`[este resultado está INCOMPLETO: a ferramenta ${r.ferramenta} foi interrompida, só alcançou uma parte ou devolveu mais do que se guarda; o que falta não está aqui]`);
         if (r.ocultadas > 0) leitura.avisos.push(`[${r.ocultadas} trecho(s) com cara de credencial foram trocados por <CREDENCIAL_OCULTADA> ao guardar]`);
         const pagina = this.noLimite(r.texto, MAX_DO_RESULTADO, leitura);
         // Sem `textoInteiro`: o resultado já está guardado; a fronteira guarda só a página lida.
@@ -333,6 +335,7 @@ export class ReadDocumentTool implements ToolExecutor {
         if (paginas) {
             // Uma página pode ter só um título: o pouco que há nela é a resposta.
             if (textoCurto) {
+                leitura.parcial = true;
                 leitura.avisos.push(`[só ${textoCurto.length} caracteres de texto nestas páginas; se houver mais em imagem, não foi lido. Tentativas: ${tentativas.join('; ')}]`);
                 return this.formatOutput(textoCurto, filePath, 'texto da página', leitura);
             }
@@ -379,6 +382,7 @@ export class ReadDocumentTool implements ToolExecutor {
             const combined = texts.join('\n\n').trim();
             if (combined.length > 50) {
                 log.info(`read_document: OCR OK (${combined.length} chars from ${Math.min(pngs.length, PAGINAS_POR_OCR)} pages)`);
+                if (semLeitura.length || pngs.length > PAGINAS_POR_OCR) leitura.parcial = true;
                 if (semLeitura.length) leitura.avisos.push(`[o OCR falhou na(s) página(s) ${semLeitura.join(', ')}: o texto delas não está abaixo]`);
                 if (pngs.length > PAGINAS_POR_OCR) {
                     const fim = de + PAGINAS_POR_OCR - 1;
@@ -442,8 +446,9 @@ export class ReadDocumentTool implements ToolExecutor {
             );
             const text = stdout.trim();
             if (text.length > 50) {
-                const r = this.formatOutput(text, filePath, 'strings (extração parcial)', leitura);
-                return r.success ? { ...r, output: r.output + '\n\n⚠️ Extração parcial: só os trechos com 20 caracteres ou mais, no máximo 200 deles.' } : r;
+                leitura.parcial = true;
+                leitura.avisos.push('[⚠️ Extração parcial: só os trechos com 20 caracteres ou mais, no máximo 200 deles]');
+                return this.formatOutput(text, filePath, 'strings (extração parcial)', leitura);
             }
         } catch { /* ignore */ }
 
@@ -464,6 +469,14 @@ export class ReadDocumentTool implements ToolExecutor {
      * que continua exatamente de onde parou: sem isso o fim de um arquivo longo era inalcançável (24/12/2026).
      */
     private noLimite(bruto: string, max: number, leitura: Leitura): ToolResult {
+        const r = this.recorte(bruto, max, leitura);
+        if (!r.success || !leitura.parcial) return r;
+        // Guardado sem os avisos, o começo de um documento passaria pelo documento inteiro num pedido seguinte (ADR-061).
+        const texto = r.textoInteiro ? leitura.avisos.map(a => `${a}\n`).join('') + r.textoInteiro.texto : r.output;
+        return { ...r, textoInteiro: { texto, incompleto: true, jaDizComoContinuar: true } };
+    }
+
+    private recorte(bruto: string, max: number, leitura: Leitura): ToolResult {
         // Mascarado antes do corte: um segredo partido por ele não seria reconhecido depois.
         const texto = mascararSegredos(bruto);
         const { inicio } = leitura;

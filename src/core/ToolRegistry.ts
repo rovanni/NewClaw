@@ -248,6 +248,13 @@ function comResultadoGuardado(ferramenta: string, pedido: unknown, bruto: unknow
     return { ...r, ...(nota && r.output ? { output: r.output + nota } : {}), ...(referencia ? { resultado: referencia } : {}) };
 }
 
+/** O pedido como será guardado: do argumento sigiloso, só o tamanho. */
+function semSigilosos(tool: ToolExecutor, args: Record<string, unknown>): Record<string, unknown> {
+    const sigilosos = (tool.argumentosSigilosos ?? []).filter(n => args?.[n] !== undefined);
+    if (sigilosos.length === 0) return args;
+    return { ...args, ...Object.fromEntries(sigilosos.map(n => [n, `[${String(args[n]).length} caracteres não guardados]`])) };
+}
+
 const EMBRULHADA = Symbol('comSegredos');
 const embrulhos = new WeakMap<ToolExecutor, ToolExecutor>();
 
@@ -269,7 +276,7 @@ export function comSegredos(tool: ToolExecutor): ToolExecutor {
                 return async (args: Record<string, unknown>, ...resto: unknown[]) => {
                     const entrada = alvo.guardaOMarcador ? args : resolverMarcadores(args);   // S463: memória guarda o marcador
                     const resultado = await (alvo.execute as (...a: unknown[]) => Promise<unknown>).call(alvo, entrada, ...resto);
-                    return comResultadoGuardado(alvo.name, args, mascararProfundo(resultado));
+                    return comResultadoGuardado(alvo.name, semSigilosos(alvo, args), mascararProfundo(resultado));
                 };
             }
             const v = Reflect.get(alvo, prop, alvo);

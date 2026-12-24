@@ -208,6 +208,15 @@ Falha ao gravar não derruba a ferramenta: o resultado segue como hoje, e a falt
     - o juiz do objetivo recebe cada chamada interna com o que voltou, só no espaço que os resultados principais deixam livre; o que não coube é dito;
     - o juiz do passo recebe, só quando a etapa não chamou nada, o que as outras obtiveram (até 6 mil caracteres), e o que é de um plano anterior vai marcado.
 18. **O planejador sabe que a saída já fica guardada.** Sem isso, ele acrescentava `| tee /tmp/saida.txt` ao comando para reler depois, e o redirecionamento exigia aprovação.
+19. **Achados na revisão do código, corrigidos antes de publicar (`S562`, `S501`, `S87`):**
+    - o que se digita numa página (`browser`, `action=type`) pode ser uma senha e não tem cara de credencial. Não vai para o texto guardado, e no pedido fica só o tamanho (`argumentosSigilosos`, que cada ferramenta declara);
+    - o resultado de um passo direto e o de uma ação aprovada (pelo botão ou por texto) passam a ter o objetivo como dono. Sem isso, a limpeza podia apagar o resultado de um objetivo ainda à espera;
+    - `/clear` tira do contexto os resultados que já existiam (coluna `fora_do_contexto`). Nada é apagado: quem tem o identificador, ou pede a lista, lê;
+    - quando `{{step_N.output}}` usa um texto que não é o original (credencial ocultada ou parte perdida), o resultado do passo diz isso. Numa ferramenta de entrega, só o log;
+    - um documento lido só em parte (OCR das 10 primeiras páginas, página em que o OCR falhou, extração por `strings`) é guardado como incompleto, com os avisos junto do texto;
+    - um comando remoto interrompido pelo prazo ou pelo tamanho é guardado como incompleto, e o agente é avisado;
+    - `completo` é calculado depois de ocultar os segredos, porque o marcador pode ser maior que o valor.
+20. **Defeito antigo do `ssh_exec`, achado ao testar o item anterior (`S87`).** A falha de conexão era reconhecida pela mensagem de erro do Node, que repete a linha de comando, e nela está `ConnectTimeout=5`. Todo comando remoto que terminava com erro era relatado como "SSH connection timed out", sem a saída nem o código. "Permission denied" num arquivo virava falha de autenticação. Agora vale o código 255, que é o do próprio `ssh`, e o que ele escreveu.
 
 ## Validação com modelos locais (24/12/2026)
 

@@ -7,7 +7,7 @@
  */
 
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
-import { execFile } from 'child_process';
+import { execFile, type ExecFileException } from 'child_process';
 import { resolveHost, isDestructive } from './server_config';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
@@ -18,13 +18,25 @@ const log = createLogger('SshExecTool');
 
 /** Quanto da saída do comando remoto vai ao agente; acima disso ficam o começo e o fim, com o corte declarado. */
 const MAX_SAIDA_CHARS = 8000;
+/** Quanto se recebe do comando remoto: o mesmo teto do `exec_command`. */
+const MAX_SAIDA_BYTES = 1024 * 1024;
 
-/** A saída que o agente vê e, quando ela foi cortada, a inteira para guardar (ADR-061). Mascarada antes do corte, como no `exec_command`. */
-function saidaParaOAgente(bruta: string): { output: string; textoInteiro?: ToolResult['textoInteiro'] } {
+/** A saída que o agente vê e, quando ela foi cortada, a inteira para guardar (ADR-061). Mascarada antes do corte, como no `exec_command`. `interrompida`: só chegou uma parte. */
+function saidaParaOAgente(bruta: string, interrompida = false): { output: string; textoInteiro?: ToolResult['textoInteiro'] } {
     const saida = mascararSegredos(bruta);
-    if (saida.length <= MAX_SAIDA_CHARS) return { output: saida };
+    const parte = interrompida ? { incompleto: true as const } : {};
+    if (saida.length <= MAX_SAIDA_CHARS) return { output: saida, ...(interrompida ? { textoInteiro: { texto: saida, ...parte } } : {}) };
     log.info(`[SAIDA-CORTADA] tool=ssh_exec limite=${MAX_SAIDA_CHARS} original=${saida.length}`);
-    return { output: mensagemNoLimite(saida, MAX_SAIDA_CHARS), textoInteiro: { texto: saida } };
+    return { output: mensagemNoLimite(saida, MAX_SAIDA_CHARS), textoInteiro: { texto: saida, ...parte } };
+}
+
+/** Por que o `ssh` daqui foi encerrado antes de o comando remoto terminar; `undefined` quando ele terminou. */
+function fatoDaInterrupcao(error: ExecFileException, timeout: number): string | undefined {
+    const resto = 'a saída abaixo é só o que chegou até ali, e o comando pode continuar rodando no servidor.]';
+    if (error.code as unknown === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return `[interrompido pelo NewClaw: a saída passou de ${MAX_SAIDA_BYTES} bytes e a conexão foi encerrada; ${resto}`;
+    if (error.killed) return `[interrompido pelo NewClaw: o comando remoto passou do limite de ${timeout} ms (parâmetro "timeout" do ssh_exec) e a conexão foi encerrada; ${resto}`;
+    if (error.signal) return `[a conexão foi encerrada pelo sinal ${error.signal}; ${resto}`;
+    return undefined;
 }
 
 /** Default SSH key path (ed25519 preferred, falls back to rsa) */
@@ -105,7 +117,7 @@ export class SshExecTool implements ToolExecutor {
 
         try {
             const output = await new Promise<string>((resolve, reject) => {
-                execFile('ssh', sshArgs, { timeout, windowsHide: true }, (error, stdout, stderr) => {
+                execFile('ssh', sshArgs, { timeout, windowsHide: true, maxBuffer: MAX_SAIDA_BYTES }, (error, stdout, stderr) => {
                     const combined = (stdout ? stdout.toString() : '') + (stderr ? stderr.toString() : '');
                     if (error) {
                         // Sprint 0.10 (achado L31): exit code ≠ 0 é sempre falha, mesmo com
@@ -115,6 +127,14 @@ export class SshExecTool implements ToolExecutor {
                         // remoto (ex: `ls /caminho/inexistente` imprime em stderr e sai com
                         // exit≠0 — era reportado como sucesso). O output real (stdout+stderr) é
                         // preservado no erro para GoalEvaluator classificar, não descartado.
+                        // 255 é o código do próprio ssh, e o motivo vem no stderr. A mensagem do erro não serve: ela repete a linha
+                        // de comando, que tem `ConnectTimeout`, e todo comando remoto que falhava virava "conexão expirou".
+                        if (error.code === 255) Object.assign(error, { motivoDaConexao: stderr?.toString() ?? '' });
+                        const interrupcao = fatoDaInterrupcao(error, timeout);
+                        if (interrupcao) {
+                            reject(Object.assign(error, { combinedOutput: [interrupcao, combined.trim()].filter(Boolean).join('\n'), interrompida: true }));
+                            return;
+                        }
                         const exitCode = error.code ?? 'unknown';
                         const fullOutput = (combined.trim() || error.message) + `\n[exit code: ${exitCode}]`;
                         reject(Object.assign(error, { combinedOutput: fullOutput.trim() }));
@@ -126,26 +146,27 @@ export class SshExecTool implements ToolExecutor {
 
             return { success: true, ...saidaParaOAgente(output.trim()), exitCode: 0 };
         } catch (error) {
-            const e = error as NodeJS.ErrnoException & { combinedOutput?: string };
+            const e = error as NodeJS.ErrnoException & { combinedOutput?: string; interrompida?: true; motivoDaConexao?: string };
             const msg = errorMessage(error) || String(error);
+            const conexao = e.motivoDaConexao ?? '';
 
             // Friendly error messages — falhas de CONEXÃO SSH (chave/rede), distintas de um
             // comando remoto que rodou e saiu com exit code ≠ 0 (tratado no fallback abaixo).
-            if (msg.includes('Permission denied')) {
+            if (conexao.includes('Permission denied')) {
                 return {
                     success: false,
                     output: '',
                     error: `SSH authentication failed for ${sshTarget}. Check if the SSH key is configured and authorized on the target server. Key tried: ${sshKey}`
                 };
             }
-            if (msg.includes('Connection timed out') || msg.includes('ConnectTimeout')) {
+            if (conexao.includes('timed out')) {
                 return {
                     success: false,
                     output: '',
                     error: `SSH connection timed out for ${sshTarget}. The server may be unreachable.`
                 };
             }
-            if (msg.includes('Connection refused')) {
+            if (conexao.includes('Connection refused')) {
                 return {
                     success: false,
                     output: '',
@@ -157,7 +178,7 @@ export class SshExecTool implements ToolExecutor {
             // success:false, output real (stdout+stderr+exit code) preservado, não convertido em
             // sucesso silencioso (Sprint 0.10, achado L31).
             if (e.combinedOutput) {
-                const saida = saidaParaOAgente(e.combinedOutput);
+                const saida = saidaParaOAgente(e.combinedOutput, e.interrompida);
                 return { success: false, ...saida, error: saida.output };
             }
 

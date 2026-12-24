@@ -111,9 +111,11 @@ export class ResultadosDeFerramenta {
         if (!conversa || r.texto.length <= TAMANHO_MINIMO_PARA_GUARDAR) return undefined;
         // O limite de tamanho entra por último: uma senha partida por ele não seria reconhecida. A folga é para a que começa
         // antes do limite e termina depois.
-        const { texto: seguro, ocultadas } = ocultarCredenciais(mascararSegredos(r.texto).slice(0, TAMANHO_MAXIMO_GUARDADO + 4096));
+        const mascarado = mascararSegredos(r.texto), comFolga = TAMANHO_MAXIMO_GUARDADO + 4096;
+        const { texto: seguro, ocultadas } = ocultarCredenciais(mascarado.slice(0, comFolga));
         const texto = seguro.slice(0, TAMANHO_MAXIMO_GUARDADO);
-        const completo = !r.incompleto && r.texto.length <= TAMANHO_MAXIMO_GUARDADO;
+        // Pelo texto já mascarado: o marcador pode ser maior que o segredo e empurrar o fim para fora.
+        const completo = !r.incompleto && mascarado.length <= comFolga && seguro.length <= TAMANHO_MAXIMO_GUARDADO;
         const quando = this.agora();
         const dia = dataLocal(quando);
         const id = `${PREFIXO_DO_RESULTADO}${dia.replace(/-/g, '')}-${randomBytes(5).toString('hex')}`;
@@ -145,10 +147,11 @@ export class ResultadosDeFerramenta {
 
     /**
      * Os resultados de uma conversa, do mais novo para o mais antigo, uma linha cada. Ficam de fora a cópia de uma leitura
-     * de outro resultado e, quando dito, os do objetivo em andamento (que já chegam a ele pelas próprias tentativas).
+     * de outro resultado e, quando dito, os do objetivo em andamento (que já chegam a ele pelas próprias tentativas) e os de
+     * antes de a pessoa limpar a sessão (`soNoContexto`).
      */
-    listar(conversa: string, opcoes: { menosObjetivo?: string; limite?: number } = {}): { linhas: string[]; total: number } {
-        const onde = `conversa = ? AND (objetivo IS NULL OR objetivo <> ?) AND NOT (ferramenta = 'read_document' AND instr(pedido, '"${PREFIXO_DO_RESULTADO}') > 0)`;
+    listar(conversa: string, opcoes: { menosObjetivo?: string; limite?: number; soNoContexto?: boolean } = {}): { linhas: string[]; total: number } {
+        const onde = `conversa = ? AND (objetivo IS NULL OR objetivo <> ?) AND NOT (ferramenta = 'read_document' AND instr(pedido, '"${PREFIXO_DO_RESULTADO}') > 0)${opcoes.soNoContexto ? ' AND fora_do_contexto = 0' : ''}`;
         const quais = [conversa, opcoes.menosObjetivo ?? ''];
         const { total } = this.db.prepare(`SELECT COUNT(*) AS total FROM resultados_de_ferramenta WHERE ${onde}`).get(...quais) as { total: number };
         const linhas = this.db.prepare(`SELECT id, ferramenta, pedido, tamanho, completo, criado_em FROM resultados_de_ferramenta WHERE ${onde}
@@ -157,6 +160,14 @@ export class ResultadosDeFerramenta {
             const d = new Date(l.criado_em);
             return `- ${l.id} | ${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())} | ${l.ferramenta} ${ate(l.pedido, PEDIDO_NA_LISTA)} | ${l.tamanho} caracteres${l.completo === 1 ? '' : ', INCOMPLETO'}`;
         }) };
+    }
+
+    /**
+     * A pessoa limpou a sessão (`/clear`): o que já foi obtido deixa de ser apresentado aos turnos novos. Nada é apagado: quem
+     * tem o identificador, ou pede a lista ao `read_document`, continua lendo.
+     */
+    tirarDoContexto(conversa: string): number {
+        return this.db.prepare('UPDATE resultados_de_ferramenta SET fora_do_contexto = 1 WHERE conversa = ? AND fora_do_contexto = 0').run(conversa).changes;
     }
 
     /** Uma pessoa usou o NewClaw hoje (mensagem ou resposta a um pedido de aprovação). Repetir no mesmo dia não soma. */
@@ -207,7 +218,8 @@ export function ensureResultadosSchema(db: Database.Database): void {
             ocultadas  INTEGER NOT NULL,
             mostrado   INTEGER NOT NULL,
             dia        TEXT NOT NULL,
-            criado_em  INTEGER NOT NULL
+            criado_em  INTEGER NOT NULL,
+            fora_do_contexto INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_resultados_conversa ON resultados_de_ferramenta(conversa);
         CREATE INDEX IF NOT EXISTS idx_resultados_objetivo ON resultados_de_ferramenta(objetivo);
@@ -255,7 +267,7 @@ export function resultadoGuardado(r: ReferenciaDoResultado | undefined, conversa
  */
 export function blocoDosResultadosGuardados(conversa: string, menosObjetivo?: string): string {
     try {
-        const { linhas, total } = doProcesso?.listar(conversa, { menosObjetivo, limite: RESULTADOS_NO_CONTEXTO }) ?? { linhas: [], total: 0 };
+        const { linhas, total } = doProcesso?.listar(conversa, { menosObjetivo, limite: RESULTADOS_NO_CONTEXTO, soNoContexto: true }) ?? { linhas: [], total: 0 };
         if (linhas.length === 0) return '';
         const resto = total > linhas.length ? `\n(mais ${total - linhas.length} mais antigo(s): read_document com filename="${PREFIXO_DO_RESULTADO}" lista todos)` : '';
         return `[RESULTADOS JÁ OBTIDOS NESTA CONVERSA, em pedidos anteriores. O texto inteiro de cada um está guardado, como era naquele momento: ` +
@@ -264,6 +276,14 @@ export function blocoDosResultadosGuardados(conversa: string, menosObjetivo?: st
         log.warn(`[RESULTADOS] a lista da conversa não pôde ser lida do banco: ${errorMessage(e)}`);
         return '';
     }
+}
+
+/** `tirarDoContexto` sem derrubar o comando da pessoa. */
+export function tirarResultadosDoContexto(conversa: string): void {
+    try {
+        const n = doProcesso?.tirarDoContexto(conversa) ?? 0;
+        if (n > 0) log.info(`[RESULTADOS] sessão limpa: ${n} resultado(s) fora do contexto dos próximos turnos`);
+    } catch (e) { log.error(`[RESULTADOS] não foi possível tirar os resultados do contexto: ${errorMessage(e)}`); }
 }
 
 /** Marca o dia de uso sem derrubar a mensagem da pessoa. */

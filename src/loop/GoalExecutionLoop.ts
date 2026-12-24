@@ -3143,7 +3143,8 @@ export class GoalExecutionLoop {
         // Execução via ToolRegistry com ProactiveRecovery (mutação de args + fallback)
         // toolArgs pode ser undefined quando a tool não tem args obrigatórios — defaulta para {}
         // Resolve referências {{step_N.output}} antes de executar (ex: write com content de exec anterior)
-        const resolvedArgs = this.resolveStepRefs(step.toolArgs ?? {}, goal, saidasCompletas);
+        const alterados: string[] = [];
+        const resolvedArgs = this.resolveStepRefs(step.toolArgs ?? {}, goal, saidasCompletas, alterados);
         const registered = this.toolRegistry.get(toolName);
         log.info(
             `[TOOL-DISPATCH] goal=${goal.id} step=${step.id}` +
@@ -3184,12 +3185,21 @@ export class GoalExecutionLoop {
         }
         // ADR-025: um passo DIRETO do objetivo não tem um modelo para acompanhar um comando em segundo plano — aguarda o fim
         // (enquanto o comando trabalha; teto do objetivo e "Parar" continuam valendo).
-        const recoveryResult = await executarAguardandoComandos(() => this.proactiveRecovery.execute(
+        // ADR-061: o resultado tem este objetivo como dono, como o de uma etapa do agente.
+        const recoveryResult = await executarNoPasso({ goalId: goal.id, stepId: step.id }, () => executarAguardandoComandos(() => this.proactiveRecovery.execute(
             toolName, resolvedArgs, getTool, new Set<string>(),
             undefined,
             { toolsTried: goal.toolsTried, userIntent: goal.userIntent },
-        ));
-        const toolResult = recoveryResult.result;
+        )));
+        let toolResult = recoveryResult.result;
+        if (alterados.length > 0) {
+            log.warn(`[STEP-REF-ALTERADO] goal=${goal.id} step=${step.id} tool=${toolName}: ${alterados.join('; ')}`);
+            // Numa entrega, o `output` é o conteúdo que a pessoa lê (FERRAMENTAS_DE_ENTREGA.md): o fato fica só no log.
+            // No começo: o registro do objetivo guarda só os primeiros caracteres.
+            if (toolResult.success && !TERMINAL_DELIVERY_TOOLS.includes(toolName)) {
+                toolResult = { ...toolResult, output: `[este passo usou um texto diferente do original: ${alterados.join('; ')}]\n${toolResult.output}` };
+            }
+        }
         let stepMutations: import('./GoalTypes').ToolMutation[] | undefined;
         if (recoveryResult.recovered) {
             const kind = recoveryResult.mutationKind ?? 'arg_mutation';
@@ -3704,11 +3714,13 @@ export class GoalExecutionLoop {
      * O GoalPlanner pode gerar planos onde um step usa o output de step anterior como arg
      * (ex: write com content="{{step_1.output}}"). Sem resolução, o placeholder é escrito
      * literalmente — o arquivo gerado contém o texto "{{step_1.output}}" em vez do conteúdo real.
+     * `alterados` recebe, numa frase cada, os textos usados que não são o original (credencial ocultada, parte perdida).
      */
     private resolveStepRefs(
         toolArgs: Record<string, unknown>,
         goal: Goal,
         saidasCompletas?: Map<string, string>,
+        alterados: string[] = [],
     ): Record<string, unknown> {
         const STEP_REF = /\{\{(step_\d+)\.output\}\}/g;
 
@@ -3750,7 +3762,15 @@ export class GoalExecutionLoop {
             // ADR-061: o conteúdo é o resultado inteiro, não os 300 caracteres do registro.
             const resolved = v.replace(STEP_REF, (_, stepId: string) => {
                 const a = stepOutputs.get(stepId);
-                return a ? GoalExecutionLoop.saidaParaUsar(goal, a, saidasCompletas).texto : '';
+                if (!a) return '';
+                const { texto, falta, ocultadas } = GoalExecutionLoop.saidaParaUsar(goal, a, saidasCompletas);
+                const fatos = [
+                    ocultadas ? `${ocultadas} credencial(is) trocada(s) por <CREDENCIAL_OCULTADA>` : '',
+                    falta ? `só há ${texto.length} caracteres dele, e o resto não está disponível` : '',
+                ].filter(Boolean);
+                const frase = `no resultado de ${stepId}, ${fatos.join(', e ')}`;
+                if (fatos.length > 0 && !alterados.includes(frase)) alterados.push(frase);
+                return texto;
             });
             if (resolved !== v) {
                 log.info(`[STEP-REF-RESOLVED] replaced "{{${v.match(/\{\{([^}]+)\}\}/)?.[1] ?? '?'}}}" with ${resolved.length} chars from prior step output`);
@@ -4176,15 +4196,16 @@ export class GoalExecutionLoop {
      * O resultado de uma tentativa, como quem a executou o viu. Durante a execução, está em `saidasCompletas`; depois de uma
      * pausa ou de um reinício, vem do banco, no mesmo tamanho que tinha (ADR-061); sem os dois, é o trecho do registro.
      * `falta`: ausente = o texto é o resultado inteiro; `guardado` = o inteiro está no banco; `perdido` = o resto se perdeu.
+     * `ocultadas`: quantas credenciais foram trocadas ao guardar (só quando o texto vem do banco).
      */
-    static resultadoDaTentativa(goal: Goal, a: GoalAttempt, saidasCompletas?: Map<string, string>): { texto: string; falta?: 'guardado' | 'perdido' } {
+    static resultadoDaTentativa(goal: Goal, a: GoalAttempt, saidasCompletas?: Map<string, string>): { texto: string; falta?: 'guardado' | 'perdido'; ocultadas?: number } {
         // A ação aprovada divide o `planStepId` com a etapa do agente que a pediu: a saída guardada para o passo é a da etapa.
         const completa = a.acaoAprovada ? undefined : saidasCompletas?.get(chaveDaSaida(a.planGeneration, a.planStepId));
         if (completa !== undefined) return { texto: completa };
         const trecho = a.output ?? '';
         const doBanco = trecho.length >= limiteGuardado(a) ? GoalExecutionLoop.resultadoDoBanco(goal, a) : undefined;
         if (doBanco) {
-            return { texto: mensagemNoLimite(doBanco.texto, doBanco.mostrado), ...(doBanco.mostrado < doBanco.tamanho || !doBanco.completo ? { falta: 'guardado' as const } : {}) };
+            return { texto: mensagemNoLimite(doBanco.texto, doBanco.mostrado), ...(doBanco.mostrado < doBanco.tamanho || !doBanco.completo ? { falta: 'guardado' as const } : {}), ...(doBanco.ocultadas > 0 ? { ocultadas: doBanco.ocultadas } : {}) };
         }
         return { texto: trecho, ...(trecho.length >= limiteGuardado(a) ? { falta: 'perdido' as const } : {}) };
     }
@@ -4193,11 +4214,11 @@ export class GoalExecutionLoop {
      * O resultado inteiro de uma tentativa, para quem vai usá-lo como dado (o argumento de outro passo, um critério conferido
      * no texto), e não para mostrá-lo a um modelo: sem o limite de exibição da ferramenta. `falta`: o texto não é tudo.
      */
-    private static saidaParaUsar(goal: Goal, a: GoalAttempt, saidasCompletas?: Map<string, string>): { texto: string; falta: boolean } {
+    private static saidaParaUsar(goal: Goal, a: GoalAttempt, saidasCompletas?: Map<string, string>): { texto: string; falta: boolean; ocultadas?: number } {
         const doBanco = GoalExecutionLoop.resultadoDoBanco(goal, a);
-        if (doBanco && doBanco.mostrado < doBanco.tamanho) return { texto: doBanco.texto, falta: !doBanco.completo };
-        const { texto, falta } = GoalExecutionLoop.resultadoDaTentativa(goal, a, saidasCompletas);
-        return { texto, falta: falta !== undefined };
+        if (doBanco && doBanco.mostrado < doBanco.tamanho) return { texto: doBanco.texto, falta: !doBanco.completo, ocultadas: doBanco.ocultadas };
+        const { texto, falta, ocultadas } = GoalExecutionLoop.resultadoDaTentativa(goal, a, saidasCompletas);
+        return { texto, falta: falta !== undefined, ocultadas };
     }
 
     static readonly MARCA_DE_ESTRATEGIA_ANTERIOR = '[obtido antes de o plano mudar — se um resultado sem esta marca disser outra coisa sobre o mesmo dado, vale o outro]';
