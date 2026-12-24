@@ -12,6 +12,7 @@
 
 import { createLogger } from '../shared/AppLogger';
 import { validateToolArgs } from '../core/ToolRegistry';
+import { semSigilosos } from '../shared/argumentosDaChamada';
 import type { ToolExecutor } from './AgentLoop';
 import {
     AuthDecision,
@@ -235,6 +236,22 @@ export class WorkflowEngine {
                 continuationCtx: txn.continuationCtx,
             };
         }
+    }
+
+    /**
+     * O objetivo que esperava este pedido terminou sem a decisão. O valor sigiloso só ficava aqui para a ação aprovada
+     * recebê-lo: o pedido que tem um é apagado. Os outros continuam valendo, como antes. Devolve se apagou.
+     */
+    descartarSigiloso(txnId: string): boolean {
+        const txn = this.db
+            ? this.db.prepare('SELECT tool, params_json FROM workflow_transactions WHERE id = ?').get(txnId) as { tool: string; params_json: string } | undefined
+            : this.mem.get(txnId);
+        if (!txn) return false;
+        const params = 'params_json' in txn ? JSON.parse(txn.params_json) as Record<string, unknown> : txn.params;
+        if (semSigilosos(txn.tool, params) === params) return false;
+        this.deleteTxn(txnId);
+        log.info(`[WF] discarded ${txnId} tool=${txn.tool} (o objetivo terminou sem a decisão)`);
+        return true;
     }
 
     // ── Manutenção ───────────────────────────────────────────────────────────

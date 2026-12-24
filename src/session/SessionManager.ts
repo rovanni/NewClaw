@@ -21,6 +21,7 @@ import { ProviderFactory } from '../core/ProviderFactory';
 import type { CMIEngine } from '../memory/conversational/CMIEngine';
 import fs from 'fs';
 import { createLogger } from '../shared/AppLogger';
+import { semSigilosos } from '../shared/argumentosDaChamada';
 import { AsyncLocalStorage } from 'async_hooks';
 const log = createLogger('Sessionmanager');
 
@@ -309,7 +310,8 @@ export class SessionManager {
         });
     }
 
-    async recordToolCall(key: SessionKey, toolName: string, input: string, meta?: TranscriptMeta): Promise<number> {
+    async recordToolCall(key: SessionKey, toolName: string, argumentos: string, meta?: TranscriptMeta): Promise<number> {
+        const input = semSigilosos(toolName, argumentos);   // vai para o arquivo da sessão e para a memória da conversa
         const sid = this.sessionKey(key);
         return this.withMutex(sid, async () => {
             const transcript = await this.getOrCreateSession(key);

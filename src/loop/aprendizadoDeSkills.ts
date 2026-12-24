@@ -10,7 +10,7 @@
  * O que NÃO entra no pedido ao LLM: as SAÍDAS das ferramentas (o conteúdo de um e-mail, de uma página, de um arquivo). É o que
  * impede que texto de terceiros vire instrução persistente numa skill, e que dados do usuário sejam copiados para ela.
  */
-import { descreverArgumentos } from '../shared/argumentosDaChamada';
+import { descreverArgumentos, trocarMarcas, valoresMarcados } from '../shared/argumentosDaChamada';
 import { NOME_SENSIVEL, FORMATOS_DE_CREDENCIAL, SENHA_DE_APP } from '../shared/segredos';
 
 export type ModoDeAprendizado = 'automatico' | 'proposta' | 'desligado';
@@ -54,6 +54,12 @@ const curto = (s: unknown, n: number): string | undefined => {
     return t.length > n ? `${t.slice(0, n)}…` : t;
 };
 
+/** O que se digitou numa página chega sem o valor; a skill leva `<valor>`, e não o código do registro, que ninguém pode digitar. */
+const argumentosParaASkill = (args: unknown): string | undefined => {
+    const texto = descreverArgumentos(args, LIMITE_POR_ARGUMENTO);
+    return texto === undefined ? undefined : trocarMarcas(texto, '<valor>');
+};
+
 /**
  * A trajetória na ordem em que aconteceu. Um passo `agentloop` é expandido nas chamadas de ferramenta do sub-turno (tirado do
  * rastro); sem rastro, ele não acrescenta ação nenhuma (só o nome não ensina procedimento).
@@ -69,7 +75,7 @@ export function montarTrajetoria(tentativas: TentativaMinima[], rastroDe: (trace
                 const ferramenta = typeof p.data?.tool === 'string' ? p.data.tool : undefined;
                 if (!ferramenta) continue;
                 if (p.type === 'tool_call') {
-                    const a: AcaoDaTrajetoria = { ferramenta, argumentos: descreverArgumentos(p.data.input, LIMITE_POR_ARGUMENTO), ok: false, erro: 'sem resultado registrado' };
+                    const a: AcaoDaTrajetoria = { ferramenta, argumentos: argumentosParaASkill(p.data.input), ok: false, erro: 'sem resultado registrado' };
                     abertas.push(a);
                     acoes.push(a);
                 } else if (p.type === 'tool_result') {
@@ -83,7 +89,7 @@ export function montarTrajetoria(tentativas: TentativaMinima[], rastroDe: (trace
             continue;
         }
         const ok = t.result === 'success' || t.result === 'partial';
-        acoes.push({ ferramenta: t.toolName, argumentos: descreverArgumentos(t.args, LIMITE_POR_ARGUMENTO), ok, erro: ok ? undefined : curto(t.error, LIMITE_DO_ERRO) });
+        acoes.push({ ferramenta: t.toolName, argumentos: argumentosParaASkill(t.args), ok, erro: ok ? undefined : curto(t.error, LIMITE_DO_ERRO) });
     }
     return acoes.slice(0, MAX_ACOES);
 }
@@ -95,7 +101,8 @@ export function montarTrajetoria(tentativas: TentativaMinima[], rastroDe: (trace
 
 /**
  * Valores concretos que não podem aparecer na skill nem ir ao LLM: variáveis de ambiente sensíveis, argumentos sensíveis da
- * trajetória e o que tem cara de senha de app no pedido/argumentos.
+ * trajetória, o que tem cara de senha de app no pedido/argumentos e o que a tarefa digitou numa página (S564: a skill citava o
+ * pedido, e o valor escrito nele foi digitado, noutra conversa, no lugar da senha).
  */
 export function coletarSegredos(fontes: { textos: string[]; argumentos: unknown[]; env?: NodeJS.ProcessEnv }): string[] {
     const achados = new Set<string>();
@@ -112,6 +119,7 @@ export function coletarSegredos(fontes: { textos: string[]; argumentos: unknown[
     };
     fontes.argumentos.forEach((a) => varrer(a));
     fontes.textos.forEach((t) => varrer(t));
+    valoresMarcados(fontes.textos, fontes.argumentos).forEach((v) => achados.add(v));
     return [...achados].sort((a, b) => b.length - a.length);
 }
 

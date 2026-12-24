@@ -171,6 +171,9 @@ export class GoalOrchestrator {
     setWorkflowEngine(engine: WorkflowEngine): void {
         this.workflowEngine = engine;
         this.executionLoop.setWorkflowEngine(engine);
+        this.goalStore.aoEncerrarComPedido(txnId => {
+            if (engine.descartarSigiloso(txnId)) this.agentLoop.esquecerAutorizacao(txnId);
+        });
     }
 
     /** Resumo das skills instaladas ("- nome: descrição" por linha), lido a cada pedido — skill nova vale na hora. */

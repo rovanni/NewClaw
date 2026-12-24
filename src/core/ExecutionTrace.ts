@@ -7,6 +7,7 @@
 
 import { EventEmitter } from 'events';
 import type { AgentFSMTransition } from '../loop/AgentFSM';
+import { semSigilosos } from '../shared/argumentosDaChamada';
 
 export type StepType = 'decision' | 'tool_call' | 'tool_result' | 'llm_call' | 'llm_response' | 'fsm_transition' | 'intent_classification' | 'protocol_violation' | 'protocol_recovery' | 'error' | 'final';
 
@@ -63,7 +64,8 @@ class ExecutionTraceManager extends EventEmitter {
             step: trace.steps.length + 1,
             type,
             timestamp: Date.now(),
-            data,
+            // O rastro vai ao painel, aos juízes e ao pedido de aprovação gravado: sem o valor sigiloso.
+            data: type === 'tool_call' ? { ...data, input: semSigilosos(String(data.tool), data.input) } : data,
             durationMs
         };
         trace.steps.push(step);

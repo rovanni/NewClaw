@@ -5,6 +5,7 @@
  */
 
 import { createLogger } from '../shared/AppLogger';
+import { semSigilosos } from '../shared/argumentosDaChamada';
 import { ResponseOption } from '../channels/ChannelAdapter';
 import { isDestructiveCommand } from '../shared/destructiveCommandPatterns';
 import { ToolRegistry } from '../core/ToolRegistry';
@@ -203,7 +204,7 @@ export class AuthorizationManager {
 
             default: {
                 // Generic fallback: show first 2 params in readable form
-                const pairs = Object.entries(args)
+                const pairs = Object.entries(semSigilosos(toolName, args))
                     .slice(0, 2)
                     .map(([k, v]) => `${k}: \`${String(v).slice(0, 60)}\``);
                 return {

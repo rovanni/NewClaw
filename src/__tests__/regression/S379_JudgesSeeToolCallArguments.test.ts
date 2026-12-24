@@ -78,13 +78,13 @@ console.log('\n=== S379-3 — o juiz de resultado do passo vê os argumentos, se
     assert(!(semArgs[0] ?? '').includes('Argumentos da chamada'), 'passo sem argumentos: a seção não aparece');
 }
 
-console.log('\n=== S379-4 — a fiação dos caminhos reais ===');
+console.log('\n=== S379-4 — a fiação dos caminhos reais (S564: do que se digita numa página, os juízes recebem a marca, não o valor) ===');
 {
     const loop = ler('src/loop/AgentLoop.ts');
     assert(/conversationId, undefined, atomicData\.action\?\.input\)/.test(loop) && /conversationId, undefined, toolCall\.arguments\)/.test(loop), 'os dois caminhos que validam a ferramenta logo após a execução passam os argumentos');
     assert(/input: descreverArgumentos\(e\.input\), output: e\.output/.test(loop), 'o julgamento de qualidade da resposta final recebe os argumentos de TODAS as ferramentas do turno');
-    assert(/\[\{ tool: toolName, input: descreverArgumentos\(toolInput\), output: toolOutput \}\]/.test(loop), 'o validador pós-ferramenta monta a entrada com os argumentos');
-    assert(/argumentos: descreverArgumentos\(step\.toolArgs\)/.test(ler('src/loop/StepSemanticValidator.ts')), 'o juiz do passo recebe os argumentos do passo');
+    assert(/\[\{ tool: toolName, input: descreverArgumentos\(semSigilosos\(toolName, toolInput\)\), output: toolOutput \}\]/.test(loop), 'o validador pós-ferramenta monta a entrada com os argumentos');
+    assert(/argumentos: descreverArgumentos\(semSigilosos\(step\.toolName \?\? '', step\.toolArgs\)\)/.test(ler('src/loop/StepSemanticValidator.ts')), 'o juiz do passo recebe os argumentos do passo');
     const sh = ler('src/shared/argumentosDaChamada.ts');
     assert(!/glm|gemma|qwen|llama/i.test(sh), 'módulo-folha sem nome de modelo');
 }
