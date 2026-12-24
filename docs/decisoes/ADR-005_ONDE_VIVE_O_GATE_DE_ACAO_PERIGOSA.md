@@ -343,3 +343,33 @@ objetivo vencido só é encerrado quando chega alguma mensagem: sem ela, o cliqu
 - Pedidos gravados com validade de 30 dias passam ao prazo atual na primeira partida.
 
 **Cobertura:** `S565` (60 asserções; 29 mutações, todas reprovadas pelo teste).
+
+## 12. Emenda de 24/12/2026 — o que conta como comando de leitura
+
+**Achado.** No teste real da §11, em modo SAFE, `echo clique >> conta.txt` gravou o arquivo sem pedir aprovação. `isReadOnlyExecCommand`
+olhava só a primeira palavra de cada trecho separado por `&&` e `;`, e só via gravação em caminho começado por `/`. Nos comandos já
+usados nas duas instalações passavam do mesmo jeito `find … -exec sed -i`, `marp --version || npm install -g …`, `cat $(…)` e
+`node script.js`. Outro trecho do mesmo arquivo já registrava a falha e a contornava só para a sua pergunta (`podeMudarOAmbiente`).
+
+**Regra.** Comando de leitura é aquele em que tudo é leitura:
+
+- cada pedaço, separado por `;`, `|`, `&` ou quebra de linha, começa com um comando de leitura;
+- nada vai para arquivo (`2>&1`, `/dev/null`, `nul` e `$null` não são arquivo);
+- não há comando dentro do comando (`$( )`, crase, `( )`);
+- `find`, `sort`, `date`, `env`, `command`, `hostname`, `uniq` e `npm` dependem dos argumentos;
+- `node` e `npx` rodam código e saíram da lista. A consulta de versão ou de ajuda de qualquer programa continua livre;
+- `./ls` é um arquivo qualquer com nome conhecido: caminho completo só vale nas pastas do sistema.
+
+O operador entre aspas é texto (`grep "a|b"`), conforme o shell em que o comando roda. Quando não dá para saber onde a aspa fecha,
+o comando pede autorização. `podeMudarOAmbiente` passou a usar a mesma regra, e as três expressões que ela tinha à parte saíram.
+
+**Medido** nos 2.009 usos de comando guardados nas duas instalações: os que rodavam sem pedir caem de 855 para 734. Conferidos um a
+um, os que passam a pedir gravam, instalam, rodam código ou têm comando dentro do comando, como `echo "$(date)"`, que só lê.
+
+**Consequências.**
+
+- Só muda o modo SAFE. DEVELOPER e GOD seguem sem pedir.
+- O avaliador que confere a saída de um comando que age passa a ver também estes. Os de leitura continuam fora.
+- `marp` continua na lista, como decidido em 23/05/2026, embora grave o arquivo convertido.
+
+**Cobertura:** `S188` (40 mutações, todas reprovadas pelo teste) e `S555`.

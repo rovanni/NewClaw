@@ -70,6 +70,43 @@ async function main() {
             'SAFE: pipe para comando destrutivo exige autorização');
     }
 
+    console.log('\n--- S188.2b — começar com um comando de leitura não basta (24/12/2026) ---');
+    {
+        const plataforma = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        const pede = (command: string, shell?: string) => ToolRegistry.requiresAuthorization('exec_command', { command, ...(shell ? { shell } : {}) });
+        for (const so of ['linux', 'win32']) {
+            Object.defineProperty(process, 'platform', { ...plataforma, value: so });
+            for (const cmd of [
+                // grava em arquivo: o primeiro é o comando exato do achado
+                'echo clique >> conta.txt', 'echo x > a.txt', 'echo x>a.txt', 'ls -la > "lista.txt"', 'echo x 2>&1arq', 'echo x > nulo.txt', 'ls 2>/dev/null > a.txt',
+                // o segundo pedaço age, qualquer que seja o separador
+                'cat a.txt | tee b.txt', 'cat a.txt | python x.py', 'marp --version || npm install -g x', 'ls & del a.txt', 'ls\nrm a.txt', 'ls && mkdir x', 'cd /tmp && rm a.txt',
+                // comando dentro do comando
+                'cat $(rm a.txt)', 'echo "$(rm a.txt)"', 'echo `rm a.txt`', 'echo (Remove-Item a.txt)', 'cat <(rm a.txt)',
+                // o próprio comando age, conforme os argumentos
+                'find . -name x -delete', 'find . "-delete"', "find . -d'elete'", "find . -name '*.xml' -exec sed -i s/a/b/ {} +", 'sort a.txt -o a.txt', 'sort --output=a.txt b.txt',
+                'uniq a.txt b.txt', 'command rm a.txt', 'env rm a.txt', 'date -s 2020-01-01', 'date +%Y -s 2020-01-01', 'hostname outro',
+                // roda código
+                'node x.js', 'npm install x', 'npm run build', 'npx tsc', './ls', '/tmp/cat a.txt', 'node -v x.js',
+                // aspas que não escondem o operador
+                'echo \\" ; rm a.txt ; echo \\"', "echo $'\\'' ; rm a.txt ; ''", '"ls" ; rm a.txt', 'cat "a” ; rm a.txt ; “b"', 'cat <# " #> a.txt ; rm a.txt ; "b"',
+            ]) assert(pede(cmd), `SAFE (${so}): pede autorização: ${JSON.stringify(cmd)}`);
+            for (const cmd of [
+                'grep -rE "a|b" src', "grep -rnE 'a|b' src | head -5", "grep -c '</html>' a.html && echo '---'", 'ls x 2>/dev/null || echo "não achei"', 'ls 2>&1 | tail -5', 'type a.txt 2>nul',
+                'find . -name "*.md" -type f | sort | uniq -c', 'cat a.txt | wc -l', 'node -v && npm -v', 'npm ls --depth=0', 'command -v git', 'env', 'date', "date '+%Y-%m-%d %H:%M'",
+                'hostname', '/usr/bin/cat a.txt', 'cd src && ls', 'Get-Command node',
+            ]) assert(!pede(cmd), `SAFE (${so}): leitura passa sem autorização: ${JSON.stringify(cmd)}`);
+        }
+        // No `cmd` aspas simples são texto comum: o `&` dentro delas separa comandos. Nos outros shells, não.
+        assert(pede("echo 'a & del x.txt'"), 'Windows sem shell declarado: roda no cmd, e o operador vale');
+        assert(pede("echo 'a & del x.txt'", 'cmd') && !pede("echo 'a & rm x.txt'", 'bash'), 'o shell declarado decide se aspas simples protegem');
+        assert(pede('echo ^" & del x.txt & echo ^"'), 'cmd: `^"` não abre aspas');
+        Object.defineProperty(process, 'platform', { ...plataforma, value: 'linux' });
+        assert(!pede("echo 'a & rm x.txt'"), 'Linux: aspas simples protegem');
+        assert(pede('find . \\( -name a -o -name b \\) -delete') && !pede('find . \\( -name a -o -name b \\)'), 'find com `\\(`: só a ação pede');
+        Object.defineProperty(process, 'platform', plataforma);
+    }
+
     console.log('\n--- S188.3 — DEVELOPER (auto_approve_exec) não barra ---');
     permissionRegistry.setMode(OperationalMode.DEVELOPER, 'test-s188-dev', true);
     {
