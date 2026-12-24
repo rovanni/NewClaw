@@ -10,7 +10,7 @@
  * O que NÃO entra no pedido ao LLM: as SAÍDAS das ferramentas (o conteúdo de um e-mail, de uma página, de um arquivo). É o que
  * impede que texto de terceiros vire instrução persistente numa skill, e que dados do usuário sejam copiados para ela.
  */
-import { descreverArgumentos, trocarMarcas } from '../shared/argumentosDaChamada';
+import { descreverArgumentos, trocarMarcas, valoresMarcados } from '../shared/argumentosDaChamada';
 import { NOME_SENSIVEL, FORMATOS_DE_CREDENCIAL, SENHA_DE_APP } from '../shared/segredos';
 
 export type ModoDeAprendizado = 'automatico' | 'proposta' | 'desligado';
@@ -101,7 +101,8 @@ export function montarTrajetoria(tentativas: TentativaMinima[], rastroDe: (trace
 
 /**
  * Valores concretos que não podem aparecer na skill nem ir ao LLM: variáveis de ambiente sensíveis, argumentos sensíveis da
- * trajetória e o que tem cara de senha de app no pedido/argumentos.
+ * trajetória, o que tem cara de senha de app no pedido/argumentos e o que a tarefa digitou numa página (S564: a skill citava o
+ * pedido, e o valor escrito nele foi digitado, noutra conversa, no lugar da senha).
  */
 export function coletarSegredos(fontes: { textos: string[]; argumentos: unknown[]; env?: NodeJS.ProcessEnv }): string[] {
     const achados = new Set<string>();
@@ -118,6 +119,7 @@ export function coletarSegredos(fontes: { textos: string[]; argumentos: unknown[
     };
     fontes.argumentos.forEach((a) => varrer(a));
     fontes.textos.forEach((t) => varrer(t));
+    valoresMarcados(fontes.textos, fontes.argumentos).forEach((v) => achados.add(v));
     return [...achados].sort((a, b) => b.length - a.length);
 }
 

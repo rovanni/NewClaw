@@ -394,6 +394,14 @@ function proximoNome(env: NodeJS.ProcessEnv = process.env): string {
     return `senha_${n}`;
 }
 
+/**
+ * O texto é, inteiro, um nome que o próprio cofre gerou e que está em uso ("senha_2")? Nomes escolhidos pela pessoa ficam de
+ * fora: um "gmail" digitado num campo de busca é texto, não um marcador escrito pela metade.
+ */
+export function ehNomeGeradoPeloCofre(v: unknown, env: NodeJS.ProcessEnv = process.env): v is string {
+    return typeof v === 'string' && /^senha_\d+$/i.test(v) && env[PREFIXO + v.toUpperCase()] !== undefined;
+}
+
 export interface EntradaProtegida { texto: string; guardados: string[] }
 
 /**

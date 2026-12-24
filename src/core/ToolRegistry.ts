@@ -5,7 +5,7 @@
 import { ToolExecutor, ToolResult, ConfirmacaoDoDono, avisoDoTrecho } from '../loop/agentLoopTypes';
 import { createLogger } from '../shared/AppLogger';
 import { argumentoComMarca, registrarSigilosos, semSigilosos } from '../shared/argumentosDaChamada';
-import { resolverMarcadores, mascararProfundo } from '../shared/segredos';
+import { ehNomeGeradoPeloCofre, resolverMarcadores, mascararProfundo } from '../shared/segredos';
 import { guardarResultado } from '../memory/ResultadosDeFerramenta';
 import { permissionRegistry } from './PermissionRegistry';
 import { isReadOnlyExecCommand } from '../tools/exec_command';
@@ -150,9 +150,15 @@ const NOME_CURTO_DO_TIPO: Record<string, string> = {
 
 /**
  * O histórico mostra ao modelo a marca no lugar do valor sigiloso. Copiada para uma chamada nova, seria digitada na página.
+ * O mesmo com o nome do segredo sem o marcador em volta: em 24/12/2026 um modelo digitou "senha_2" no campo da senha, duas vezes.
  * `comSegredos` recusa sempre, em qualquer caminho; por isso `requiresAuthorization` não pede aprovação de uma chamada assim.
  */
-function recusaDaMarca(tool: Partial<ToolExecutor>, args: Record<string, unknown>): string | null {
+function recusaDoSigiloso(tool: Partial<ToolExecutor>, args: Record<string, unknown>): string | null {
+    const comNome = tool.argumentosSigilosos?.find(n => ehNomeGeradoPeloCofre(args?.[n]));
+    if (comNome) {
+        return `Campo "${comNome}": "${args[comNome]}" é o nome de um segredo do cofre, não é o valor. Nada foi feito. ` +
+            `Use o marcador inteiro: <SEGREDO:${String(args[comNome]).toLowerCase()}>. O NewClaw o troca pelo valor ao executar.`;
+    }
     const campo = argumentoComMarca(args ?? {}, tool.argumentosSigilosos);
     return campo
         ? `Campo "${campo}": o texto recebido é a marca que o registro põe no lugar do valor, não é o valor. Nada foi feito. ` +
@@ -161,7 +167,7 @@ function recusaDaMarca(tool: Partial<ToolExecutor>, args: Record<string, unknown
 }
 
 export function validateToolArgs(tool: { parameters?: unknown }, args: Record<string, unknown>): string | null {
-    const recusa = recusaDaMarca(tool as Partial<ToolExecutor>, args);
+    const recusa = recusaDoSigiloso(tool as Partial<ToolExecutor>, args);
     if (recusa) return recusa;
     const schema = tool.parameters as ToolArgsSchema | undefined;
     if (!schema) return null;
@@ -282,7 +288,7 @@ export function comSegredos(tool: ToolExecutor): ToolExecutor {
             if (prop === EMBRULHADA) return true;
             if (prop === 'execute') {
                 return async (args: Record<string, unknown>, ...resto: unknown[]) => {
-                    const recusa = recusaDaMarca(alvo, args);
+                    const recusa = recusaDoSigiloso(alvo, args);
                     if (recusa) return { success: false, output: '', error: recusa, argumentosRecusados: true };
                     const entrada = alvo.guardaOMarcador ? args : resolverMarcadores(args);   // S463: memória guarda o marcador
                     const resultado = await (alvo.execute as (...a: unknown[]) => Promise<unknown>).call(alvo, entrada, ...resto);
@@ -439,7 +445,7 @@ export class ToolRegistryClass {
         // `auto_approve_exec` diz respeito a comandos, não à memória dela.
         if (this.confirmacaoDoDono(name, args)) return true;
         const tool = this.tools.get(name)?.tool;
-        if (tool && recusaDaMarca(tool, args)) return false;   // não vai rodar: a recusa volta ao modelo sem incomodar a pessoa
+        if (tool && recusaDoSigiloso(tool, args)) return false;   // não vai rodar: a recusa volta ao modelo sem incomodar a pessoa
         return this.isDangerous(name)
             && !isReadOnlyExecCommand(name, args)
             && !permissionRegistry.can('auto_approve_exec');

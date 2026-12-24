@@ -83,6 +83,8 @@ valor, por isso continua legível.
 | Onde fica a chave do HMAC? | `ARGUMENTOS_SIGILOSOS_SECRET`, no `.env`, criada na primeira partida | As marcas estão no banco: chave e marcas no mesmo arquivo não protegem. Fora de `SEGREDO_*`, nenhum marcador a entrega a uma ferramenta |
 | E sem `.env`? | Uma chave que vale até o processo terminar, com aviso no log | Não se cria configuração que a instalação não tem. O custo é pedir de novo uma aprovação depois de reiniciar |
 | E se o modelo copiar a marca do histórico? | A chamada é recusada antes de rodar, sem pedir aprovação | Sem isso, a marca seria digitada no campo da página |
+| E se o modelo digitar o nome do segredo (`senha_2`) no lugar do marcador? | A chamada é recusada do mesmo jeito, e a recusa mostra o marcador certo. Vale só para nome que o cofre gerou (`senha_N`) e que existe | Aconteceu duas vezes com modelo real: a página recebeu `senha_2` como senha. Um nome escolhido pela pessoa (`gmail`) pode ser texto de verdade |
+| E o que passa a outra conversa: a skill aprendida e a memória de casos? | O que foi digitado sai do pedido e do objetivo e vira `<SEGREDO>`. O valor é achado comparando a marca com cada trecho do mesmo tamanho | Execução real: a skill citava o pedido inteiro, e noutra conversa o modelo digitou aquele valor no lugar da senha |
 | E o pedido de aprovação de um objetivo que terminou? | É apagado quando tem um valor sigiloso | Ele ficava no banco por até 30 dias. Os pedidos das outras ferramentas não mudam |
 
 Uma função só faz a troca, `semSigilosos` (`src/shared/argumentosDaChamada.ts`). Ela age onde o dado é registrado (`GoalStore`,
@@ -93,5 +95,7 @@ Uma função só faz a troca, `semSigilosos` (`src/shared/argumentosDaChamada.ts
   repetir, na descrição do passo. `/segredo <nome> <valor>` evita os três.
 - Um pedido de aprovação feito fora de um objetivo guarda o valor até a decisão, ou até a limpeza de 30 dias.
 - Quando a resposta do planejador vem malformada, o log leva o começo dela, que pode ter o valor.
+- A skill e o caso perdem também o que foi digitado e não era segredo, como o termo de uma busca. Valor com menos de 4
+  caracteres não é procurado: casaria com pedaços de qualquer texto.
 - O planejador vê a marca, não o valor. Para digitar de novo, ele usa o pedido da pessoa, o marcador do cofre ou pergunta.
 - O que já estava gravado antes desta mudança não é limpo.

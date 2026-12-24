@@ -32,16 +32,18 @@ import { WorkflowEngine } from '../../loop/WorkflowEngine';
 import { falhaDaAcaoAprovada } from '../../loop/WorkflowTypes';
 import { StepSemanticValidator } from '../../loop/StepSemanticValidator';
 import { montarTrajetoria } from '../../loop/aprendizadoDeSkills';
+import { SkillLearner } from '../../loop/SkillLearner';
 import { ToolRegistry, comSegredos, validateToolArgs } from '../../core/ToolRegistry';
 import { traceManager } from '../../core/ExecutionTrace';
 import { permissionRegistry } from '../../core/PermissionRegistry';
 import { OperationalMode } from '../../core/CapabilityMode';
+import { CaseMemory } from '../../memory/CaseMemory';
 import { MemoryManager } from '../../memory/MemoryManager';
 import { ResultadosDeFerramenta, usarResultadosDeFerramenta } from '../../memory/ResultadosDeFerramenta';
 import { SessionManager } from '../../session/SessionManager';
 import { computeToolInputKey } from '../../shared/computeToolInputKey';
 import { executarNaConversa } from '../../shared/turnCancellation';
-import { CHAVE_DOS_ARGUMENTOS, garantirChaveDosArgumentos, semSigilosos } from '../../shared/argumentosDaChamada';
+import { CHAVE_DOS_ARGUMENTOS, garantirChaveDosArgumentos, semSigilosos, valoresMarcados } from '../../shared/argumentosDaChamada';
 import { BrowserTool } from '../../tools/browser';
 import { channelContext, fakeProviderFactory, makeGoal } from './_fixtures/goalLoopHarness';
 
@@ -306,11 +308,90 @@ async function main(): Promise<void> {
         assert(/garantirChaveDosArgumentos\(process\.cwd\(\)\)/.test(fs.readFileSync(path.join(process.cwd(), 'src', 'index.ts'), 'utf8')), 'o NewClaw garante a chave ao iniciar');
     }
 
+    console.log('\n=== S564-5b — a skill aprendida não cita o valor que a pessoa escreveu no pedido ===');
+    {
+        // Execução real, 24/12/2026: a skill citava o pedido inteiro, e noutra conversa o modelo digitou o valor dela no lugar da senha.
+        const modoAntes = process.env.APRENDIZADO_DE_SKILLS;
+        delete process.env.APRENDIZADO_DE_SKILLS;
+        const PEDIDO = `Abra a página, digite ${VALOR} no campo Acesso e aperte Entrar`;
+        const PROPOSTA = { aprender: true, motivo: 'm', nome: 'preencher-formulario', titulo: 'Preencher formulário', descricao: 'Use para preencher um formulário', gatilhos: ['preencha o formulário'],
+            ferramentas: ['browser'], procedimento: 'Abra a página, digite <valor> no campo e clique no botão pelo texto.', cuidados: '', aviso: 'Aprendi a preencher formulários' };
+        const aprender = async (attempts: any[], escrita: object = PROPOSTA, pedido = PEDIDO) => {
+            const db = new Database(':memory:'), pasta = fs.mkdtempSync(path.join(PASTA, 'skills-'));
+            const loja = new GoalStore(db);
+            const id = makeGoal(loja, [], { userIntent: pedido, objective: `Digitar ${VALOR} e entrar` } as any).id;
+            for (const [n, a] of attempts.entries()) loja.addAttempt(id, { id: `a${n}`, planStepId: 's', result: 'success', durationMs: 1, executedAt: 1, ...a });
+            let aoModelo = '', avisado = '';
+            const falso = { aprendizado: { skillLearner: new SkillLearner(db, pasta), avisar: async (_s: string, texto: string) => { avisado = texto; } },
+                chamarLLMDeAprendizado: async (p: string) => { aoModelo = p; return JSON.stringify(escrita); } };
+            (GoalExecutionLoop.prototype as any).aprenderSkill.call(falso, loja.getById(id));
+            for (let i = 0; i < 25 && !avisado; i++) await new Promise(ok => setTimeout(ok, 20));
+            const arquivos = (fs.readdirSync(pasta, { recursive: true }) as string[]).filter(f => f.endsWith('SKILL.md')).map(f => fs.readFileSync(path.join(pasta, f), 'utf8'));
+            return { aoModelo, arquivos, banco: JSON.stringify(db.prepare('SELECT * FROM auto_skills').all()) };
+        };
+        const abrir = { toolName: 'browser', args: { action: 'open', url: 'http://exemplo.test/' } };
+        const rastro = traceManager.startTrace('conversa', 'etapa');
+        traceManager.addStep(rastro, 'tool_call', { tool: 'browser', input: DIGITAR(VALOR) });
+        traceManager.addStep(rastro, 'tool_result', { tool: 'browser', success: true });
+        for (const [onde, digitou] of [['num passo do plano', { toolName: 'browser', args: DIGITAR(VALOR) }], ['numa etapa do agente', { toolName: 'agentloop', args: {}, traceId: rastro.id }]] as const) {
+            const s = await aprender([abrir, digitou]);
+            assert(s.aoModelo.includes('PEDIDO DO USUÁRIO') && !s.aoModelo.includes(VALOR), `${onde}: o modelo que escreve a skill não recebe o valor`, s.aoModelo.slice(0, 900));
+            assert(s.arquivos.length === 1 && s.arquivos[0].includes('digite <SEGREDO> no campo Acesso') && !s.arquivos[0].includes(VALOR) && !s.banco.includes(VALOR), `${onde}: nem o SKILL.md nem o banco o têm`, s.arquivos);
+        }
+        const seguimento = await aprender([abrir, { toolName: 'browser', args: DIGITAR(VALOR) }], PROPOSTA, 'Agora faça o mesmo com o primeiro código');
+        assert(seguimento.aoModelo.includes('OBJETIVO INTERPRETADO: Digitar <SEGREDO>') && !seguimento.aoModelo.includes(VALOR), 'o valor que só aparece no objetivo entendido pela conversa também sai');
+        const teimosa = await aprender([abrir, { toolName: 'browser', args: DIGITAR(VALOR) }], { ...PROPOSTA, cuidados: `use ${VALOR}` });
+        assert(teimosa.arquivos.length === 0 && !teimosa.banco.includes(VALOR), 'se o modelo escrever o valor, a skill é recusada');
+
+        // A memória de casos mostra o objetivo antigo ao planejador de outra conversa: o mesmo caminho da skill.
+        const dbCasos = new Database(':memory:'), lojaCasos = new GoalStore(dbCasos);
+        const casos = new CaseMemory({ getDatabase: () => dbCasos, getEmbeddingService: () => ({ embed: async () => [1], cosineSimilarity: () => 1 }) } as any);
+        const doCaso = makeGoal(lojaCasos, [], { objective: `Criar um cadastro e digitar ${VALOR} no campo Acesso` } as any).id;
+        lojaCasos.addAttempt(doCaso, { id: 'c', planStepId: 's', toolName: 'browser', args: DIGITAR(VALOR), result: 'success', durationMs: 1, executedAt: 1 });
+        const concluido = { ...lojaCasos.getById(doCaso)!, sentArtifacts: ['nota.txt'] };
+        const registrar = async (goal: any) => {
+            (GoalExecutionLoop.prototype as any).registrarAprendizados.call({ goalStore: { getById: () => goal }, caseMemory: casos, aprenderSkill: () => {} }, goal.id);
+            await new Promise(ok => setTimeout(ok, 50));
+        };
+        await registrar(concluido);
+        const dica = await casos.buildCaseEvidenceHint('Criar um cadastro e digitar a senha no campo Acesso');
+        assert(dica.includes('digitar <SEGREDO> no campo Acesso') && !dica.includes(VALOR), 'o caso mostrado ao planejador de outra conversa não tem o valor', dica);
+        assert(concluido.objective.includes(VALOR), 'o objetivo da própria conversa fica como estava');
+        const chave = computeToolInputKey('browser', DIGITAR(VALOR));
+        await registrar({ ...concluido, id: 'g_reiniciado', attempts: [{ id: 'd', planStepId: 's', toolName: 'agentloop', args: {}, result: 'success', durationMs: 1, executedAt: 1,
+            traceId: 'rastro_que_sumiu', subToolHistory: [{ seq: 1, tool: 'browser', inputKey: chave, status: 'success' }] }] });
+        const gravado = dbCasos.prepare("SELECT objective FROM cases WHERE goal_id = 'g_reiniciado'").get() as { objective: string } | undefined;
+        assert(!!gravado && !gravado.objective.includes(VALOR), 'depois de reiniciar, sem o rastro da etapa do agente, também não', gravado);
+
+        const marcados = (texto: string, valor: string) => valoresMarcados([texto], [semSigilosos('browser', DIGITAR(valor))]);
+        assert(marcados(`senha (${VALOR}).`, VALOR).join() === VALOR && marcados(VALOR, VALOR).length === 1, 'acha o valor entre sinais e quando ele é o texto todo');
+        assert(marcados(`senha ${OUTRO_VALOR}`, VALOR).length === 0, 'outro texto do mesmo tamanho não é o valor');
+        assert(marcados('rua das casas', 'casa').length === 0 && marcados('de SP a RJ', 'SP').length === 0, 'pedaço de palavra e valor curto demais não contam');
+        const t0 = Date.now();
+        marcados('palavra solta '.repeat(4000), VALOR);
+        assert(Date.now() - t0 < 2000, 'um pedido de 56 mil caracteres não trava o processo', `${Date.now() - t0} ms`);
+        if (modoAntes === undefined) delete process.env.APRENDIZADO_DE_SKILLS; else process.env.APRENDIZADO_DE_SKILLS = modoAntes;
+    }
+
     console.log('\n=== S564-6 — a marca do registro não é digitada, e o que se mostra não tem o valor ===');
     {
         const marca = String(semSigilosos('browser', DIGITAR(VALOR)).value);
         assert(/não é o valor/.test(validateToolArgs(navegador, DIGITAR(marca)) ?? ''), 'a marca copiada como valor é recusada antes de rodar', validateToolArgs(navegador, DIGITAR(marca)));
         assert(validateToolArgs(navegador, DIGITAR(VALOR)) === null, 'um valor comum passa');
+
+        process.env.SEGREDO_SENHA_7 = VALOR;
+        const comNome = validateToolArgs(navegador, DIGITAR('senha_7'));
+        assert(/<SEGREDO:senha_7>/.test(comNome ?? '') && !comNome?.includes(VALOR), 'o nome do segredo sem o marcador é recusado, e a recusa mostra o marcador certo', comNome);
+        const semMarcador = await rodar([PASSO('senha_7')], { modo: OperationalMode.SAFE });
+        assert(recebidos.length === 0 && semMarcador.aprovacoes === 0 && semMarcador.goal.attempts.some((a: any) => a.argumentosRecusados), 'num objetivo: o nome não é digitado nem gera pedido de aprovação', recebidos);
+        const pedidoComMarcador = 'Digite a minha senha <SEGREDO:senha_7> no site de exemplo';
+        assert(valoresMarcados([pedidoComMarcador], semMarcador.goal.attempts.map((a: any) => a.args)).length === 0, 'o nome recusado não conta como valor digitado: o marcador do pedido chega inteiro à skill e ao caso', semMarcador.goal.attempts.map((a: any) => a.args));
+        await rodar([PASSO('<SEGREDO:senha_7>')]);
+        assert(recebidos.length === 1 && recebidos[0] === VALOR, 'com o marcador inteiro, a página recebe o valor', recebidos);
+        process.env.SEGREDO_GMAIL = VALOR;
+        assert(validateToolArgs(navegador, DIGITAR('gmail')) === null && validateToolArgs(navegador, DIGITAR('senha_8')) === null, 'nome escolhido pela pessoa e nome que o cofre não tem são texto comum');
+        delete process.env.SEGREDO_SENHA_7; delete process.env.SEGREDO_GMAIL;
+
         const r = await rodar([PASSO(marca)]);
         assert(recebidos.length === 0 && r.goal.attempts.some((a: any) => a.argumentosRecusados), 'num objetivo: nada é digitado e a tentativa diz que foi recusada', recebidos);
 

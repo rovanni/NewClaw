@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { applyEnvUpdates } from './envSerializer';
+import { ehNomeGeradoPeloCofre } from './segredos';
 
 /**
  * Os argumentos de uma chamada de ferramenta, em texto, para quem decide (os juízes). Módulo-folha.
@@ -63,7 +64,8 @@ export function registrarSigilosos(ferramenta: string, nomes: readonly string[] 
 function marcaDoValor(valor: unknown): unknown {
     if (valor === null || valor === '') return valor;
     const texto = typeof valor === 'string' ? valor : JSON.stringify(valor);
-    if (typeof valor === 'string' && (MARCA_INTEIRA.test(valor) || SO_O_MARCADOR_DO_COFRE.test(valor))) return valor;
+    // O nome de um segredo ("senha_2") também não é o valor: a chamada é recusada, e o registro mostra o que o modelo errou.
+    if (typeof valor === 'string' && (MARCA_INTEIRA.test(valor) || SO_O_MARCADOR_DO_COFRE.test(valor) || ehNomeGeradoPeloCofre(valor))) return valor;
     const codigo = createHmac('sha256', process.env[CHAVE_DOS_ARGUMENTOS] || CHAVE_DO_PROCESSO)
         .update(`${typeof valor}:${texto}`).digest('hex').slice(0, 12);
     return `[${texto.length} caracteres não guardados · ${codigo}]`;
@@ -90,6 +92,32 @@ export function semSigilosos<T>(ferramenta: string, args: T, sigilosos: readonly
 /** O texto com outra coisa no lugar da marca, para quem não deve ler nem repetir o código dela. */
 export function trocarMarcas(texto: string, por: string): string {
     return texto.replace(TODAS_AS_MARCAS, por);
+}
+
+const LETRA_OU_NUMERO = /[\p{L}\p{N}]/u;
+/** Abaixo disso o "valor" casaria com pedaços de qualquer texto ("SP", "12"). */
+const MENOR_VALOR_PROCURADO = 4;
+
+/**
+ * Os valores que estas chamadas digitaram, achados nestes textos. A pessoa pode ter escrito o valor no pedido ("digite X no
+ * campo"), e a marca, sozinha, não diz qual pedaço do pedido é ele: aqui cada trecho do mesmo tamanho é marcado e comparado.
+ */
+export function valoresMarcados(textos: readonly string[], argumentos: readonly unknown[]): string[] {
+    const marcas = new Set(argumentos.flatMap(a => (typeof a === 'string' ? a : JSON.stringify(a) ?? '').match(TODAS_AS_MARCAS) ?? []));
+    const achados = new Set<string>();
+    for (const marca of marcas) {
+        const n = parseInt(marca.slice(1), 10);
+        if (n < MENOR_VALOR_PROCURADO) continue;
+        for (const texto of textos) {
+            const corta = (i: number): boolean => i > 0 && i < texto.length && LETRA_OU_NUMERO.test(texto[i - 1]) && LETRA_OU_NUMERO.test(texto[i]);
+            for (let i = 0; i + n <= texto.length; i++) {
+                if (corta(i) || corta(i + n)) continue;   // no meio de uma palavra não começa nem termina valor nenhum
+                const trecho = texto.slice(i, i + n);
+                if (!achados.has(trecho) && marcaDoValor(trecho) === marca) achados.add(trecho);
+            }
+        }
+    }
+    return [...achados];
 }
 
 /** O nome do argumento sigiloso que traz a marca do registro em vez do valor, quando o modelo a copia do histórico. */

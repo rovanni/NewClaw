@@ -45,7 +45,7 @@ import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { CaseMemory } from '../memory/CaseMemory';
 import { OperationalKnowledge, currentPlatform } from '../memory/OperationalKnowledge';
 import type { SkillLearner } from './SkillLearner';
-import { MIN_ACOES_BEM_SUCEDIDAS, coletarSegredos, modoDeAprendizado, montarTrajetoria } from './aprendizadoDeSkills';
+import { MIN_ACOES_BEM_SUCEDIDAS, coletarSegredos, mascarar, modoDeAprendizado, montarTrajetoria } from './aprendizadoDeSkills';
 import { permissionRegistry } from '../core/PermissionRegistry';
 import { WorkflowEngine } from './WorkflowEngine';
 import type { AcaoAprovada } from './WorkflowTypes';
@@ -302,6 +302,18 @@ export function alteracoesFromTrace(steps: Array<{ type: string; data?: Record<s
         .map(s => s.data!.alteracao as string);
 }
 
+/**
+ * O que este objetivo usou e não pode passar a outra conversa, inclusive nas ações de dentro das etapas do agente. O rastro
+ * delas some quando o processo reinicia; a chave de cada chamada, com a marca do que foi digitado, fica gravada na tentativa.
+ */
+function segredosDoObjetivo(goal: Goal): string[] {
+    const argumentos = goal.attempts.flatMap((t): unknown[] => {
+        const passos = t.traceId ? traceManager.getTrace(t.traceId)?.steps : undefined;
+        return [t.args, ...(t.subToolHistory ?? []).map(c => c.inputKey), ...(passos ?? []).filter(p => p.type === 'tool_call').map(p => p.data?.input)];
+    });
+    return coletarSegredos({ textos: [goal.userIntent, goal.objective], argumentos, env: process.env });
+}
+
 export class GoalExecutionLoop {
     private readonly evaluator: GoalEvaluator;
     private readonly riskAnalyzer: RiskAnalyzer;
@@ -498,7 +510,8 @@ export class GoalExecutionLoop {
         const goal = this.goalStore.getById(goalId);
         if (!goal) return;
         // S5 (modo sombra): captura Caso só se houver evidência de nível de goal (successCriteria met OU sentArtifacts real).
-        this.caseMemory.captureIfEligible(goal);
+        // O objetivo do Caso é mostrado ao planejador de outras conversas: vai sem o que esta digitou numa página (S564).
+        this.caseMemory.captureIfEligible({ ...goal, objective: mascarar(goal.objective, segredosDoObjetivo(goal)) });
         // M2 (RFC-001): `ADR-008` — usa `commandExists` de propósito, e não `probeCommand`. Aqui o colapso de "não consegui
         // verificar" para `false` é o lado SEGURO — o sistema deixa de aprender, que é o que a `ADR-003` já escolhia diante de dúvida.
         this.operationalKnowledge?.captureFromGoal(goal, commandExists);
@@ -510,12 +523,6 @@ export class GoalExecutionLoop {
         if (!a || modoDeAprendizado() !== 'automatico') return;
         const trajetoria = montarTrajetoria(goal.attempts, (id) => traceManager.getTrace(id)?.steps);
         if (trajetoria.filter(x => x.ok).length < MIN_ACOES_BEM_SUCEDIDAS) return;
-        const segredos = coletarSegredos({ textos: [goal.userIntent, goal.objective], argumentos: goal.attempts.map(x => x.args), env: process.env });
-        // Argumentos das ações de dentro dos sub-turnos (rastro) também podem carregar segredo.
-        for (const t of goal.attempts) {
-            const passos = t.traceId ? traceManager.getTrace(t.traceId)?.steps : undefined;
-            if (passos) segredos.push(...coletarSegredos({ textos: [], argumentos: passos.filter(p => p.type === 'tool_call').map(p => p.data?.input) }));
-        }
         void (async () => {
             const r = await a.skillLearner.aprenderComTrajetoria({
                 goalId: goal.id,
@@ -524,7 +531,7 @@ export class GoalExecutionLoop {
                 plataforma: currentPlatform(),
                 diretivaDeIdioma: a.diretivaDeIdioma,
                 trajetoria,
-                segredos: [...new Set(segredos)],
+                segredos: segredosDoObjetivo(goal),
             }, (pedido) => this.chamarLLMDeAprendizado(pedido, goal.id));
             if (r.aprendida) {
                 try { await a.avisar(goal.sessionKey, r.aviso); }
