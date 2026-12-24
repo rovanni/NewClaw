@@ -74,7 +74,7 @@ async function main(): Promise<void> {
         const agentLoop = src('loop', 'AgentLoop.ts');
         assert(!/= discoverSkills\(manualSkills, userText\)/.test(agentLoop) && !/### SKILL MANUAL/.test(agentLoop),
             'o turno do agente não casa gatilho no texto nem injeta "SKILL MANUAL"');
-        assert(/indiceDeSkillsDoTurno,\n\s+\);/.test(agentLoop), 'a lista de títulos vai para o contexto do turno');
+        assert(/indiceDeSkillsDoTurno,\n\s+ferramentasChars,\n\s+\);/.test(agentLoop), 'a lista de títulos vai para o contexto do turno');
 
         console.log('\n=== S530-3 — carregar a skill pelo nome (carregar_ferramenta) ===');
         const registro = new Map<string, any>([['read', { name: 'read', description: 'Lê.', parameters: {} }], ['ssh_exec', { name: 'ssh_exec', description: 'SSH.', parameters: {} }]]);

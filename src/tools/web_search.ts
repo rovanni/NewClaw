@@ -55,10 +55,12 @@ interface FonteDeBusca {
 interface ReadablePage {
     url: string;
     title: string;
-    content: string;
     excerpt: string;
     source: string;
 }
+
+/** Espaço, além do trecho da página, para a linha que declara o corte (`declaracaoDeCorte`). */
+const ESPACO_DA_DECLARACAO = 170;
 
 export class WebSearchTool implements ToolExecutor {
     name = 'web_search';
@@ -519,13 +521,14 @@ export class WebSearchTool implements ToolExecutor {
      * unificados com os de web_navigate.ts por não terem relação de superconjunto entre si.
      */
     private async readPage(candidate: SearchCandidate): Promise<ReadablePage | null> {
-        const page = await readPageContent(candidate.url, { maxChars: 3500, minLineLength: 40, maxLines: 18 });
+        // 700 caracteres da página, mais o espaço da declaração do corte. Antes eram lidos 3.500 e o resultado levava os primeiros
+        // 700 sem dizer que a página continuava (auditoria dos cortes, 23/12/2026).
+        const page = await readPageContent(candidate.url, { maxChars: 700 + ESPACO_DA_DECLARACAO, minLineLength: 40, maxLines: 18 });
         if (!page) return null;
         return {
             url: candidate.url,
             title: page.title || candidate.title,
-            content: page.content,
-            excerpt: page.content.slice(0, 700),
+            excerpt: page.content,
             source: candidate.source
         };
     }

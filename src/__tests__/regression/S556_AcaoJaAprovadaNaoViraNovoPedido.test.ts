@@ -96,7 +96,8 @@ async function rodar(modelo: Modelo, opcoes: { saida?: (n: number) => string; js
         riskLevel: 'low', cognitiveLoad: 'low', requiresTools: true, requiresMemory: false, requiresReasoning: true, trace: { steps: [] },
     }) };
     agente.sessionContext = {
-        buildLLMMessages: async (_k: unknown, _p: unknown, pedido: string) => ({ messages: [{ role: 'system', content: 'sistema' }, { role: 'user', content: pedido }] }),
+        // O pedido da etapa chega como função (S559): o contexto real a chama com o tamanho dos outros blocos.
+        buildLLMMessages: async (_k: unknown, _p: unknown, pedido: string | ((outros: number) => string)) => ({ messages: [{ role: 'system', content: 'sistema' }, { role: 'user', content: typeof pedido === 'function' ? pedido(7) : pedido }] }),
         getContextBuilder: () => ({ getLastBuildMetadata: () => undefined }),
         getSessionManager: () => ({ recordToolCall: async () => {} }),
     };

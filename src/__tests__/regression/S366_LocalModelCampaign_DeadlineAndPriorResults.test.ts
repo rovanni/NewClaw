@@ -189,7 +189,7 @@ async function main(): Promise<void> {
             'o juiz recebe a mesma fonte completa dos passos anteriores');
         assert(/state\.saidasCompletas\?\.set\(chaveDaSaida\(goal\.planGeneration, step\.id\), toolResult\.output\)/.test(gel)
             && /saidasCompletas: new Map\(\)/.test(gel), 'a saída completa de cada passo é guardada no estado local da execução');
-        assert(/(?:teto\.chars|DECISION_PROMPT_MAX_CHARS) - stepPromptSemResultados\.length/.test(gel), 'o orçamento da seção deriva do teto único de prompt de decisão (medido ou padrão)');
+        assert(/Math\.max\(0, chars - semResultados\.length\)/.test(gel) && /montarPedido\(teto\.chars, teto\.origem\)/.test(gel) && /pedidoNoTamanho: montarPedido,/.test(gel), 'o orçamento da seção deriva do teto medido, e o agente remonta pelo modelo do turno (S559)');
     }
 
     console.log('\n=== S366-5 — "foi gerada uma explicação" não vira alegação de arquivo; gravação prevista é cobrada pela estrutura ===');

@@ -22,7 +22,9 @@ import { MultiLayerRetriever } from '../memory/MultiLayerRetriever';
 import { CognitiveMemoryIndex, MemoryTier, type MemoryIndexEntry } from '../memory/CognitiveMemoryIndex';
 import { createLogger } from '../shared/AppLogger';
 import { keywordBoundaryMatches } from '../shared/keywordBoundary';
-import { limiteComum } from '../shared/orcamentoDeTexto';
+import { cortarDeclarando, limiteComum, mensagemNoLimite, truncateToChars } from '../shared/orcamentoDeTexto';
+// Os cortes declarados moram no módulo-folha: as ferramentas também cortam (PR 4, 23/12/2026) e não importam o contexto.
+export { declaracaoDeCorte, mensagemNoLimite, truncateToChars } from '../shared/orcamentoDeTexto';
 
 const log = createLogger('ContextBuilder');
 
@@ -49,6 +51,9 @@ export interface ContextBudgetConfig {
     maxMessageChars: number;
 }
 
+/** A mensagem do turno: pronta, ou montada depois que se sabe quanto o resto do contexto ocupa (em caracteres). */
+export type MensagemAtual = string | ((caracteresDosOutrosBlocos: number) => string);
+
 export const DEFAULT_BUDGET: ContextBudgetConfig = {
     maxCtx: parseInt(process.env.OLLAMA_NUM_CTX || '32768', 10),
     reservedForResponse: 4000,
@@ -69,59 +74,11 @@ export function estimateTokens(text: string): number {
     return Math.ceil(text.length / charsPerToken);
 }
 
-/**
- * A declaração de um corte (Informação Completa para Decidir, proibição 2): quanto foi mostrado do total e que o corte é do
- * sistema. Antes os dois cortes abaixo escreviam só `[...truncated]` — o modelo não distinguia "o dado acaba aqui" de "o
- * prompt cortou aqui" (o prompt-mestre de `execution`, ~2,7 mil tokens, era cortado em 1.500 em toda chamada).
- */
-export function declaracaoDeCorte(mostrados: number, total: number): string {
-    return `\n[corte do sistema: ${mostrados} de ${total} caracteres mostrados — o resto foi omitido pelo limite do contexto; o corte é do sistema, não do dado]`;
-}
-
-/** Corta no fim de frase/linha mais próximo, sem passar de `maxChars` contando a declaração. */
-function cortarDeclarando(text: string, maxChars: number): string {
-    // Teto menor que a declaração inteira: a forma curta, que ainda diz que houve corte (nunca um corte calado).
-    if (declaracaoDeCorte(text.length, text.length).length * 2 > maxChars) {
-        const curta = (m: number) => `\n[corte do sistema: ${m} de ${text.length} caracteres]`;
-        const util = Math.max(0, maxChars - curta(text.length).length);
-        return text.slice(0, util) + curta(util);
-    }
-    const reserva = declaracaoDeCorte(text.length, text.length).length;
-    const util = Math.max(0, maxChars - reserva);
-    const truncated = text.slice(0, util);
-    const lastPeriod = truncated.lastIndexOf('.');
-    const lastNewline = truncated.lastIndexOf('\n');
-    const cutPoint = Math.max(lastPeriod + 1, lastNewline, util - 100);
-    const mostrado = truncated.slice(0, cutPoint > 0 ? cutPoint : util);
-    return mostrado + declaracaoDeCorte(mostrado.length, text.length);
-}
-
 export function truncateToTokens(text: string, maxTokens: number): string {
     if (!text) return '';
     const estimated = estimateTokens(text);
     if (estimated <= maxTokens) return text;
     return cortarDeclarando(text, Math.floor(maxTokens * 3.5));
-}
-
-export function truncateToChars(text: string, maxChars: number): string {
-    if (!text || text.length <= maxChars) return text || '';
-    return cortarDeclarando(text, maxChars);
-}
-
-/**
- * Uma mensagem da conversa no limite de caracteres, com o corte DECLARADO no próprio texto (Informação Completa para
- * Decidir, proibição 2). Mantém o começo e o fim e omite o meio: numa mensagem longa colada pelo usuário, o pedido
- * costuma vir no fim — caso real (VPS, 03/11/2026): 1.584 caracteres de ementa terminando em "poderia criar a aula 01
- * de 4 horas", e o corte do começo apagava justamente o pedido. Fonte única do recorte por mensagem: o histórico do
- * agente (ContextBudget) e o das decisões antes dele (MessageBus → classificador, roteador, juiz de suficiência).
- */
-export function mensagemNoLimite(text: string, maxChars: number): string {
-    if (!text || text.length <= maxChars) return text || '';
-    const aviso = (mostrados: number) => `\n[corte do sistema: trecho do meio omitido — ${mostrados} de ${text.length} caracteres mostrados]\n`;
-    const util = Math.max(0, maxChars - aviso(maxChars).length);
-    const inicio = Math.ceil(util / 2);
-    const fim = util - inicio;
-    return text.slice(0, inicio) + aviso(inicio + fim) + (fim > 0 ? text.slice(text.length - fim) : '');
 }
 
 /**
@@ -208,7 +165,8 @@ export class ContextBudget {
         skillsBlock?: string;
         checkpointBlock?: string;
         recentMessages: Array<{ role: string; content: string }>;
-        currentUserMessage: string;
+        /** Texto, ou função que o monta sabendo quantos caracteres os outros blocos já ocupam (`ChannelContext.pedidoNoTamanho`). */
+        currentUserMessage: MensagemAtual;
     }): ContextBlock[] {
         const blocks: ContextBlock[] = [];
         let totalTokens = 0;
@@ -270,8 +228,11 @@ export class ContextBudget {
             totalTokens += estimateTokens(msg.content);
         }
 
-        blocks.push({ role: 'user', content: params.currentUserMessage, priority: 9 });
-        totalTokens += estimateTokens(params.currentUserMessage);
+        const mensagemAtual = typeof params.currentUserMessage === 'function'
+            ? params.currentUserMessage(blocks.reduce((n, b) => n + b.content.length, 0))
+            : params.currentUserMessage;
+        blocks.push({ role: 'user', content: mensagemAtual, priority: 9 });
+        totalTokens += estimateTokens(mensagemAtual);
 
         if (totalTokens > this.maxInputTokens) {
             log.warn(`Context overflow: ${totalTokens} tokens > ${this.maxInputTokens} max. Truncating low-priority blocks.`);

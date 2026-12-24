@@ -11,8 +11,17 @@ import { execFile } from 'child_process';
 import { resolveHost, isDestructive } from './server_config';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
+import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
 
 const log = createLogger('SshExecTool');
+
+/** Quanto da saída do comando remoto vai ao agente; acima disso ficam o começo e o fim, com o corte declarado. */
+const MAX_SAIDA_CHARS = 8000;
+
+function saidaParaOAgente(saida: string): string {
+    if (saida.length > MAX_SAIDA_CHARS) log.info(`[SAIDA-CORTADA] tool=ssh_exec limite=${MAX_SAIDA_CHARS} original=${saida.length}`);
+    return mensagemNoLimite(saida, MAX_SAIDA_CHARS);
+}
 
 /** Default SSH key path (ed25519 preferred, falls back to rsa) */
 function getDefaultKey(): string {
@@ -111,7 +120,7 @@ export class SshExecTool implements ToolExecutor {
                 });
             });
 
-            return { success: true, output: output.trim().slice(0, 8000) };
+            return { success: true, output: saidaParaOAgente(output.trim()) };
         } catch (error) {
             const e = error as NodeJS.ErrnoException & { combinedOutput?: string };
             const msg = errorMessage(error) || String(error);
@@ -144,7 +153,8 @@ export class SshExecTool implements ToolExecutor {
             // success:false, output real (stdout+stderr+exit code) preservado, não convertido em
             // sucesso silencioso (Sprint 0.10, achado L31).
             if (e.combinedOutput) {
-                return { success: false, output: e.combinedOutput.slice(0, 8000), error: e.combinedOutput.slice(0, 8000) };
+                const saida = saidaParaOAgente(e.combinedOutput);
+                return { success: false, output: saida, error: saida };
             }
 
             return { success: false, output: '', error: `SSH to ${sshTarget} failed: ${msg}` };

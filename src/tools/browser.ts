@@ -124,7 +124,7 @@ export function faltaArgumentoDoNavegador(args: Record<string, unknown>): string
 }
 
 interface ElementoInterativo { tipo: string; rotulo: string; seletor: string | null }
-interface Leitura { titulo: string; url: string; texto: string; elementos: ElementoInterativo[] }
+interface Leitura { titulo: string; url: string; texto: string; elementos: ElementoInterativo[]; totalDeElementos: number }
 
 /**
  * Roda DENTRO da página. É uma string (não uma função TS) porque o tsconfig do projeto não carrega
@@ -137,8 +137,8 @@ const LER_PAGINA_NO_NAVEGADOR = `(() => {
     const visivel = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
     const limpar = (s) => (s || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
     const elementos = [];
+    let total = 0;
     for (const el of document.querySelectorAll('a[href], button, input, textarea, select, [role="button"]')) {
-        if (elementos.length >= ${MAX_ELEMENTOS}) break;
         const tag = el.tagName.toLowerCase();
         const tipoInput = tag === 'input' ? (el.type || 'text') : '';
         if (tipoInput === 'hidden' || !visivel(el)) continue;
@@ -149,10 +149,11 @@ const LER_PAGINA_NO_NAVEGADOR = `(() => {
         const nome = el.getAttribute('name');
         const seletor = id ? '#' + CSS.escape(id) : nome ? tag + '[name="' + nome.replace(/"/g, '\\\\"') + '"]' : null;
         if (!rotulo && !seletor) continue;
-        elementos.push({ tipo, rotulo, seletor });
+        total++;
+        if (elementos.length < ${MAX_ELEMENTOS}) elementos.push({ tipo, rotulo, seletor });
     }
     const texto = ((document.body && document.body.innerText) || '').replace(/\\n{3,}/g, '\\n\\n').trim();
-    return { texto, elementos };
+    return { texto, elementos, totalDeElementos: total };
 })()`;
 
 export class BrowserTool implements ToolExecutor {
@@ -298,16 +299,17 @@ export class BrowserTool implements ToolExecutor {
         linhas.push(l.texto || '[página sem texto visível]');
         linhas.push('--- fim do texto da página ---');
         if (l.elementos.length) {
-            linhas.push('', 'Elementos interativos (para click/type):');
+            const parte = l.totalDeElementos > l.elementos.length ? ` — os primeiros ${l.elementos.length} de ${l.totalDeElementos}` : '';
+            linhas.push('', `Elementos interativos (para click/type)${parte}:`);
             l.elementos.forEach((e, i) => linhas.push(`${i + 1}. [${e.tipo}] "${e.rotulo}"${e.seletor ? ` → selector: ${e.seletor}` : ' → use text'}`));
         }
         return linhas.join('\n');
     }
 
     private async ler(pagina: PaginaLike, maxChars: number): Promise<Leitura> {
-        const { texto, elementos } = await pagina.evaluate<{ texto: string; elementos: ElementoInterativo[] }>(LER_PAGINA_NO_NAVEGADOR);
+        const { texto, elementos, totalDeElementos } = await pagina.evaluate<{ texto: string; elementos: ElementoInterativo[]; totalDeElementos?: number }>(LER_PAGINA_NO_NAVEGADOR);
         const cortado = texto.length > maxChars ? `${texto.slice(0, maxChars)}\n[… cortado: ${maxChars} de ${texto.length} caracteres]` : texto;
-        return { titulo: await pagina.title(), url: pagina.url(), texto: cortado, elementos: elementos.slice(0, MAX_ELEMENTOS) };
+        return { titulo: await pagina.title(), url: pagina.url(), texto: cortado, elementos: elementos.slice(0, MAX_ELEMENTOS), totalDeElementos: totalDeElementos ?? elementos.length };
     }
 
     /** Espera a rede acalmar depois de clique/Enter. Não é erro se não acalmar (site com polling): relata o fato. */
