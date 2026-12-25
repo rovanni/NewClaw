@@ -266,6 +266,17 @@ async function main(): Promise<void> {
         opcoes.agentePede.params = { alvo: 'outro mural' };
         const outraChamada = await c.dizer(CONTINUE);
         assert(/houve outra ação \(s567_publicar \{"alvo":"mural"\}\).*pode ter acontecido/.test(outraChamada.text), 'e diz qual foi a ação, quando a que ele pede agora é outra', outraChamada.text);
+        // A etapa interrompida termina sem repetir a ação, e a seguinte a pede escrita de outro jeito.
+        const passos = JSON.parse(plano()).steps.slice(0, 2);
+        const emDuas = { plano: JSON.stringify({ strategy: 'somar e publicar', steps: [...passos, { id: 'step_3', description: 'Somar' }, { id: 'step_4', description: 'Publicar o relatório' }] }), agentePede: { ...opcoes.agentePede, params: { alvo: 'mural' } as Record<string, unknown> } };
+        ({ c, id } = await cair(emDuas));
+        const g3 = c.goalStore.getById(id);
+        c.goalStore.update(id, { currentPlan: g3.currentPlan.map((s: any) => s.id === 'step_3' ? { ...s, status: 'completed' } : s), attempts: g3.attempts } as any);
+        c.goalStore.addAttempt(id, { id: 'a_sem', planStepId: 'step_3', toolName: 's567_publicar', args: { alvo: 'mural' }, result: 'failure', acaoAprovada: true, semResultado: true, planGeneration: g3.planGeneration ?? 0, error: 'a ação foi aprovada e começou, mas pode ter acontecido', durationMs: 0, executedAt: Date.now() });
+        c.db.prepare('UPDATE goals SET acao_em_curso = NULL WHERE id = ?').run(id);
+        emDuas.agentePede.params = { alvo: 'o mural' };
+        const naOutraEtapa = await c.dizer(CONTINUE);
+        assert(/houve outra ação \(s567_publicar \{"alvo":"mural"\}\)/.test(naOutraEtapa.text), 'a etapa seguinte também avisa', naOutraEtapa.text);
         ({ c, id } = await cair());
         permissionRegistry.setMode(OperationalMode.DEVELOPER, 's567');
         const semAprovacao = await c.dizer(CONTINUE);

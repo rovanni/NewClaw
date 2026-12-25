@@ -497,26 +497,27 @@ export class GoalExecutionLoop {
     }
 
     /**
-     * A ação aprovada que começou e não teve resultado, enquanto a mesma ação não for executada com sucesso depois. É desta etapa
-     * quando foi pedida nela ou quando a etapa faz a mesma chamada: um replano troca as etapas, não o que já pode ter acontecido.
+     * A ação aprovada que começou e não teve resultado, enquanto a mesma ação não for executada com sucesso depois. Vale para o
+     * objetivo inteiro: um replano ou outra etapa pode pedi-la de novo, até escrita de outro jeito. Com `step`, só a que é dele:
+     * foi pedida nele ou é a mesma chamada.
      */
-    private static acaoSemResultado(goal: Goal, step: PlanStep, chamada = step.toolName ? { tool: step.toolName, params: step.toolArgs ?? {} } : undefined): GoalAttempt | undefined {
+    private static acaoSemResultado(goal: Goal, step?: PlanStep): GoalAttempt | undefined {
         const chave = (a: GoalAttempt): string => computeToolInputKey(a.toolName, a.args ?? {});
-        const daEtapa = chamada ? computeToolInputKey(chamada.tool, chamada.params) : undefined;
+        const doPasso = step?.toolName ? computeToolInputKey(step.toolName, step.toolArgs ?? {}) : undefined;
         return goal.attempts.findLast((a, i) => a.semResultado
-            && ((a.planStepId === step.id && (a.planGeneration ?? 0) === (goal.planGeneration ?? 0)) || chave(a) === daEtapa)
+            && (!step || (a.planStepId === step.id && (a.planGeneration ?? 0) === (goal.planGeneration ?? 0)) || chave(a) === doPasso)
             && !goal.attempts.slice(i + 1).some(d => d.result === 'success' && chave(d) === chave(a)));
     }
 
     /**
-     * O que a pessoa precisa saber antes de aprovar: a mesma ação, ou outra desta etapa, já começou uma vez e pode ter acontecido.
-     * Vale para o pedido do passo de ferramenta e para o que o agente faz dentro da etapa dele, onde a ação costuma rodar.
+     * O que a pessoa precisa saber antes de aprovar: uma ação deste objetivo já começou uma vez e pode ter acontecido. Vale para o
+     * pedido do passo de ferramenta e para o que o agente faz dentro da etapa dele. Se o pedido é outro, diz qual foi a ação.
      */
-    private static avisoAntesDeAprovar(goal: Goal, step: PlanStep, pedido?: { tool: string; params: Record<string, unknown> }): string {
-        const acao = GoalExecutionLoop.acaoSemResultado(goal, step, pedido);
+    private static avisoAntesDeAprovar(goal: Goal, pedido?: { tool: string; params: Record<string, unknown> }): string {
+        const acao = GoalExecutionLoop.acaoSemResultado(goal);
         if (!acao) return '';
-        const mesma = !pedido || computeToolInputKey(acao.toolName, acao.args ?? {}) === computeToolInputKey(pedido.tool, pedido.params);
-        const qual = mesma ? '' : `antes deste pedido, nesta mesma etapa, houve outra ação (${acao.toolName} ${GoalExecutionLoop.argsParaMostrar(acao).slice(0, 200)}): `;
+        const mesma = !!pedido && computeToolInputKey(acao.toolName, acao.args ?? {}) === computeToolInputKey(pedido.tool, pedido.params);
+        const qual = mesma ? '' : `antes deste pedido, nesta mesma tarefa, houve outra ação (${acao.toolName} ${GoalExecutionLoop.argsParaMostrar(acao).slice(0, 200)}): `;
         return `⚠️ Atenção: ${qual}${acao.error}. Confira antes de aprovar${mesma ? ' de novo' : ''}.\n\n`;
     }
 
@@ -566,7 +567,7 @@ export class GoalExecutionLoop {
     /** O que o planejador precisa saber de um goal que venceu à espera e foi reaberto; vazio para o que nunca venceu. */
     private static fatosParaReplanejar(goal: Goal): string {
         if (!goal.parada?.retomadoEm) return '';
-        const semResultado = goal.currentPlan.map(s => GoalExecutionLoop.acaoSemResultado(goal, s)).filter(a => a !== undefined);
+        const semResultado = [GoalExecutionLoop.acaoSemResultado(goal)].filter(a => a !== undefined);
         const semValor = GoalExecutionLoop.etapasSemOValor(goal);
         return [
             `\n${GoalExecutionLoop.fatoDaParada(goal)}.`,
@@ -1631,7 +1632,7 @@ export class GoalExecutionLoop {
             pendingTxnId: txnId,
             requiresAuth: true,
         });
-        const aviso = GoalExecutionLoop.avisoAntesDeAprovar(goal, step, txnId ? this.workflowEngine?.getTransaction(txnId) : undefined);
+        const aviso = GoalExecutionLoop.avisoAntesDeAprovar(goal, txnId ? this.workflowEngine?.getTransaction(txnId) : undefined);
         const goalResult = this.buildResult(goal, false, totalCycles, totalReplans,
             aviso + (cycleResult.output || 'Aguardando sua autorização para prosseguir.'));
         return { earlyReturn: true, result: { ...goalResult, authOptions: cycleResult.authOptions } };
@@ -4519,7 +4520,7 @@ export class GoalExecutionLoop {
         const seguintes = goal.currentPlan.filter((s, i) => i > idxAtual && s.status !== 'completed');
         const anteriores = GoalExecutionLoop.resultadosDeEstrategiasAnteriores(goal)
             .map(a => ({ a, ...GoalExecutionLoop.resultadoDaTentativa(goal, a, state.saidasCompletas), args: GoalExecutionLoop.argsParaMostrar(a) }));
-        const semResultado = GoalExecutionLoop.acaoSemResultado(goal, currentStep);
+        const semResultado = GoalExecutionLoop.acaoSemResultado(goal);
         if (feitos.length === 0 && seguintes.length === 0 && aprovadasNestaEtapa.length === 0 && anteriores.length === 0 && !retomado) return '';
 
         const CABECALHO_POR_ITEM = 220, AVISO_DO_TRECHO = 400;
@@ -4593,7 +4594,7 @@ export class GoalExecutionLoop {
             linhas.push('\n[FIM DOS RESULTADOS ANTERIORES]');
         }
         if (semResultado) {
-            linhas.push(`\n[AÇÃO DESTA ETAPA QUE COMEÇOU E NÃO TEVE RESULTADO REGISTRADO — confira o que existe antes de repetir]`,
+            linhas.push(`\n[AÇÃO DESTE OBJETIVO QUE COMEÇOU E NÃO TEVE RESULTADO REGISTRADO — confira o que existe antes de repetir]`,
                 `\n--- ${semResultado.toolName} ${GoalExecutionLoop.argsParaMostrar(semResultado).slice(0, limite)}: ${semResultado.error}`);
         }
         const antesDaAprovacao = feitoAntesDaAprovacao.map(x => `  • ${x}`);
