@@ -48,7 +48,9 @@ process.stdin.once('end', () => { console.log('(entrada fechada: sem resposta)')
 
     console.log('\n=== S419-3 — fonte: a entrada é fechada no spawn ===');
     const src = fs.readFileSync(path.join(process.cwd(), 'src', 'tools', 'exec_command.ts'), 'utf-8');
-    assert(/spawn\(command, \{[^}]*stdio: \['ignore', 'pipe', 'pipe'\]/.test(src), "stdio: ['ignore', 'pipe', 'pipe']");
+    assert(/const opcoes: SpawnOptions = \{[^;]*stdio: \['ignore', 'pipe', 'pipe'\]/.test(src), "stdio: ['ignore', 'pipe', 'pipe']");
+    const chamadas = src.match(/\bspawn\([^)]*\)/g) ?? [];
+    assert(chamadas.length === 2 && chamadas.every(c => /\bopcoes\b/.test(c)), 'as duas chamadas (pelo shell e PowerShell direto, ADR-026) usam essas opções', chamadas);
 
     try { fs.rmSync(pasta, { recursive: true, force: true }); } catch { /* temporário */ }
     console.log(`\n=== S419: ${passed} passaram, ${failed} falharam ===`);
