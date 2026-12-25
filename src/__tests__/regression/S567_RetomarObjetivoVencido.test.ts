@@ -82,9 +82,11 @@ const plano = (terceira: object = { id: 'step_3', description: 'Publicar o relat
     ],
 });
 const PEDIDO = 'apure o total do mês, registre no livro e publique o relatório no mural';
+const REGRA_DA_RESPOSTA = 'Se a pergunta era se podia seguir';
 const CONTINUE = 'pode continuar de onde parou';
 
-function montar(opcoes: { db?: Database.Database; plano?: string } = {}) {
+/** `agentePede`: a chamada que a etapa do agente quer fazer e que pede aprovação. */
+function montar(opcoes: { db?: Database.Database; plano?: string; agentePede?: { tool: string; params: Record<string, unknown> } } = {}) {
     if (!opcoes.db) { execucoes = []; naAcao = async () => {}; adiantado = 0; temporizadores.clear(); }
     const db = opcoes.db ?? new Database(':memory:');
     const memoria = new MemoryManager(db as any);
@@ -114,7 +116,13 @@ function montar(opcoes: { db?: Database.Database; plano?: string } = {}) {
     const agentLoop = {
         getClassifierModel: () => 'falso', getSkillLoader: () => undefined, esquecerAutorizacao: () => {}, cancel: () => false, clearActiveTurn: () => {},
         getIntentRouter: () => ({ route: async () => ({ requiresPlanning: true, requiresTools: true, category: 'system_operation' }) }),
-        process: async (_c: string, m: string) => { execucoes.push('agente'); return `agente: ${m.slice(0, 60)}`; },
+        process: async (conversa: string, m: string) => {
+            execucoes.push('agente');
+            const pede = opcoes.agentePede;
+            if (!pede) return `agente: ${m.slice(0, 60)}`;
+            const txn = engine.createTransaction(conversa, pede.tool, pede.params, { workflow: 'agent', step: pede.tool, userGoal: '' });
+            return { text: `Posso usar ${pede.tool}?`, options: [{ label: 'Sim', value: `auth:approve:${txn.id}` }, { label: 'Não', value: `auth:reject:${txn.id}` }] };
+        },
     } as any;
     const orq = new GoalOrchestrator(agentLoop, factory, goalStore, memoria);
     orq.setWorkflowEngine(engine);
@@ -194,6 +202,7 @@ async function main(): Promise<void> {
         c.veredito = 'continuar_com_mudanca';
         await c.dizer('no mural da biblioteca');
         assert(c.objetivos().length === 1 && c.objetivos()[0].id === id, 'a resposta tardia retoma o mesmo objetivo');
+        assert(c.classificacoes[c.classificacoes.length - 1].includes(REGRA_DA_RESPOSTA), 'o classificador lê a regra de quem esperava resposta');
         assert(!!c.objetivos()[0].pendingTxnId, 'o plano que ele traz, com a mesma sequência, não é descartado como estratégia que falhou', c.objetivos()[0].currentPlan);
         const doReplano = c.planos.slice(planos).join('\n');
         assert(['Em qual mural devo publicar?', 'no mural da biblioteca', 'Este objetivo ficou parado'].every(t => doReplano.includes(t)), 'o planejador recebe a pergunta, a resposta e há quanto tempo parou');
@@ -248,6 +257,15 @@ async function main(): Promise<void> {
         c.veredito = 'continuar_com_mudanca';
         const comMudanca = await c.dizer('continue, mas confira o livro antes');
         assert(vezes('s567_publicar') === 1 && c.goalStore.getById(id).planGeneration > 0 && /pode ter acontecido/.test(comMudanca.text), 'depois de um replano, o pedido da mesma ação ainda avisa', comMudanca.text);
+        // Rodada com modelo real (25/12/2026): a publicação saiu de dentro da etapa do agente, e o pedido novo não avisava.
+        const opcoes = { plano: plano({ id: 'step_3', description: 'Publicar o relatório' }), agentePede: { tool: 's567_publicar', params: { alvo: 'mural' } as Record<string, unknown> } };
+        ({ c, id } = await cair(opcoes));
+        const doAgente = await c.dizer(CONTINUE);
+        assert(vezes('s567_publicar') === 1 && /^⚠️ Atenção: a ação foi aprovada .*pode ter acontecido/.test(doAgente.text) && doAgente.text.includes('Posso usar'), 'o pedido feito dentro da etapa do agente também avisa', doAgente.text);
+        ({ c, id } = await cair(opcoes));
+        opcoes.agentePede.params = { alvo: 'outro mural' };
+        const outraChamada = await c.dizer(CONTINUE);
+        assert(/houve outra ação \(s567_publicar \{"alvo":"mural"\}\).*pode ter acontecido/.test(outraChamada.text), 'e diz qual foi a ação, quando a que ele pede agora é outra', outraChamada.text);
         ({ c, id } = await cair());
         permissionRegistry.setMode(OperationalMode.DEVELOPER, 's567');
         const semAprovacao = await c.dizer(CONTINUE);
@@ -299,6 +317,8 @@ async function main(): Promise<void> {
         await c.dizer('crie um arquivo com a lista de compras');
         assert(c.objetivos().length === 2 && c.goalStore.getById(id).status === 'abandoned', `veredito ${veredito}: nasce outro objetivo e o parado fica como está`);
         assert(c.classificacoes[c.classificacoes.length - 1].includes('[OBJETIVO PARADO'), 'e quem decidiu foi o classificador, não um atalho');
+        // Rodada com modelo real (25/12/2026): com a regra da pergunta junto, "pode continuar" virava mudança e replanejava.
+        assert(!c.classificacoes[c.classificacoes.length - 1].includes(REGRA_DA_RESPOSTA), 'quem esperava aprovação não lê a regra da pergunta');
     }
     {
         const { c } = await ateAAprovacao();

@@ -500,12 +500,24 @@ export class GoalExecutionLoop {
      * A ação aprovada que começou e não teve resultado, enquanto a mesma ação não for executada com sucesso depois. É desta etapa
      * quando foi pedida nela ou quando a etapa faz a mesma chamada: um replano troca as etapas, não o que já pode ter acontecido.
      */
-    private static acaoSemResultado(goal: Goal, step: PlanStep): GoalAttempt | undefined {
+    private static acaoSemResultado(goal: Goal, step: PlanStep, chamada = step.toolName ? { tool: step.toolName, params: step.toolArgs ?? {} } : undefined): GoalAttempt | undefined {
         const chave = (a: GoalAttempt): string => computeToolInputKey(a.toolName, a.args ?? {});
-        const daEtapa = step.toolName ? computeToolInputKey(step.toolName, step.toolArgs ?? {}) : undefined;
+        const daEtapa = chamada ? computeToolInputKey(chamada.tool, chamada.params) : undefined;
         return goal.attempts.findLast((a, i) => a.semResultado
             && ((a.planStepId === step.id && (a.planGeneration ?? 0) === (goal.planGeneration ?? 0)) || chave(a) === daEtapa)
             && !goal.attempts.slice(i + 1).some(d => d.result === 'success' && chave(d) === chave(a)));
+    }
+
+    /**
+     * O que a pessoa precisa saber antes de aprovar: a mesma ação, ou outra desta etapa, já começou uma vez e pode ter acontecido.
+     * Vale para o pedido do passo de ferramenta e para o que o agente faz dentro da etapa dele, onde a ação costuma rodar.
+     */
+    private static avisoAntesDeAprovar(goal: Goal, step: PlanStep, pedido?: { tool: string; params: Record<string, unknown> }): string {
+        const acao = GoalExecutionLoop.acaoSemResultado(goal, step, pedido);
+        if (!acao) return '';
+        const mesma = !pedido || computeToolInputKey(acao.toolName, acao.args ?? {}) === computeToolInputKey(pedido.tool, pedido.params);
+        const qual = mesma ? '' : `antes deste pedido, nesta mesma etapa, houve outra ação (${acao.toolName} ${GoalExecutionLoop.argsParaMostrar(acao).slice(0, 200)}): `;
+        return `⚠️ Atenção: ${qual}${acao.error}. Confira antes de aprovar${mesma ? ' de novo' : ''}.\n\n`;
     }
 
     /** ADR-057, emenda: por quanto tempo o goal ficou parado. O estado das coisas pode ter mudado; quem decide o que conferir é o agente. */
@@ -1619,8 +1631,9 @@ export class GoalExecutionLoop {
             pendingTxnId: txnId,
             requiresAuth: true,
         });
+        const aviso = GoalExecutionLoop.avisoAntesDeAprovar(goal, step, txnId ? this.workflowEngine?.getTransaction(txnId) : undefined);
         const goalResult = this.buildResult(goal, false, totalCycles, totalReplans,
-            cycleResult.output || 'Aguardando sua autorização para prosseguir.');
+            aviso + (cycleResult.output || 'Aguardando sua autorização para prosseguir.'));
         return { earlyReturn: true, result: { ...goalResult, authOptions: cycleResult.authOptions } };
     }
 
@@ -3015,13 +3028,11 @@ export class GoalExecutionLoop {
                     },
                 );
                 const authReq = this.authManager.formatRequest(step.toolName, step.toolArgs ?? {}, txn.id);
-                // ADR-057, emenda: a pessoa decide sabendo que a mesma ação já começou uma vez.
-                const jaComecou = GoalExecutionLoop.acaoSemResultado(goal, step);
                 log.warn(`[GoalLoop] [AUTH] step=${step.id} tool=${step.toolName} BLOQUEADO — aguardando autorização txn=${txn.id} (mode=${permissionRegistry.getMode()})`);
                 return {
                     outcome: 'needs_auth',
                     confidence: 0.9,
-                    output: jaComecou ? `⚠️ Atenção: ${jaComecou.error}. Confira antes de aprovar de novo.\n\n${authReq.text}` : authReq.text,
+                    output: authReq.text,
                     authOptions: authReq.options,
                     blocker: {
                         kind: 'missing_permission',

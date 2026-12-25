@@ -20,7 +20,7 @@ import { GoalStore } from './GoalStore';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import type { Goal, GoalResult } from './GoalTypes';
 import { MOTIVO_CANCELADO_PELO_USUARIO, type IntentCategory } from '../shared/domainTypes';
-import { GoalExtractor } from './GoalExtractor';
+import { GoalExtractor, type ObjetivoParado } from './GoalExtractor';
 import { GoalPlanner } from './GoalPlanner';
 import { GoalExecutionLoop, type ProgressCallback } from './GoalExecutionLoop';
 import { avaliarGoal, KERNEL_ESCALATION_PREFIX } from './CognitiveKernelGate';
@@ -1221,11 +1221,11 @@ export class GoalOrchestrator {
 }
 
 /** O que o classificador lê do objetivo parado. Só fatos gravados, inteiros. */
-function fatosDoObjetivoParado(goal: Goal): string {
+function fatosDoObjetivoParado(goal: Goal): ObjetivoParado {
     const { desde, venceuEm } = goal.parada!;
     const etapas = (prontas: boolean): string => goal.currentPlan.filter(s => (s.status === 'completed') === prontas).map(s => `  - ${s.description}`).join('\n') || '  (nada)';
     const proxima = goal.currentPlan.find(s => s.status === 'pending');
-    return [
+    const fatos = [
         `Pedido original do usuário: "${goal.userIntent}"`,
         ...(goal.objective !== goal.userIntent ? [`Entendido como: "${goal.objective}"`] : []),
         `Já ficou pronto:\n${etapas(true)}`,
@@ -1233,6 +1233,7 @@ function fatosDoObjetivoParado(goal: Goal): string {
         goal.perguntaPendente ? `Parou à espera da resposta a esta pergunta: "${goal.perguntaPendente}"` : `Parou à espera da aprovação do usuário para: "${proxima?.description ?? ''}"`,
         `Parado desde ${horaLocalComFuso(new Date(desde))}; a espera acabou em ${horaLocalComFuso(new Date(venceuEm))}; agora é ${horaLocalComFuso(new Date())}.`,
     ].join('\n');
+    return { fatos, esperava: goal.perguntaPendente ? 'resposta' : 'aprovacao' };
 }
 
 /**

@@ -105,6 +105,9 @@ const NOT_GOAL_SIGNALS: RegExp[] = [
     /^(isso|exato|exatamente|correto|é\s+isso|isso\s+mesmo|sim[\s,]*(é|foi))(?!\w)/i,
 ];
 
+/** O que o classificador recebe do objetivo que pode ser retomado: os fatos e o que ele esperava, que muda a pergunta feita. */
+export interface ObjetivoParado { fatos: string; esperava: 'aprovacao' | 'resposta' }
+
 export class GoalExtractor {
     private classifierModel?: string;
 
@@ -195,7 +198,7 @@ export class GoalExtractor {
         message: string,
         _context: ChannelContext,
         recentMessages?: Array<{ role: string; content: string }>,
-        objetivoParado?: string,
+        objetivoParado?: ObjetivoParado,
     ): Promise<GoalClassification> {
         // Informação Completa para Decidir (Sprint V2): a mensagem atual é o OBJETO da classificação — vai inteira
         // (antes: 300 caracteres; o `objective` escrito daqui alimentava replanejamento e revisão de risco). O contexto
@@ -217,13 +220,16 @@ export class GoalExtractor {
         // ADR-057, D10: os fatos vão inteiros, num bloco próprio (as mensagens recentes são cortadas). Sem objetivo parado, o
         // pedido ao modelo é o mesmo de sempre.
         const parado = objetivoParado ? {
-            bloco: `[OBJETIVO PARADO — uma tarefa desta conversa que parou à espera do usuário e pode continuar]\n${objetivoParado}\n[FIM DO OBJETIVO PARADO]\n\n`,
+            bloco: `[OBJETIVO PARADO — uma tarefa desta conversa que parou à espera do usuário e pode continuar]\n${objetivoParado.fatos}\n[FIM DO OBJETIVO PARADO]\n\n`,
             campo: ', "objetivo_parado": "continuar" | "continuar_com_mudanca" | "nao"',
             regra: `
-- objetivo_parado: a mensagem atual pede para seguir com o [OBJETIVO PARADO] acima?
-  - "continuar": pede para seguir com aquela tarefa, sem mudar nada (ex.: "pode continuar", "segue de onde parou", um "sim" ao aviso de que ela parou).
-  - "continuar_com_mudanca": pede para seguir com ela e muda ou acrescenta algo, ou responde à pergunta que ficou sem resposta. Se a pergunta era se podia seguir, "pode continuar" é a resposta a ela.
-  - "nao": é outro assunto, um pedido novo (mesmo parecido), uma saudação, um agradecimento, a continuação de outra coisa da conversa recente, ou o usuário não quer mais aquela tarefa. Na dúvida, "nao".`,
+- objetivo_parado: a mensagem atual pede para seguir com o [OBJETIVO PARADO] acima? Veja antes a última mensagem do assistente: se ela trata de outra coisa (por exemplo, oferece continuar uma história) e a mensagem atual responde a ela, é "nao".
+${objetivoParado.esperava === 'aprovacao'
+                ? `  - "continuar": só pede para seguir com aquela tarefa, ou só concorda com a ação que ela ia fazer (ex.: "pode continuar", "segue de onde parou", "pode fazer", "sim"). Um cumprimento ou uma desculpa junto não é mudança.
+  - "continuar_com_mudanca": pede para seguir com ela e, na mesma mensagem, diz algo novo sobre o que falta fazer: outro valor, outro nome, uma conferência antes (ex.: "continua, mas troca o título").`
+                : `  - "continuar": pede para seguir com aquela tarefa, sem responder à pergunta que ela fez e sem mudar nada (ex.: "segue de onde parou").
+  - "continuar_com_mudanca": responde à pergunta, ou muda ou acrescenta algo. Se a pergunta era se podia seguir, "pode continuar" e "sim" são a resposta a ela.`}
+  - "nao": é outro assunto, um pedido novo (mesmo parecido), uma saudação, um agradecimento, ou o usuário não quer mais aquela tarefa. Na dúvida, "nao".`,
         } : { bloco: '', campo: '', regra: '' };
 
         const prompt = `Classifique a mensagem abaixo em cinco dimensões (e numa sexta, só quando houver o bloco de esclarecimento):
@@ -360,7 +366,7 @@ Regras:
         context: ChannelContext,
         recentMessages?: Array<{ role: string; content: string }>,
         /** `objetivoParado`: os fatos do objetivo que pode ser retomado; só o modelo diz se a mensagem é sobre ele. */
-        opcoes?: { semAtalhos?: boolean; objetivoParado?: string },
+        opcoes?: { semAtalhos?: boolean; objetivoParado?: ObjetivoParado },
     ): Promise<GoalClassification> {
         const startMs = Date.now();
         let usedLLM = false;

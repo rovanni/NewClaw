@@ -209,7 +209,7 @@ endpoint do painel (`/api/chat/auth-decision`), só para chamadas ao servidor fa
 
 ## Emenda de 24/12/2026 — retomar o objetivo que venceu à espera
 
-Status: **aceita** (24/12/2026) e implementada (25/12/2026, `S567`); falta a rodada com modelo real. A operadora escolheu a opção (a) nas seis decisões, D5 a D10. Revê a D4: o prazo continua encerrando a espera, mas o trabalho feito deixa de se perder.
+Status: **aceita** (24/12/2026) e implementada (25/12/2026, `S567`), validada com modelo real. A operadora escolheu a opção (a) nas seis decisões, D5 a D10. Revê a D4: o prazo continua encerrando a espera, mas o trabalho feito deixa de se perder.
 
 Relacionadas: ADR-005 (§8, §9 e §11), ADR-027, ADR-050, ADR-060 (B2), ADR-061.
 
@@ -299,5 +299,16 @@ encontrei um padrão publicado para a aprovação que vence e precisa ser pedida
 - O estado do mundo pode ter mudado durante a pausa. O agente recebe o tempo parado como fato e decide o que conferir.
 
 **Validação.** `S567`: reprova o código anterior em cada caso da tabela e prova que cancelado, recusado e substituído não
-voltam, que a aprovação antiga não vale e que uma mensagem sobre outro assunto segue como nova. Falta a rodada com modelo local em
-instância isolada.
+voltam, que a aprovação antiga não vale e que uma mensagem sobre outro assunto segue como nova.
+
+Rodada com modelo local (Qwen4-35B-A3B, app real em instância isolada, 25/12/2026):
+
+- **Classificador.** A primeira medida acertou só 8 de 18 pedidos de continuar sem mudança: a regra escrita para quem esperava uma
+  *resposta* também era lida por quem esperava *aprovação*, e "pode continuar" virava mudança, com replano. A regra passou a sair do
+  que o objetivo esperava, que o programa sabe. Depois: 72 de 72 nas mesmas frases e 57 de 57 em frases que não guiaram o ajuste,
+  nenhuma retomada indevida.
+- **Fluxo.** Vencimento, "sim" atrasado, mudança, reinício e queda no meio da ação terminaram certos, com uma publicação só e sempre
+  com aprovação nova. A queda mostrou que o pedido feito de dentro da etapa do agente não avisava que a ação podia já ter
+  acontecido; o aviso passou para o ponto por onde todo pedido passa (`handleNeedsAuthOutcome`).
+- **Fora desta emenda.** Numa das rodadas, o juiz final respondeu fora do formato, o objetivo replanejou e pediu de novo a aprovação
+  de uma ação que já tinha dado certo. Nada rodou sem aprovação, mas quem aprovasse publicaria duas vezes. Vale para qualquer objetivo.
