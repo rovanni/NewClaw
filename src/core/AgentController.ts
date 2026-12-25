@@ -71,7 +71,7 @@ import { ConfidenceClassifier } from './ConfidenceClassifier';
 import { SessionAutoCleaner } from '../session/SessionAutoCleaner';
 import { MemoryCurator } from '../memory/MemoryCurator';
 import { ResultadosDeFerramenta, registrarDiaDeUso, usarResultadosDeFerramenta } from '../memory/ResultadosDeFerramenta';
-import { executarNaConversa, executarNoPasso } from '../shared/turnCancellation';
+import { executarNaConversa } from '../shared/turnCancellation';
 import { LifecycleManager } from './LifecycleManager';
 import { getEventLoopMonitor } from '../shared/EventLoopMonitor';
 import type { NewClawConfig } from './agentControllerTypes';
@@ -83,7 +83,7 @@ import * as fs from 'fs';
 import { OnboardingService } from '../services/OnboardingService';
 import { bootstrapDomains, createDomainClassifierLLM } from '../memory/DomainRegistry';
 import { WorkflowEngine } from '../loop/WorkflowEngine';
-import { GoalOrchestrator } from '../loop/GoalOrchestrator';
+import { GoalOrchestrator, resolverPedido } from '../loop/GoalOrchestrator';
 import { GoalStore } from '../loop/GoalStore';
 import { getBackgroundQueue } from '../loop/BackgroundCognitionQueue';
 import { registerCommands } from './agentControllerCommands';
@@ -203,13 +203,11 @@ export class AgentController {
         // nenhuma pra esperar: o processo que poderia estar executando este goal acabou de
         // reiniciar — é IMPOSSÍVEL que ele ainda esteja em andamento. `abandoned` é o único estado
         // terminal alcançável a partir de TODOS os 4 status não-terminais (`active`, `executing`,
-        // `blocked`, `replanning` — ver `ALLOWED_TRANSITIONS`), e `setStatus()` já limpa
-        // `pending_txn_id`/`requires_auth` ao entrar em qualquer terminal — nenhum código novo além
-        // de chamar o que já existe.
+        // `blocked`, `replanning` — ver `ALLOWED_TRANSITIONS`). ADR-057 (emenda de 24/12/2026): o que só
+        // esperava a pessoa também se encerra aqui, mas marcado: ela pode pedir para continuar.
         const orphanedGoals = this.goalStore.getAllActive();
         for (const g of orphanedGoals) {
-            this.goalStore.markAbandonReason(g.id, 'Goal interrompido: processo reiniciado (deploy ou queda) antes da conclusão.');
-            this.goalStore.setStatus(g.id, 'abandoned');
+            this.goalStore.encerrarNaPartida(g.id);
         }
         log.info(
             `[GOAL-RECOVERY] count=${orphanedGoals.length}` +
@@ -951,10 +949,7 @@ export class AgentController {
 
             registrarDiaDeUso();   // ADR-061: responder a um pedido de aprovação também é usar o NewClaw
             await this.sessionManager.withMutex(sid, () => executarNaConversa(sid, async () => {
-                const executar = () => this.workflowEngine.resume(txnId, decision, (name) => ToolRegistry.get(name));
-                // ADR-061: o resultado da ação aprovada é do objetivo que a pediu, e a limpeza não o apaga enquanto ele estiver vivo.
-                const dono = this.goalOrchestrator.getGoalStore().getByTxnId(txnId)?.id;
-                const result = await (dono ? executarNoPasso({ goalId: dono }, executar) : executar());
+                const result = await resolverPedido(this.workflowEngine, this.goalOrchestrator.getGoalStore(), txnId, decision);
                 // Resolvida ou expirada, a transação acabou: a pendência dela sai do AgentLoop em qualquer caminho (S456).
                 this.agentLoop.esquecerAutorizacao(txnId);
                 if (!result) {

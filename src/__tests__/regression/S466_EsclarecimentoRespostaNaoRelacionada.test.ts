@@ -115,7 +115,7 @@ async function main(): Promise<void> {
     assert(/message = mensagemDoUsuario;/.test(desfaz) && /classification = await this\.extractor\.classify\(/.test(desfaz),
         'com false: segue com a mensagem como chegou e classifica de novo');
     assert(/let classification = await this\.extractor\.classify\(/.test(bloco), 'a classificação pode ser refeita');
-    assert(/\{ semAtalhos: juntouAoEsclarecimento \}/.test(bloco), 'com a junção, a 1ª classificação vai sem atalhos');
+    assert(/\{ semAtalhos: juntouAoEsclarecimento[ ,]/.test(bloco), 'com a junção, a 1ª classificação vai sem atalhos');
 
     console.log(`\n${'─'.repeat(60)}`);
     console.log(`S466 RESULTADO: ✅ ${passed} passou | ❌ ${failed} falhou`);

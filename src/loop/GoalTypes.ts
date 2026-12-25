@@ -161,6 +161,11 @@ export interface GoalClassification {
      * heurístico, falha ou campo não devolvido): o orquestrador mantém a resposta junto do pedido, como antes.
      */
     respondeAoEsclarecimento?: boolean;
+    /**
+     * ADR-057, D10: só quando a chamada levou os fatos de um objetivo que parou à espera da pessoa. Ausente = sem veredito, e
+     * vale como 'nao': um objetivo parado nunca captura uma mensagem na dúvida.
+     */
+    objetivoParado?: 'continuar' | 'continuar_com_mudanca' | 'nao';
 }
 
 // ── Avaliação de step (heurística + escalation) ───────────────────────────────

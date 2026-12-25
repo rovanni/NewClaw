@@ -11,6 +11,7 @@
 import { createLogger } from '../shared/AppLogger';
 import { podeMudarOAmbiente } from '../tools/exec_command';
 import { semSigilosos } from '../shared/argumentosDaChamada';
+import { quandoParaOUsuario } from '../shared/horaLocal';
 import { Goal, GoalStatus, GoalBlocker, GoalAttempt, PlanStep, SuccessCriterion } from './GoalTypes';
 
 const log = createLogger('GoalStore');
@@ -39,6 +40,9 @@ function planoParaGravar(plano: PlanStep[], encerrado: boolean): PlanStep[] {
 }
 
 const ESTADOS_FINAIS: readonly string[] = ['completed', 'failed', 'abandoned'];
+const VIVOS = `status IN ('active', 'executing', 'blocked', 'replanning')`;
+/** O objetivo que parou de esperar a pessoa e ainda não foi retomado (ADR-057, emenda). */
+const RETOMAVEL = `status = 'abandoned' AND json_extract(parada, '$.venceuEm') IS NOT NULL AND json_extract(parada, '$.retomadoEm') IS NULL`;
 
 type SqliteDb = {
     prepare(sql: string): {
@@ -86,6 +90,8 @@ interface GoalRow {
     marco_iniciado_em: number | null;
     pergunta_pendente: string | null;
     skills_do_plano: string | null;
+    parada: string | null;
+    acao_em_curso: string | null;
 }
 
 export class GoalStore {
@@ -175,6 +181,10 @@ export class GoalStore {
         try { this.db.exec('ALTER TABLE goals ADD COLUMN pergunta_pendente TEXT'); } catch { /* já existe */ }
         // ADR-059, incremento 4: as skills que o plano vigente escolheu (JSON). NULL = nenhuma (goal legado ou plano sem skill).
         try { this.db.exec('ALTER TABLE goals ADD COLUMN skills_do_plano TEXT'); } catch { /* já existe */ }
+        // ADR-057, emenda de 24/12/2026 (JSON). `parada`: quando o objetivo parou de esperar a pessoa; NULL = nunca parou assim.
+        // `acao_em_curso`: a ação aprovada que começou e ainda não teve o resultado registrado.
+        try { this.db.exec('ALTER TABLE goals ADD COLUMN parada TEXT'); } catch { /* já existe */ }
+        try { this.db.exec('ALTER TABLE goals ADD COLUMN acao_em_curso TEXT'); } catch { /* já existe */ }
         log.info('[GoalStore] schema ready');
     }
 
@@ -394,6 +404,8 @@ export class GoalStore {
         // resume/abort). `in` distingue "chave ausente do patch" (não mexer) de "chave presente
         // com valor undefined" (limpar para NULL).
         if ('pendingTxnId' in patch)                { sets.push('pending_txn_id = ?');     values.push(patch.pendingTxnId ?? null); }
+        // Quem limpa o pedido já registrou o que a ação aprovada fez (ou vai registrar em seguida, na mesma função).
+        if ('pendingTxnId' in patch && !patch.pendingTxnId) sets.push('acao_em_curso = NULL');
         // ADR-057: mesma regra do pendingTxnId — `{ perguntaPendente: undefined }` LIMPA a pergunta.
         if ('perguntaPendente' in patch)            { sets.push('pergunta_pendente = ?');  values.push(patch.perguntaPendente ?? null); }
         if (patch.completedAt !== undefined)       { sets.push('completed_at = ?');       values.push(patch.completedAt); }
@@ -499,7 +511,7 @@ export class GoalStore {
         // Limpar aqui, incondicionalmente ao entrar em QUALQUER estado terminal, fecha a classe
         // inteira do problema numa única função — nunca faz sentido um goal terminal ainda
         // "aguardar autorização".
-        const terminalClause = isTerminal ? ', pending_txn_id = NULL, requires_auth = 0, pergunta_pendente = NULL' : '';
+        const terminalClause = isTerminal ? ', pending_txn_id = NULL, requires_auth = 0, pergunta_pendente = NULL, acao_em_curso = NULL' : '';
         this.db.prepare(`UPDATE goals SET status = ?, updated_at = ?, completed_at = COALESCE(completed_at, ?)${terminalClause} WHERE id = ?`)
             .run(status, now, completedAt, id);
         log.info(`[GoalStore] goal=${id} ${prev} → ${status}`);
@@ -705,7 +717,8 @@ export class GoalStore {
     /**
      * Marca como abandoned os goals vencidos que estão PARADOS à espera (autorização, esclarecimento, resto de execução
      * interrompida). ADR-027: `estaExecutando` diz quais um laço deste processo está executando agora — esses nunca vencem:
-     * o objetivo não para por tempo. Retorna count.
+     * o objetivo não para por tempo. Também não vence o que tem uma ação aprovada em curso: ele já não espera ninguém. O que
+     * esperava aprovação ou resposta fica marcado e pode ser retomado (ADR-057, emenda). Retorna count.
      */
     expireStale(estaExecutando: (goalId: string) => boolean = () => false): number {
         const now = Date.now();
@@ -714,29 +727,94 @@ export class GoalStore {
         // execução" — produção, 18/10/2026: o objetivo do Telegram expirou aos 31 min, e a varredura foi disparada pela
         // chegada de uma mensagem em OUTRO canal.
         const expirando = (this.db.prepare(`
-            SELECT id FROM goals WHERE expires_at < ? AND status IN ('active', 'executing', 'blocked', 'replanning')
+            SELECT id FROM goals WHERE expires_at < ? AND acao_em_curso IS NULL AND ${VIVOS}
         `).all(now) as Array<{ id: string }>).filter(({ id }) => !estaExecutando(id));
-        // Sprint 005: mesma correção de setStatus() — este UPDATE é SQL bruto, não passa por
-        // setStatus(), então precisa limpar pending_txn_id/requires_auth aqui também. Um goal
-        // 'blocked' com auth pendente que expira via TTL virava 'abandoned' sem nunca limpar
-        // esses dois campos.
-        const abandonar = this.db.prepare(`
-            UPDATE goals SET status = 'abandoned', updated_at = ?, pending_txn_id = NULL, requires_auth = 0, pergunta_pendente = NULL
-            WHERE id = ? AND expires_at < ? AND status IN ('active', 'executing', 'blocked', 'replanning')
-        `);
         let changes = 0;
         // Uma transação só: as N escritas viram um commit (isto roda a cada mensagem recebida).
         this.db.transaction(() => {
             for (const { id } of expirando) {
-                this.limparAoEncerrar(id);
                 this.markAbandonReason(id, 'O pedido ficou parado à espera por mais tempo que o permitido e foi encerrado.');
-                changes += abandonar.run(now, id, now).changes;
+                changes += this.encerrarParado(id, now);
             }
         })();
         if (changes > 0) {
             log.info(`[GoalStore] expired ${changes} stale goals (parados à espera)`);
         }
         return changes;
+    }
+
+    /**
+     * Na partida do processo, nenhum objetivo aberto está sendo executado (issue 045): todos se encerram. O que esperava a
+     * pessoa fica marcado e pode ser retomado; o que executava, não (o pedido dele é retomado pela ADR-050).
+     */
+    encerrarNaPartida(id: string): void {
+        this.markAbandonReason(id, 'Goal interrompido: processo reiniciado (deploy ou queda) antes da conclusão.');
+        this.db.transaction(() => this.encerrarParado(id, Date.now()))();
+        log.info(`[GoalStore] goal=${id} → abandoned (partida do processo)`);
+    }
+
+    /**
+     * Encerra um objetivo parado. SQL próprio, e não `setStatus`, porque só aqui a marca `parada` é gravada: cancelar, recusar ou
+     * substituir continua definitivo. A pergunta fica (a retomada precisa dela) e o pedido de aprovação sai (nunca volta a valer).
+     */
+    private encerrarParado(id: string, agora: number): number {
+        const goal = this.getById(id);
+        if (!goal) return 0;
+        this.limparAoEncerrar(id);
+        // Sem etapa por fazer não há de onde seguir (ex.: o pedido do Cognitive Kernel, feito antes de existir plano).
+        const esperavaAPessoa = !!goal.perguntaPendente || (!!goal.pendingTxnId && goal.currentPlan.some(s => s.status === 'pending'));
+        const parada: Goal['parada'] = esperavaAPessoa ? { desde: goal.updatedAt, venceuEm: agora } : undefined;
+        return this.db.prepare(`
+            UPDATE goals SET status = 'abandoned', updated_at = ?, completed_at = COALESCE(completed_at, ?), pending_txn_id = NULL, requires_auth = 0, parada = ?
+            WHERE id = ? AND ${VIVOS}
+        `).run(agora, agora, parada ? JSON.stringify(parada) : null, id).changes;
+    }
+
+    // ── Retomada (ADR-057, emenda de 24/12/2026) ──────────────────────────────
+
+    /** O objetivo desta conversa que parou de esperar a pessoa mais recentemente e ainda não foi retomado. */
+    getRetomavelDaSessao(sessionKey: string): Goal | undefined {
+        const row = this.db.prepare(`
+            SELECT * FROM goals WHERE session_key = ? AND ${RETOMAVEL} ORDER BY json_extract(parada, '$.venceuEm') DESC LIMIT 1
+        `).get(sessionKey) as GoalRow | undefined;
+        return row ? this.rowToGoal(row) : undefined;
+    }
+
+    /**
+     * A única saída de um estado final, e só para o objetivo marcado: volta parado ('blocked'), com o plano, as tentativas e a
+     * pergunta que tinha, e sem pedido de aprovação. Um UPDATE condicionado: dois pedidos de continuar não o reabrem duas vezes.
+     * A ação aprovada que começou e não teve resultado vira uma tentativa, para a etapa saber que ela pode ter acontecido.
+     */
+    reabrir(id: string, expiraEm: number): Goal | undefined {
+        const agora = Date.now();
+        return this.db.transaction(() => {
+            const goal = this.getById(id);
+            if (!goal?.parada) return undefined;
+            const reaberto = this.db.prepare(`
+                UPDATE goals SET status = 'blocked', completed_at = NULL, updated_at = ?, expires_at = ?, parada = ?, acao_em_curso = NULL
+                WHERE id = ? AND ${RETOMAVEL}
+            `).run(agora, expiraEm, JSON.stringify({ ...goal.parada, retomadoEm: agora }), id).changes === 1;
+            if (!reaberto) return undefined;
+            this.abandonReasons.delete(id);
+            const passo = goal.currentPlan.find(s => s.status === 'pending');
+            if (goal.acaoEmCurso && passo) {
+                const { ferramenta, args, iniciadaEm, pedidoId } = goal.acaoEmCurso;
+                this.addAttempt(id, {
+                    id: `att_${agora}_${Math.random().toString(36).slice(2, 5)}`, planStepId: passo.id, toolName: ferramenta, args,
+                    result: 'failure', acaoAprovada: true, semResultado: true, pedidoId, planGeneration: goal.planGeneration ?? 0,
+                    error: `a ação foi aprovada e começou ${quandoParaOUsuario(new Date(iniciadaEm), new Date(agora))}, mas o NewClaw parou antes de receber o resultado: ela pode ter acontecido`,
+                    durationMs: 0, executedAt: iniciadaEm,
+                });
+            }
+            log.info(`[GoalStore] goal=${id} reaberto (parado desde ${new Date(goal.parada.desde).toISOString()})`);
+            return this.getById(id) ?? undefined;
+        })();
+    }
+
+    /** A ação aprovada deste pedido vai rodar agora. Gravado antes dela: se o processo cair no meio, o objetivo sabe que começou. */
+    registrarInicioDaAcao(pedidoId: string, ferramenta: string, args: Record<string, unknown>): void {
+        const acao: Goal['acaoEmCurso'] = { ferramenta, args: semSigilosos(ferramenta, args), iniciadaEm: Date.now(), pedidoId };
+        this.db.prepare(`UPDATE goals SET acao_em_curso = ? WHERE pending_txn_id = ? AND ${VIVOS}`).run(JSON.stringify(acao), pedidoId);
     }
 
     // ── Conversão ─────────────────────────────────────────────────────────────
@@ -778,6 +856,8 @@ export class GoalStore {
             skillsDoPlano: this.parseJson<string[]>(row.skills_do_plano, []),
             ...(row.modalidade === 'fala' ? { modalidade: 'fala' as const } : {}),
             ...(row.marco_iniciado_em ? { marcoIniciadoEm: row.marco_iniciado_em } : {}),
+            ...(row.parada ? { parada: this.parseJson<Goal['parada']>(row.parada, undefined) } : {}),
+            ...(row.acao_em_curso ? { acaoEmCurso: this.parseJson<Goal['acaoEmCurso']>(row.acao_em_curso, undefined) } : {}),
         };
     }
 

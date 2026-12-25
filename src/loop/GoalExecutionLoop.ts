@@ -24,7 +24,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { createLogger } from '../shared/AppLogger';
-import { semSigilosos } from '../shared/argumentosDaChamada';
+import { argumentoComMarca, semSigilosos } from '../shared/argumentosDaChamada';
 import { gravarEfeito } from '../shared/evaluatorFlightRecorder';
 import { comecoEFim, limiteComum, mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import type { DecisaoDeConclusao } from '../validation/tipos/demaisTipos';
@@ -61,7 +61,7 @@ import { resolvePath, commandExists } from '../utils/crossPlatform';
 import { ensureDeliverySuccessCriteria, ensureResponseContractCriterion, AUTO_DELIVERY_CRITERION_IDS, trackPromisedDeliveryTools, detectAbandonedDeliveryTools, ensureDeliveryNotAbandonedCriterion, findResponseContractGap } from './planning/ensureDeliverySuccessCriteria';
 import type { IntentCategory, ReferenciaDoResultado, SubToolExecution } from '../shared/domainTypes';
 import { lerArquivoDeTexto } from '../shared/arquivoDeTexto';
-import { guardarResultado, resultadoGuardado, TAMANHO_MINIMO_PARA_GUARDAR, type ResultadoGuardado } from '../memory/ResultadosDeFerramenta';
+import { guardarResultado, resultadoGuardado, resultadoVencido, TAMANHO_MINIMO_PARA_GUARDAR, type ResultadoGuardado } from '../memory/ResultadosDeFerramenta';
 import { mascararSegredos, ocultarCredenciais } from '../shared/segredos';
 import { computeToolInputKey } from '../shared/computeToolInputKey';
 import { mudaArquivos, podeMudarOAmbiente } from '../tools/exec_command';
@@ -74,7 +74,7 @@ import type { EvidenceItem } from './ObserverValidator';
 import type { SessionManager } from '../session/SessionManager';
 import { parseSessionKey } from '../session/SessionKeyFactory';
 import { errorMessage } from '../shared/errors';
-import { agoraParaOPlanejador } from '../shared/horaLocal';
+import { agoraParaOPlanejador, horaLocalComFuso } from '../shared/horaLocal';
 
 const log = createLogger('GoalExecutionLoop');
 
@@ -411,6 +411,110 @@ export class GoalExecutionLoop {
         this.lembretesDaPergunta.delete(goalId);
     }
 
+    /** ADR-057, D8: o fim da espera de cada goal parado. Em processo: um reinício perde o aviso, nunca a retomada. */
+    private readonly fimDaEspera = new Map<string, ReturnType<typeof setTimeout>>();
+
+    /** O goal parou: a janela de espera conta a partir de agora e, quando ela acabar, a pessoa é avisada uma vez. */
+    private abrirEspera(goalId: string): void {
+        this.goalStore.update(goalId, { expiresAt: Date.now() + GOAL_LIMITS.MAX_GOAL_TTL_MS });
+        this.agendarFimDaEspera(goalId);
+    }
+
+    private agendarFimDaEspera(goalId: string): void {
+        this.cancelarFimDaEspera(goalId);
+        const goal = this.goalStore.getById(goalId);
+        if (!this.avisarUsuario || !goal || !(goal.pendingTxnId || goal.perguntaPendente)) return;
+        // Acima do teto do setTimeout ele dispararia na hora: chega antes do fim, e `encerrarEspera` agenda o que falta.
+        const timer = setTimeout(() => this.encerrarEspera(goalId), Math.min(Math.max(goal.expiresAt - Date.now(), 0) + 1000, 2 ** 31 - 1));
+        timer.unref?.();
+        this.fimDaEspera.set(goalId, timer);
+    }
+
+    private cancelarFimDaEspera(goalId: string): void {
+        clearTimeout(this.fimDaEspera.get(goalId));
+        this.fimDaEspera.delete(goalId);
+    }
+
+    /**
+     * A janela acabou: encerra este goal (se uma mensagem já não o fez) e avisa que ele pode continuar. Cancelado, substituído,
+     * já retomado ou com a ação aprovada rodando: nada a dizer.
+     */
+    private encerrarEspera(goalId: string): void {
+        this.fimDaEspera.delete(goalId);
+        try {
+            this.goalStore.expireStale(id => id !== goalId || this.estaExecutando(id));
+            const goal = this.goalStore.getById(goalId);
+            if (goal?.status === 'blocked' && goal.expiresAt > Date.now()) return this.agendarFimDaEspera(goalId);
+            if (goal?.status !== 'abandoned' || !goal.parada || goal.parada.retomadoEm) return;
+            const pedido = goal.userIntent.replace(/\s+/g, ' ').trim();
+            const texto = `⏸️ Parei de esperar ${goal.perguntaPendente ? 'a sua resposta' : 'a sua aprovação, e o pedido que eu tinha feito não vale mais'}.\n` +
+                `Tarefa: «${pedido.length > 160 ? `${pedido.slice(0, 160)}…` : pedido}»\n` +
+                'O que já foi feito está guardado. Para seguir de onde parou, é só me pedir para continuar.';
+            log.info(`[ESPERA-ENCERRADA] goal=${goalId} venceu à espera — aviso enviado`);
+            this.avisarUsuario?.(goal.sessionKey, texto, 'entrega').catch(() => { /* aviso nunca derruba nada */ });
+        } catch (e) {
+            log.warn(`[ESPERA-ENCERRADA] goal=${goalId}: ${errorMessage(e)}`);
+        }
+    }
+
+    /**
+     * ADR-057, emenda (D5): a pessoa pediu para continuar um goal que parou à espera de aprovação. O laço segue com o plano
+     * gravado, sem planejador: etapa concluída não roda de novo, e a que falta faz um pedido de aprovação novo.
+     */
+    async continuarDoPlano(goal: Goal, channelContext: ChannelContext, onProgress?: ProgressCallback): Promise<GoalResult> {
+        const pergunta = this.perguntaAntesDeContinuar(goal);
+        if (pergunta) return this.esperarResposta(goal, pergunta);
+        this.goalStore.update(goal.id, { status: 'executing' });
+        return this.runLoop(this.goalStore.getById(goal.id)!, channelContext, onProgress, 0, 0);
+    }
+
+    /** O goal reaberto fica à espera desta resposta, que chega pelo caminho de sempre (`retomarComResposta`). */
+    esperarResposta(goal: Goal, pergunta: string): GoalResult {
+        this.goalStore.update(goal.id, { perguntaPendente: pergunta });
+        this.agendarLembreteDaPergunta(goal.id, pergunta);
+        this.abrirEspera(goal.id);
+        return this.buildResult(this.goalStore.getById(goal.id)!, false, 0, 0, pergunta);
+    }
+
+    /** O que o plano gravado não tem como resolver sozinho antes de seguir; `undefined` = pode seguir. */
+    private perguntaAntesDeContinuar(goal: Goal): string | undefined {
+        const semValor = GoalExecutionLoop.etapasSemOValor(goal);
+        if (semValor.length > 0) {
+            return `Para continuar, preciso de novo do valor a digitar em: ${semValor.map(s => `«${s.description}»`).join(', ')}. ` +
+                'Ele saiu do plano quando a espera acabou. Qual é?';
+        }
+        // Um passo de ferramenta não tem quem confira antes de repetir. Quando ele vai pedir aprovação, o pedido diz o que houve.
+        const [passo] = this.getPendingSteps(goal.currentPlan);
+        const acao = passo?.toolName ? GoalExecutionLoop.acaoSemResultado(goal, passo) : undefined;
+        return passo && acao && !ToolRegistry.requiresAuthorization(passo.toolName!, passo.toolArgs ?? {})
+            ? `Sobre «${passo.description}»: ${acao.error}. Faço de novo ou sigo sem repetir?` : undefined;
+    }
+
+    /** As etapas por fazer cujo valor sigiloso saiu do plano quando o goal se encerrou (S564). */
+    private static etapasSemOValor(goal: Goal): PlanStep[] {
+        return goal.currentPlan.filter(s => s.status === 'pending' && s.toolName
+            && argumentoComMarca(s.toolArgs ?? {}, ToolRegistry.get(s.toolName)?.argumentosSigilosos));
+    }
+
+    /**
+     * A ação aprovada que começou e não teve resultado, enquanto a mesma ação não for executada com sucesso depois. É desta etapa
+     * quando foi pedida nela ou quando a etapa faz a mesma chamada: um replano troca as etapas, não o que já pode ter acontecido.
+     */
+    private static acaoSemResultado(goal: Goal, step: PlanStep): GoalAttempt | undefined {
+        const chave = (a: GoalAttempt): string => computeToolInputKey(a.toolName, a.args ?? {});
+        const daEtapa = step.toolName ? computeToolInputKey(step.toolName, step.toolArgs ?? {}) : undefined;
+        return goal.attempts.findLast((a, i) => a.semResultado
+            && ((a.planStepId === step.id && (a.planGeneration ?? 0) === (goal.planGeneration ?? 0)) || chave(a) === daEtapa)
+            && !goal.attempts.slice(i + 1).some(d => d.result === 'success' && chave(d) === chave(a)));
+    }
+
+    /** ADR-057, emenda: por quanto tempo o goal ficou parado. O estado das coisas pode ter mudado; quem decide o que conferir é o agente. */
+    private static fatoDaParada(goal: Goal): string {
+        if (!goal.parada?.retomadoEm) return '';
+        return `Este objetivo ficou parado, à espera do usuário, de ${horaLocalComFuso(new Date(goal.parada.desde))} até ${horaLocalComFuso(new Date(goal.parada.retomadoEm))}. ` +
+            'O que foi obtido antes disso é daquele momento e pode ter mudado';
+    }
+
     /**
      * ADR-057: a resposta do usuário à pergunta de um goal parado (`perguntaPendente`). O MESMO goal retoma com o histórico
      * (tentativas, artefatos, o que já funcionou): um replanejamento com a resposta como fato novo — mesmo tipo de bloqueio do
@@ -420,13 +524,18 @@ export class GoalExecutionLoop {
     async retomarComResposta(goal: Goal, channelContext: ChannelContext, resposta: string, onProgress?: ProgressCallback): Promise<GoalResult> {
         const pergunta = goal.perguntaPendente ?? '';
         this.cancelarLembreteDaPergunta(goal.id);
+        this.cancelarFimDaEspera(goal.id);
         log.info(`[FALTA-DO-USUARIO] goal=${goal.id} retomando com a resposta do usuário (${resposta.length} chars)`);
         // A janela de espera recomeça: o replano abaixo roda antes do laço (fora do registro de execução), e a resposta pode ter
         // chegado no fim da janela — sem isto, o expireStale de outra mensagem abandonaria o goal no meio do replano.
         this.goalStore.update(goal.id, { status: 'replanning', perguntaPendente: undefined, expiresAt: Date.now() + GOAL_LIMITS.MAX_GOAL_TTL_MS });
         const blocker: GoalBlocker = {
             kind: 'user_supplement',
-            description: `O assistente parou esta tarefa e perguntou ao usuário: "${pergunta}". O usuário respondeu: "${resposta}". Continue o objetivo a partir do que já foi feito (as tentativas anteriores continuam valendo), usando esta resposta.`,
+            description: (pergunta
+                ? `O assistente parou esta tarefa e perguntou ao usuário: "${pergunta}". O usuário respondeu: "${resposta}".`
+                : `Esta tarefa parou à espera de uma aprovação do usuário, que venceu sem resposta. Agora o usuário escreveu: "${resposta}".`)
+                + ' Continue o objetivo a partir do que já foi feito (as tentativas anteriores continuam valendo), usando esta resposta.'
+                + GoalExecutionLoop.fatosParaReplanejar(goal),
             suggestedActions: [],
             detectedAt: Date.now(),
         };
@@ -440,6 +549,18 @@ export class GoalExecutionLoop {
         };
         const replanejado = await this.planWithSpiral(atual, blocker, blocker.description, 1, state, true);
         return this.runLoop(replanejado, channelContext, onProgress, 1, 1, blocker.description);
+    }
+
+    /** O que o planejador precisa saber de um goal que venceu à espera e foi reaberto; vazio para o que nunca venceu. */
+    private static fatosParaReplanejar(goal: Goal): string {
+        if (!goal.parada?.retomadoEm) return '';
+        const semResultado = goal.currentPlan.map(s => GoalExecutionLoop.acaoSemResultado(goal, s)).filter(a => a !== undefined);
+        const semValor = GoalExecutionLoop.etapasSemOValor(goal);
+        return [
+            `\n${GoalExecutionLoop.fatoDaParada(goal)}.`,
+            ...semResultado.map(a => `${a.toolName} ${GoalExecutionLoop.argsParaMostrar(a)}: ${a.error}. Confira antes de repetir.`),
+            ...semValor.map(s => `O valor a digitar em "${s.description}" não ficou guardado: use o que o usuário informar.`),
+        ].join('\n');
     }
 
     /** Goals que um laço DESTE processo está executando agora — o TTL do GoalStore nunca os abandona (ADR-027). */
@@ -751,6 +872,9 @@ export class GoalExecutionLoop {
         acaoAprovada?: AcaoAprovada,
     ): Promise<GoalResult> {
         log.info(`[GoalLoop] resuming goal=${goal.id} after auth${falhaDaAcaoAprovada ? ' (a ação aprovada falhou)' : ''}`);
+        // A espera acabou. O tratamento da falha, abaixo, replaneja fora do laço: com o prazo antigo, o objetivo venceria no meio.
+        this.cancelarFimDaEspera(goal.id);
+        this.goalStore.update(goal.id, { expiresAt: Date.now() + GOAL_LIMITS.MAX_GOAL_TTL_MS });
 
         const passoAguardando = this.getPendingSteps(goal.currentPlan)[0];
         if (falhaDaAcaoAprovada && passoAguardando) {
@@ -1152,6 +1276,7 @@ export class GoalExecutionLoop {
         // expiresAt, que cortava chamadas, juízes e comandos no fim dos 30 min). Enquanto roda, ele está no registro de
         // execução (o TTL não o abandona) e relata o progresso.
         this.emExecucao.add(goal.id);
+        this.cancelarFimDaEspera(goal.id);
         const pararRelato = this.iniciarRelatoDeProgresso(goal);
         try {
             return await this.runLoopDoObjetivo(goal, channelContext, onProgress, initialCycles, initialReplans, initialFeedback);
@@ -1162,7 +1287,7 @@ export class GoalExecutionLoop {
             // tempo que ele passou trabalhando não pode vencer a espera pelo usuário.
             const depois = this.goalStore.getById(goal.id);
             if (depois && !['completed', 'failed', 'abandoned'].includes(depois.status)) {
-                this.goalStore.update(goal.id, { expiresAt: Date.now() + GOAL_LIMITS.MAX_GOAL_TTL_MS });
+                this.abrirEspera(goal.id);
             }
         }
     }
@@ -2890,11 +3015,13 @@ export class GoalExecutionLoop {
                     },
                 );
                 const authReq = this.authManager.formatRequest(step.toolName, step.toolArgs ?? {}, txn.id);
+                // ADR-057, emenda: a pessoa decide sabendo que a mesma ação já começou uma vez.
+                const jaComecou = GoalExecutionLoop.acaoSemResultado(goal, step);
                 log.warn(`[GoalLoop] [AUTH] step=${step.id} tool=${step.toolName} BLOQUEADO — aguardando autorização txn=${txn.id} (mode=${permissionRegistry.getMode()})`);
                 return {
                     outcome: 'needs_auth',
                     confidence: 0.9,
-                    output: authReq.text,
+                    output: jaComecou ? `⚠️ Atenção: ${jaComecou.error}. Confira antes de aprovar de novo.\n\n${authReq.text}` : authReq.text,
                     authOptions: authReq.options,
                     blocker: {
                         kind: 'missing_permission',
@@ -4303,8 +4430,9 @@ export class GoalExecutionLoop {
     static fatosDaEtapa(goal: Goal, ultima: GoalAttempt): StepExecutionFacts {
         const daEtapa = goal.attempts.filter(a => a.planStepId === ultima.planStepId && (a.planGeneration ?? 0) === (ultima.planGeneration ?? 0));
         const aprovadas = daEtapa.filter(a => a.acaoAprovada && a.result === 'success');
-        // O turno que parou no pedido é a tentativa do agente logo antes da ação aprovada.
-        const parados = daEtapa.filter((a, i) => a.toolName === 'agentloop' && a.result === 'failure' && daEtapa[i + 1]?.acaoAprovada);
+        // O turno que parou no pedido é a tentativa do agente logo antes da ação aprovada, ou a de antes de o objetivo ser retomado.
+        const parados = daEtapa.filter((a, i) => a.toolName === 'agentloop' && a.result === 'failure'
+            && (daEtapa[i + 1]?.acaoAprovada || a.executedAt < (goal.parada?.retomadoEm ?? 0)));
         const feitasAntes = parados.flatMap(a => (a.subToolHistory ?? []).filter(s => s.status !== 'incomplete' && !s.argumentosRecusados));
         // Sem registro de arquivos (ex.: step agentloop) é "não registrado", não "nenhum" (Nunca Adivinhar).
         const arquivos = [
@@ -4329,6 +4457,7 @@ export class GoalExecutionLoop {
 
     static secaoDoPlanoParaEtapa(goal: Goal, currentStep: PlanStep, state: GoalExecutionState, orcamentoChars: number): string {
         const geracao = goal.planGeneration ?? 0;
+        const retomado = goal.parada?.retomadoEm !== undefined;
         // Último attempt com resultado de cada passo desta geração do plano (sem o passo atual).
         const porPasso = new Map<string, GoalAttempt>();
         // ADR-005 §8: a chamada que a pessoa aprovou DENTRO desta etapa já rodou — a etapa roda de novo para terminar a
@@ -4347,7 +4476,14 @@ export class GoalExecutionLoop {
                     for (const x of a.alteracoes ?? []) feitoAntesDaAprovacao.push(x);
                     for (const w of a.subToolWrites ?? []) feitoAntesDaAprovacao.push(`arquivo gravado: ${w}`);
                     for (const s of a.subToolHistory ?? []) {
-                        if (s.status === 'ok' && s.resultado) feitoAntesDaAprovacao.push(`${s.inputKey} — resultado guardado (${s.resultado.tamanho} caracteres): leia com read_document, filename="${s.resultado.id}"`);
+                        if (s.status !== 'ok') continue;
+                        if (s.resultado) {
+                            feitoAntesDaAprovacao.push(resultadoVencido(s.resultado, goal.sessionKey)
+                                ? `${s.inputKey} — o resultado guardado venceu e foi apagado`
+                                : `${s.inputKey} — resultado guardado (${s.resultado.tamanho} caracteres): leia com read_document, filename="${s.resultado.id}"`);
+                        } else if (retomado) {
+                            feitoAntesDaAprovacao.push(`${s.inputKey}${s.saida ? ` — resultado: ${s.saida}` : ''}`);
+                        }
                     }
                 }
                 continue;
@@ -4372,7 +4508,8 @@ export class GoalExecutionLoop {
         const seguintes = goal.currentPlan.filter((s, i) => i > idxAtual && s.status !== 'completed');
         const anteriores = GoalExecutionLoop.resultadosDeEstrategiasAnteriores(goal)
             .map(a => ({ a, ...GoalExecutionLoop.resultadoDaTentativa(goal, a, state.saidasCompletas), args: GoalExecutionLoop.argsParaMostrar(a) }));
-        if (feitos.length === 0 && seguintes.length === 0 && aprovadasNestaEtapa.length === 0 && anteriores.length === 0) return '';
+        const semResultado = GoalExecutionLoop.acaoSemResultado(goal, currentStep);
+        if (feitos.length === 0 && seguintes.length === 0 && aprovadasNestaEtapa.length === 0 && anteriores.length === 0 && !retomado) return '';
 
         const CABECALHO_POR_ITEM = 220, AVISO_DO_TRECHO = 400;
         const aprovadasAnteriores = feitos.flatMap(f => aprovadasPorPasso.get(f.passo.id) ?? []);
@@ -4386,8 +4523,8 @@ export class GoalExecutionLoop {
         const notaDosArgs = (args: string): string => (args.length > limite ? `argumentos cortados: mostrando ${limite} de ${args.length} caracteres` : '');
         // O que falta do resultado: sem a cópia no banco, a etapa só pode ficar sabendo que se perdeu.
         type Lido = { texto: string; falta?: 'guardado' | 'perdido' };
-        const notasDoResultado = ({ texto, falta }: Lido): string[] => [
-            falta === 'perdido' ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto não está disponível` : '',
+        const notasDoResultado = ({ texto, falta }: Lido, a: GoalAttempt): string[] => [
+            falta === 'perdido' ? `só os primeiros ${texto.length} caracteres ficaram guardados — o resto ${resultadoVencido(a.resultado, goal.sessionKey) ? 'venceu e foi apagado' : 'não está disponível'}` : '',
             texto.length > limite ? `cortado para caber: mostrando ${limite} de ${texto.length} caracteres` : '',
         ];
         /** O resultado como a etapa o vê e, depois do trecho, como ler o que ficou de fora. */
@@ -4399,7 +4536,7 @@ export class GoalExecutionLoop {
             const args = GoalExecutionLoop.argsParaMostrar(a);
             const lido = lidoDaAprovada.get(a)!;
             const notas = [
-                ...notasDoResultado(lido),
+                ...notasDoResultado(lido, a),
                 a.exitCode === 0 ? 'exit code: 0' : '',
                 a.entradaAlterada ?? '',
                 notaDosArgs(args),
@@ -4408,13 +4545,14 @@ export class GoalExecutionLoop {
                 ...corpoDoResultado(a, lido)];
         };
         const linhas: string[] = [];
+        if (retomado) linhas.push(`\n\n[${GoalExecutionLoop.fatoDaParada(goal)}: confira de novo só o que esta etapa precisa que esteja atual]`);
         if (anteriores.length > 0) {
             linhas.push('\n\n[O QUE JÁ FOI EXECUTADO ANTES DE O PLANO MUDAR — aconteceu de verdade: use os dados que ainda valem (se um resultado do plano atual disser outra coisa sobre o mesmo dado, vale o do plano atual), confira neles os valores citados no pedido desta etapa e não repita o que já foi alterado]');
             for (const x of anteriores) {
                 const notas = [
                     x.a.respostaAoUsuario ? 'rascunho de resposta que não concluiu o objetivo — não é fonte de dados' : '',
                     x.a.result === 'partial' ? `resultado não confirmado${x.a.vereditoDoPasso ? `: ${x.a.vereditoDoPasso.motivo}` : ''}` : '',
-                    ...notasDoResultado(x),
+                    ...notasDoResultado(x, x.a),
                     x.a.exitCode === 0 ? 'exit code: 0' : '',
                     x.a.entradaAlterada ?? '',
                     notaDosArgs(x.args),
@@ -4428,7 +4566,7 @@ export class GoalExecutionLoop {
             for (const f of feitos) {
                 const notas = [
                     f.attempt.result === 'partial' ? 'resultado não confirmado' : '',
-                    ...notasDoResultado(f),
+                    ...notasDoResultado(f, f.attempt),
                     f.attempt.exitCode === 0 ? 'exit code: 0' : '',
                     f.attempt.entradaAlterada ?? '',
                     notaDosArgs(f.args),
@@ -4443,14 +4581,20 @@ export class GoalExecutionLoop {
             }
             linhas.push('\n[FIM DOS RESULTADOS ANTERIORES]');
         }
+        if (semResultado) {
+            linhas.push(`\n[AÇÃO DESTA ETAPA QUE COMEÇOU E NÃO TEVE RESULTADO REGISTRADO — confira o que existe antes de repetir]`,
+                `\n--- ${semResultado.toolName} ${GoalExecutionLoop.argsParaMostrar(semResultado).slice(0, limite)}: ${semResultado.error}`);
+        }
+        const antesDaAprovacao = feitoAntesDaAprovacao.map(x => `  • ${x}`);
         if (aprovadasNestaEtapa.length > 0) {
             linhas.push('\n[AÇÃO DESTA ETAPA JÁ APROVADA PELO USUÁRIO E EXECUTADA — não a repita; use o resultado abaixo para concluir a tarefa desta etapa]');
             for (const a of aprovadasNestaEtapa) linhas.push(...blocoDaAprovada(a));
             if (feitoAntesDaAprovacao.length > 0) {
-                linhas.push('\nAntes de pedir a aprovação, esta etapa já tinha feito (não repita):');
-                for (const x of feitoAntesDaAprovacao) linhas.push(`  • ${x}`);
+                linhas.push('\nAntes de pedir a aprovação, esta etapa já tinha feito (não repita):', ...antesDaAprovacao);
             }
             linhas.push('\n[FIM DA AÇÃO APROVADA]');
+        } else if (retomado && antesDaAprovacao.length > 0) {
+            linhas.push('\n[O QUE ESTA ETAPA JÁ TINHA FEITO ANTES DE O OBJETIVO PARAR — não repita]', ...antesDaAprovacao);
         }
         if (seguintes.length > 0) {
             linhas.push('\n[PRÓXIMOS PASSOS DO PLANO — serão executados depois desta etapa; não os faça agora]');

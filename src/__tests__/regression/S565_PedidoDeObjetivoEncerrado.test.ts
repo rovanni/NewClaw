@@ -274,7 +274,7 @@ async function main(): Promise<void> {
         const motor = new WorkflowEngine(c.db);
         const loja = new GoalStore(c.db);
         loja.aoEncerrarComPedido(id => motor.descartar(id));
-        for (const g of loja.getAllActive()) loja.setStatus(g.id, 'abandoned');
+        for (const g of loja.getAllActive()) loja.encerrarNaPartida(g.id);
         assert(await motor.resume(c.txn.id, 'approved', n => ToolRegistry.get(n)) === null && executadas === 0, 'o objetivo encerrado na partida leva o pedido', executadas);
         const fonte = fs.readFileSync(path.join(process.cwd(), 'src/core/AgentController.ts'), 'utf8');
         const [motorPronto, ligacao, varredura] = ['this.workflowEngine = new WorkflowEngine(', 'this.goalStore.aoEncerrarComPedido(txnId => this.workflowEngine.descartar(txnId))', 'const orphanedGoals = '].map(t => fonte.indexOf(t));

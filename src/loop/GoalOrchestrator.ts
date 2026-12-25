@@ -22,7 +22,7 @@ import type { Goal, GoalResult } from './GoalTypes';
 import { MOTIVO_CANCELADO_PELO_USUARIO, type IntentCategory } from '../shared/domainTypes';
 import { GoalExtractor } from './GoalExtractor';
 import { GoalPlanner } from './GoalPlanner';
-import { GoalExecutionLoop } from './GoalExecutionLoop';
+import { GoalExecutionLoop, type ProgressCallback } from './GoalExecutionLoop';
 import { avaliarGoal, KERNEL_ESCALATION_PREFIX } from './CognitiveKernelGate';
 import { ProviderFactory } from '../core/ProviderFactory';
 import { MemoryManager, descreverNoDaMemoria } from '../memory/MemoryManager';
@@ -30,6 +30,8 @@ import { ContextBuilder } from './ContextBuilder';
 import { obterMotor } from '../validation/motorPadrao';
 import { executarNoPasso, executarNoTurno, conversaDoTurno } from '../shared/turnCancellation';
 import { formatarAchadosNaConversa } from '../memory/conversationRepository';
+import { dataLocal, resultadosDeFerramenta } from '../memory/ResultadosDeFerramenta';
+import { horaLocalComFuso } from '../shared/horaLocal';
 import { resultadoDaTarefa } from '../shared/contratoDoTurno';
 import type { ValidationEngine } from '../validation/ValidationEngine';
 import { TIPO_SUFICIENCIA_DO_PEDIDO, type DecisaoDeSuficiencia } from '../validation/tipos/suficienciaDoPedido';
@@ -44,7 +46,7 @@ import { MODALIDADE_FALA, pedidoFalado } from '../channels/ChannelAdapter';
 import type { SessionManager } from '../session/SessionManager';
 import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory';
 import type { WorkflowEngine } from './WorkflowEngine';
-import { falhaDaAcaoAprovada, MENSAGEM_PEDIDO_FECHADO, MENSAGEM_TAREFA_CANCELADA, soRespondeAoPedido, type AcaoAprovada } from './WorkflowTypes';
+import { falhaDaAcaoAprovada, MENSAGEM_PEDIDO_FECHADO, MENSAGEM_TAREFA_CANCELADA, soRespondeAoPedido, type AcaoAprovada, type AuthDecision, type WorkflowStepResult } from './WorkflowTypes';
 
 const log = createLogger('GoalOrchestrator');
 
@@ -309,9 +311,13 @@ export class GoalOrchestrator {
 
         // ── Verificar se há goal ativo aguardando retomada ──────────────────
         const activeGoal = this.goalStore.getActiveBySession(sessionKey);
+        // ADR-057, emenda: a tarefa que parou à espera da pessoa. Com outra em andamento, a mensagem é dessa outra.
+        const parado = activeGoal ? undefined : this.objetivoParado(sessionKey);
 
-        // O prazo venceu agora, com esta mensagem: o "sim" era para o pedido que acabou de sair, não um pedido novo.
-        if (esperavaAprovacao && !activeGoal && this.decisaoEscrita(message) && soRespondeAoPedido(message)) {
+        // O prazo venceu agora, com esta mensagem: o "sim" era para o pedido que acabou de sair, não um pedido novo. Se a tarefa
+        // pode continuar, quem lê o "sim" é o classificador: retomar pede uma aprovação nova, nunca usa a antiga.
+        const decisaoTardia = esperavaAprovacao && !activeGoal ? this.decisaoEscrita(message) : undefined;
+        if (decisaoTardia && soRespondeAoPedido(message) && !(parado && decisaoTardia === 'approved')) {
             log.info(`[GoalOrchestrator] [AUTH-DETECTED] txn=${esperavaAprovacao} vencido — pedido não está mais aberto`);
             return MENSAGEM_PEDIDO_FECHADO;
         }
@@ -339,8 +345,7 @@ export class GoalOrchestrator {
 
                 const motor = this.workflowEngine;
                 if (motor) {
-                    // ADR-061: o resultado da ação aprovada é deste objetivo.
-                    const wfResult = await executarNoPasso({ goalId: activeGoal.id }, () => motor.resume(txnId, decision, (name) => ToolRegistry.get(name)));
+                    const wfResult = await resolverPedido(motor, this.goalStore, txnId, decision);
                     if (wfResult) {
                         log.info(`[GoalOrchestrator] [AUTH-RESUMED] goal=${activeGoal.id} txn=${txnId} source=text decision=${decision} — [GOAL-EXTRACTION-SKIPPED]`);
                         if (decision === 'rejected') {
@@ -429,7 +434,7 @@ export class GoalOrchestrator {
             message,
             context ?? { channel: 'unknown', chatId: conversationId },
             classifyMessages,
-            { semAtalhos: juntouAoEsclarecimento },
+            { semAtalhos: juntouAoEsclarecimento, ...(parado && !juntouAoEsclarecimento ? { objetivoParado: fatosDoObjetivoParado(parado) } : {}) },
         );
         // A resposta pendente não responde à pergunta (uma saudação, um assunto novo): quem decide é o classificador, que leu
         // o pedido, a pergunta e a resposta inteiros. O turno segue com a mensagem como chegou, como pedido novo, e é
@@ -441,7 +446,8 @@ export class GoalOrchestrator {
             classification = await this.extractor.classify(
                 message,
                 context ?? { channel: 'unknown', chatId: conversationId },
-                classifyMessages
+                classifyMessages,
+                parado ? { objetivoParado: fatosDoObjetivoParado(parado) } : undefined,
             );
         }
         const classificationMs = Date.now() - classifyStart;
@@ -449,8 +455,17 @@ export class GoalOrchestrator {
         // ADR-057: a mensagem responde à pergunta do goal parado (ou não há veredito — como no esclarecimento de sempre) → o MESMO
         // goal retoma com o histórico. Sem goal novo, sem roteador e sem suficiência: o pedido já foi aceito antes da pergunta.
         if (goalAguardando && juntouAoEsclarecimento && classification.respondeAoEsclarecimento !== false) {
-            return this.retomarGoalComResposta(goalAguardando, mensagemDoUsuario, context ?? { channel: 'unknown', chatId: conversationId, userId }, signal);
+            // A espera pode ter acabado enquanto o classificador lia a resposta: ela chegou a tempo, e o objetivo volta.
+            const vivo = this.goalStore.reabrir(goalAguardando.id, Date.now() + GOAL_LIMITS.MAX_GOAL_TTL_MS) ?? goalAguardando;
+            return this.retomarGoalComResposta(vivo, mensagemDoUsuario, context ?? { channel: 'unknown', chatId: conversationId, userId }, signal);
         }
+
+        if (parado && classification.objetivoParado && classification.objetivoParado !== 'nao') {
+            const retomada = await this.retomarObjetivoParado(parado, classification.objetivoParado, message, context ?? { channel: 'unknown', chatId: conversationId, userId }, signal);
+            if (retomada !== undefined) return retomada;
+        }
+        // Sem veredito para continuar, o "sim" atrasado segue sendo a resposta a um pedido que fechou, não um pedido novo.
+        if (decisaoTardia && soRespondeAoPedido(message)) return MENSAGEM_PEDIDO_FECHADO;
 
         // Fase 3 da migração GoalExtractor → UnifiedIntentRouter (ver
         // docs/Auditorias/2026-07-26/REVISAO_ADVERSARIAL_GOALEXTRACTOR_2026-07-25.md, "Arquitetura Final"). Validado
@@ -837,6 +852,32 @@ export class GoalOrchestrator {
         return goal?.status === 'blocked' && goal.perguntaPendente && !goal.pendingTxnId ? goal : undefined;
     }
 
+    /** ADR-057, D6 e D7: o objetivo desta conversa que parou à espera da pessoa e ainda está no prazo de ser retomado. */
+    private objetivoParado(sessionKey: string): Goal | undefined {
+        const goal = this.goalStore.getRetomavelDaSessao(sessionKey);
+        const venceu = goal?.parada && resultadosDeFerramenta()?.passouDoPrazo(dataLocal(new Date(goal.parada.venceuEm)));
+        return venceu ? undefined : goal;
+    }
+
+    /**
+     * ADR-057, D5: reabre o MESMO objetivo. Sem mudança, segue o plano gravado (quem esperava aprovação) ou repete a pergunta que
+     * ficou sem resposta; com mudança ou com a resposta, replaneja nele. `undefined` = não deu para reabrir: a mensagem segue.
+     */
+    private async retomarObjetivoParado(
+        goal: Goal, modo: 'continuar' | 'continuar_com_mudanca', mensagem: string, contexto: ChannelContext, signal: AbortSignal,
+    ): Promise<string | ProcessedResult | undefined> {
+        if (signal.aborted) return MENSAGEM_PEDIDO_INTERROMPIDO;
+        const reaberto = this.goalStore.reabrir(goal.id, Date.now() + GOAL_LIMITS.MAX_GOAL_TTL_MS);
+        if (!reaberto) return undefined;
+        log.info(`[OBJETIVO-RETOMADO] goal=${goal.id} modo=${modo} esperava=${reaberto.perguntaPendente ? 'resposta' : 'aprovacao'}`);
+        this.executionLoop.setSkillContext('');   // as dicas deixadas por outro goal não valem para este
+        if (modo === 'continuar_com_mudanca') return this.retomarGoalComResposta(reaberto, mensagem, contexto, signal);
+        const pergunta = reaberto.perguntaPendente;
+        return this.executarRetomada(reaberto, contexto, async (canal, onProgress) => pergunta
+            ? this.executionLoop.esperarResposta(reaberto, pergunta)
+            : this.executionLoop.continuarDoPlano(reaberto, canal, onProgress));
+    }
+
     /** ADR-057: o goal parou para perguntar — devolve só a pergunta (sem resultado final: ele não terminou). */
     private parouParaPerguntar(goalId: string, result: GoalResult): ProcessedResult | undefined {
         if (result.success) return undefined;
@@ -854,16 +895,25 @@ export class GoalOrchestrator {
         goal: Goal, resposta: string, contexto: ChannelContext, signal: AbortSignal,
     ): Promise<string | ProcessedResult> {
         if (signal.aborted) return MENSAGEM_PEDIDO_INTERROMPIDO;
+        log.info(`[FALTA-DO-USUARIO] goal=${goal.id} resposta recebida — retomando o mesmo goal`);
+        return this.executarRetomada(goal, contexto, (canal, onProgress) => this.executionLoop.retomarComResposta(goal, canal, resposta, onProgress));
+    }
+
+    /** Roda a retomada de um goal e devolve ao turno o que ela produziu: pergunta, pedido de aprovação ou resultado. */
+    private async executarRetomada(
+        goal: Goal, contexto: ChannelContext, rodar: (canal: ChannelContext, onProgress: ProgressCallback) => Promise<GoalResult>,
+    ): Promise<ProcessedResult> {
         const { modalidade: _daResposta, ...outros } = contexto.metadata ?? {};
         const metadata = goal.modalidade === MODALIDADE_FALA ? { ...outros, modalidade: MODALIDADE_FALA } : outros;
         const contextoDoGoal: ChannelContext = { ...contexto, metadata: Object.keys(metadata).length > 0 ? metadata : undefined };
-        log.info(`[FALTA-DO-USUARIO] goal=${goal.id} resposta recebida — retomando o mesmo goal`);
-        const result = await this.executionLoop.retomarComResposta(goal, contextoDoGoal, resposta, async (update) => {
+        const result = await rodar(contextoDoGoal, async (update) => {
             log.debug(`[GoalOrchestrator] retomada goal=${update.goalId} cycle=${update.cycle} event=${update.event}`);
         });
         log.info(`[GoalOrchestrator] goal=${goal.id} retomado success=${result.success} cycles=${result.totalCycles} replans=${result.totalReplans}`);
         const paradoDeNovo = this.parouParaPerguntar(goal.id, result);
         if (paradoDeNovo) return paradoDeNovo;
+        // Parou num pedido de aprovação: o goal não terminou, e o pedido precisa chegar com os botões.
+        if (!result.success && result.authOptions?.length) return { text: result.finalOutput, options: result.authOptions };
         this.recentCompletedGoals.set(goal.sessionKey, {
             intent: goal.userIntent, objective: goal.objective, finalOutput: result.finalOutput.slice(0, 1000),
             completedAt: Date.now(), success: result.success, isGoal: true,
@@ -1168,6 +1218,37 @@ export class GoalOrchestrator {
     }
 
     getGoalStore(): GoalStore { return this.goalStore; }
+}
+
+/** O que o classificador lê do objetivo parado. Só fatos gravados, inteiros. */
+function fatosDoObjetivoParado(goal: Goal): string {
+    const { desde, venceuEm } = goal.parada!;
+    const etapas = (prontas: boolean): string => goal.currentPlan.filter(s => (s.status === 'completed') === prontas).map(s => `  - ${s.description}`).join('\n') || '  (nada)';
+    const proxima = goal.currentPlan.find(s => s.status === 'pending');
+    return [
+        `Pedido original do usuário: "${goal.userIntent}"`,
+        ...(goal.objective !== goal.userIntent ? [`Entendido como: "${goal.objective}"`] : []),
+        `Já ficou pronto:\n${etapas(true)}`,
+        `Faltava:\n${etapas(false)}`,
+        goal.perguntaPendente ? `Parou à espera da resposta a esta pergunta: "${goal.perguntaPendente}"` : `Parou à espera da aprovação do usuário para: "${proxima?.description ?? ''}"`,
+        `Parado desde ${horaLocalComFuso(new Date(desde))}; a espera acabou em ${horaLocalComFuso(new Date(venceuEm))}; agora é ${horaLocalComFuso(new Date())}.`,
+    ].join('\n');
+}
+
+/**
+ * Aprova ou recusa um pedido, pelo botão ou por um "sim" escrito. O resultado da ação aprovada é do objetivo que a pediu
+ * (ADR-061), e o início dela fica gravado nele antes de rodar (ADR-057, emenda): o motor só procura a ferramenta depois de tomar
+ * o pedido, então um pedido já fechado não registra nada.
+ */
+export function resolverPedido(motor: WorkflowEngine, objetivos: GoalStore, txnId: string, decisao: AuthDecision): Promise<WorkflowStepResult | null> {
+    const dono = objetivos.getByTxnId(txnId)?.id;
+    if (!dono) return motor.resume(txnId, decisao, nome => ToolRegistry.get(nome));
+    const args = motor.getTransaction(txnId)?.params ?? {};
+    return executarNoPasso({ goalId: dono }, () => motor.resume(txnId, decisao, nome => {
+        const ferramenta = ToolRegistry.get(nome);
+        if (ferramenta) objetivos.registrarInicioDaAcao(txnId, nome, args);
+        return ferramenta;
+    }));
 }
 
 /**

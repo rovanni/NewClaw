@@ -194,7 +194,8 @@ export class GoalExtractor {
     private async llmClassify(
         message: string,
         _context: ChannelContext,
-        recentMessages?: Array<{ role: string; content: string }>
+        recentMessages?: Array<{ role: string; content: string }>,
+        objetivoParado?: string,
     ): Promise<GoalClassification> {
         // Informação Completa para Decidir (Sprint V2): a mensagem atual é o OBJETO da classificação — vai inteira
         // (antes: 300 caracteres; o `objective` escrito daqui alimentava replanejamento e revisão de risco). O contexto
@@ -213,6 +214,18 @@ export class GoalExtractor {
               '\n\n'
             : '\n\n';
 
+        // ADR-057, D10: os fatos vão inteiros, num bloco próprio (as mensagens recentes são cortadas). Sem objetivo parado, o
+        // pedido ao modelo é o mesmo de sempre.
+        const parado = objetivoParado ? {
+            bloco: `[OBJETIVO PARADO — uma tarefa desta conversa que parou à espera do usuário e pode continuar]\n${objetivoParado}\n[FIM DO OBJETIVO PARADO]\n\n`,
+            campo: ', "objetivo_parado": "continuar" | "continuar_com_mudanca" | "nao"',
+            regra: `
+- objetivo_parado: a mensagem atual pede para seguir com o [OBJETIVO PARADO] acima?
+  - "continuar": pede para seguir com aquela tarefa, sem mudar nada (ex.: "pode continuar", "segue de onde parou", um "sim" ao aviso de que ela parou).
+  - "continuar_com_mudanca": pede para seguir com ela e muda ou acrescenta algo, ou responde à pergunta que ficou sem resposta. Se a pergunta era se podia seguir, "pode continuar" é a resposta a ela.
+  - "nao": é outro assunto, um pedido novo (mesmo parecido), uma saudação, um agradecimento, a continuação de outra coisa da conversa recente, ou o usuário não quer mais aquela tarefa. Na dúvida, "nao".`,
+        } : { bloco: '', campo: '', regra: '' };
+
         const prompt = `Classifique a mensagem abaixo em cinco dimensões (e numa sexta, só quando houver o bloco de esclarecimento):
 1. É um goal (requer execução de tarefas com ferramentas)?
 2. Se for goal, a intenção é AMBÍGUA (não está claro qual arquivo, formato ou ação específica)?
@@ -220,10 +233,10 @@ export class GoalExtractor {
 4. Existe evidência textual EXPLÍCITA do objetivo no texto do usuário, ou o objetivo foi inferido a partir dos dados fornecidos?
 5. É uma REFINAMENTO/CLARIFICAÇÃO de um goal recente do contexto (o usuário está complementando ou corrigindo o pedido anterior, sem criar um objetivo completamente novo)?
 6. Se a mensagem traz o bloco "[ESCLARECIMENTO — o assistente perguntou: …; o usuário respondeu: …]": a resposta do usuário RESPONDE à pergunta feita?
-${conversationSnippet}Mensagem atual do usuário (íntegra): "${message}"
+${conversationSnippet}${parado.bloco}Mensagem atual do usuário (íntegra): "${message}"
 
 Responda APENAS com JSON válido, sem markdown:
-{"is_goal": boolean, "confidence": 0.0-1.0, "objective": "descrição se for goal", "required_tools": ["tool1"], "reason": "motivo", "is_ambiguous": boolean, "clarification_question": "pergunta ao usuário se is_ambiguous=true", "is_construction": boolean, "has_explicit_evidence": boolean, "is_refinement": boolean, "responde_ao_esclarecimento": boolean ou null}
+{"is_goal": boolean, "confidence": 0.0-1.0, "objective": "descrição se for goal", "required_tools": ["tool1"], "reason": "motivo", "is_ambiguous": boolean, "clarification_question": "pergunta ao usuário se is_ambiguous=true", "is_construction": boolean, "has_explicit_evidence": boolean, "is_refinement": boolean, "responde_ao_esclarecimento": boolean ou null${parado.campo}}
 
 Regras:
 - responde_ao_esclarecimento: null quando não há o bloco [ESCLARECIMENTO …]. Com o bloco: true quando a resposta do usuário responde à pergunta (escolhe uma opção, informa o dado pedido, confirma, corrige o pedido); false quando é outra coisa — uma saudação ("oi, tudo bem?"), um agradecimento, um assunto novo ou um pedido diferente.
@@ -244,7 +257,7 @@ Regras:
 - Exemplos is_ambiguous=false (erros técnicos): "style.css:1 Failed to load resource: net::ERR_FILE_NOT_FOUND", "TypeError: cannot read property of undefined at line 42", "está com vários erros: SyntaxError no map.js"
 - Exemplos is_goal=false: "o que é machine learning?", "oi tudo bem?", "obrigado", seleção de opção de menu, confirmação de escolha, mensagens descritivas/contextuais sem pedido de ação
 - has_explicit_evidence=true: "criar cronograma", "gerar relatório", "montar planilha" — objetivo dito explicitamente
-- has_explicit_evidence=false: usuário envia turma/datas/conteúdo sem pedir ação — objetivo inferido dos dados`;
+- has_explicit_evidence=false: usuário envia turma/datas/conteúdo sem pedir ação — objetivo inferido dos dados${parado.regra}`;
 
         try {
             const messages: LLMMessage[] = [{ role: 'user', content: prompt }];
@@ -334,6 +347,7 @@ Regras:
                 // Só um booleano é veredito; null, ausente ou outro tipo = sem veredito (o orquestrador mantém o de antes).
                 respondeAoEsclarecimento: typeof parsed.responde_ao_esclarecimento === 'boolean'
                     ? parsed.responde_ao_esclarecimento : undefined,
+                ...(['continuar', 'continuar_com_mudanca', 'nao'].includes(parsed.objetivo_parado) ? { objetivoParado: parsed.objetivo_parado } : {}),
             };
         } catch {
             return { isGoal: false, confidence: 0.5, reason: 'parse_error' };
@@ -345,7 +359,8 @@ Regras:
         message: string,
         context: ChannelContext,
         recentMessages?: Array<{ role: string; content: string }>,
-        opcoes?: { semAtalhos?: boolean },
+        /** `objetivoParado`: os fatos do objetivo que pode ser retomado; só o modelo diz se a mensagem é sobre ele. */
+        opcoes?: { semAtalhos?: boolean; objetivoParado?: string },
     ): Promise<GoalClassification> {
         const startMs = Date.now();
         let usedLLM = false;
@@ -354,7 +369,8 @@ Regras:
         // `semAtalhos`: a pergunta só o modelo responde (ex.: se a resposta responde ao esclarecimento pendente). Os atalhos
         // por palavra-chave não dão esse veredito — validação real (30/10/2026): a mensagem combinada caiu no atalho
         // positivo e o veredito nunca veio.
-        const quick = opcoes?.semAtalhos ? null : this.quickClassify(message);
+        const semAtalhos = opcoes?.semAtalhos || !!opcoes?.objetivoParado;
+        const quick = semAtalhos ? null : this.quickClassify(message);
 
         if (quick === true) {
             log.debug(`[GoalExtractor] quick=goal message="${message.slice(0, 60)}"`);
@@ -371,7 +387,7 @@ Regras:
             result = { isGoal: false, confidence: GOAL_LIMITS.QUICK_CLASSIFY_THRESHOLD, reason: 'heuristic_negative' };
         } else {
             // Tool-specific shortcut: frases com tool dedicada nunca precisam de clarificação
-            const isUnambiguousTool = !opcoes?.semAtalhos && UNAMBIGUOUS_TOOL_PATTERNS.some(p => p.test(message.trim()));
+            const isUnambiguousTool = !semAtalhos && UNAMBIGUOUS_TOOL_PATTERNS.some(p => p.test(message.trim()));
             if (isUnambiguousTool) {
                 log.info(`[GoalExtractor] unambiguous_tool_match — skipping LLM classify for "${message.slice(0, 60)}"`);
                 result = {
@@ -388,7 +404,7 @@ Regras:
                 // Inconclusivo — classificação via LLM com contexto recente da conversa
                 usedLLM = true;
                 log.debug(`[GoalExtractor] inconclusive, calling LLM for "${message.slice(0, 60)}"`);
-                result = await this.llmClassify(message, context, recentMessages);
+                result = await this.llmClassify(message, context, recentMessages, opcoes?.objetivoParado);
             }
         }
 

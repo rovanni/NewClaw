@@ -209,11 +209,11 @@ endpoint do painel (`/api/chat/auth-decision`), só para chamadas ao servidor fa
 
 ## Emenda de 24/12/2026 — retomar o objetivo que venceu à espera
 
-Status: **aceita** (24/12/2026), ainda não implementada. A operadora escolheu a opção (a) nas seis decisões, D5 a D10. Revê a D4: o prazo continua encerrando a espera, mas o trabalho feito deixa de se perder.
+Status: **aceita** (24/12/2026) e implementada (25/12/2026, `S567`); falta a rodada com modelo real. A operadora escolheu a opção (a) nas seis decisões, D5 a D10. Revê a D4: o prazo continua encerrando a espera, mas o trabalho feito deixa de se perder.
 
 Relacionadas: ADR-005 (§8, §9 e §11), ADR-027, ADR-050, ADR-060 (B2), ADR-061.
 
-### O que acontece hoje (medido em banco em memória, com o orquestrador, o laço e o planejador reais)
+### O que acontecia (medido em banco em memória, com o orquestrador, o laço e o planejador reais)
 
 Objetivo de três etapas: consultar, registrar e publicar. As duas primeiras ficam prontas e a terceira espera aprovação, em modo SAFE.
 O modelo é falso e devolve sempre o mesmo plano.
@@ -286,7 +286,8 @@ encontrei um padrão publicado para a aprovação que vence e precisa ser pedida
    - `continuar_com_mudanca`, ou a resposta à pergunta: `retomarComResposta`, que replaneja no mesmo objetivo.
    - `continuar` sem responder à pergunta: a pergunta é feita de novo.
 4. **Ação aprovada.** Quando a pessoa aprova, o objetivo registra que a ação começou e deixa de contar como parado, então não vence com ela
-   rodando. Se o resultado não chegou, a etapa recebe o fato: "começou às …, sem resultado; confira antes de repetir".
+   rodando. Se o resultado não chegou, a etapa recebe o fato: "começou às …, sem resultado; confira antes de repetir". O pedido de
+   aprovação novo traz o mesmo aviso. Num modo que não pede aprovação, a etapa de ferramenta pergunta à pessoa antes de repetir.
 5. **Valor sigiloso.** Se a etapa por fazer traz a marca de valor não guardado, o objetivo pergunta o valor antes de rodar.
 6. **Resultado vencido.** É informado como vencido (ADR-061), e a etapa recebe há quanto tempo o objetivo parou.
 
@@ -297,6 +298,6 @@ encontrei um padrão publicado para a aprovação que vence e precisa ser pedida
 - O aviso da D8 usa um temporizador do processo: um reinício o perde, mas não perde a retomada.
 - O estado do mundo pode ter mudado durante a pausa. O agente recebe o tempo parado como fato e decide o que conferir.
 
-**Validação planejada.** `S567`, que deve reprovar o código atual em cada caso da tabela e provar que cancelado, recusado e substituído não
-voltam, que a aprovação antiga não vale e que uma mensagem sobre outro assunto segue como nova. Depois, rodada com modelo local em
+**Validação.** `S567`: reprova o código anterior em cada caso da tabela e prova que cancelado, recusado e substituído não
+voltam, que a aprovação antiga não vale e que uma mensagem sobre outro assunto segue como nova. Falta a rodada com modelo local em
 instância isolada.

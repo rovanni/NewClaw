@@ -46,7 +46,7 @@ async function main(): Promise<void> {
         const src = fs.readFileSync(path.join(__dirname, '..', '..', 'core', 'AgentController.ts'), 'utf-8');
         const i = src.indexOf('private createWorkflowCallback(');
         const corpo = src.slice(i, src.indexOf('private registerSkills(', i));
-        const resume = corpo.indexOf('this.workflowEngine.resume(');
+        const resume = corpo.indexOf('await resolverPedido(this.workflowEngine,');
         const esquece = corpo.indexOf('this.agentLoop.esquecerAutorizacao(txnId)');
         const ramoGoal = corpo.indexOf('const pendingGoal =');
         assert(i > 0 && resume > 0 && ramoGoal > 0, 'o callback existe com o resume e o ramo do objetivo');
