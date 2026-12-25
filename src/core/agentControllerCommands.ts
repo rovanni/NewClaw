@@ -35,7 +35,7 @@ export function registerCommands(
             // clique em "Parar" logo depois do pedido caía num vazio (10/10/2026) e o pedido seguia.
             agentLoop.cancel(msg.userId);
             const cancelado = goalOrchestrator.cancelarTurno(msg.channel, msg.userId);
-            return cancelado.turno || cancelado.goal ? '⏹ Operação cancelada.' : '⏹ Nada em andamento para cancelar.';
+            return cancelado.turno || cancelado.goal || cancelado.pedidos ? '⏹ Operação cancelada.' : '⏹ Nada em andamento para cancelar.';
         });
     }
 

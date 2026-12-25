@@ -28,11 +28,9 @@ export const GOAL_LIMITS = {
     /**
      * ADR-027: quanto tempo um goal PARADO À ESPERA (autorização, esclarecimento, resto de uma execução interrompida) fica
      * aberto. NÃO é limite de trabalho: um goal em execução não vence nunca (GoalStore.expireStale pula os que estão
-     * executando). Padrão 30 min; configurável (LIMITE_DO_OBJETIVO_MIN). Lido a cada uso (o .env pode chegar depois).
+     * executando). É também a validade do pedido de aprovação (ADR-005 §11). Padrão 30 min; configurável (LIMITE_DO_OBJETIVO_MIN). Lido a cada uso (o .env pode chegar depois).
      */
     get MAX_GOAL_TTL_MS(): number { return minutosDoAmbiente('LIMITE_DO_OBJETIVO_MIN', 30) * 60 * 1000; },
-    /** Auth pendente expira em 5 minutos (alinhado com WorkflowEngine) */
-    MAX_GOAL_AUTH_TTL_MS: 5 * 60 * 1000,
 
     // ── Token budget por ciclo ───────────────────────────────────────────────
     MAX_TOKENS_PER_PLAN: 2000,

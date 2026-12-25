@@ -37,7 +37,7 @@ a segunda agiu 77 vezes.
 - **Provedor sem streaming** (o servidor compatível com OpenAI do modelo local; provedores nativos): não há sinal de
   progresso — "pensando" e "travado" são indistinguíveis enquanto duram. Ali o prazo pelo trabalho medido (ADR-024)
   continua. É a exceção declarada; sai quando o `OpenAIProvider` tiver streaming (já pedido na ADR-024/025).
-- **Esperas pelo usuário** (aprovação de ação perigosa, 5 min; esclarecimento, 10 min; goal parado à espera) não são
+- **Esperas pelo usuário** (aprovação de ação perigosa, 5 min — desde 24/12/2026 o prazo do goal parado, ADR-005 §11; esclarecimento, 10 min; goal parado à espera) não são
   trabalho do sistema: continuam com prazo. A limpeza de goals vencidos passa a valer **só** para goal que não está
   executando.
 - **Chamadas de rede das ferramentas** (busca, clima, página, Kokoro, embeddings) têm prazos próprios de conexão. Elas não

@@ -54,7 +54,7 @@ import { comecoEFim, limiteComum } from '../shared/orcamentoDeTexto';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
 import type { WorkflowEngine } from './WorkflowEngine';
-import type { ContinuationContext, WorkflowStepResult, AuthDecision } from './WorkflowTypes';
+import { MENSAGEM_PEDIDO_FECHADO, soRespondeAoPedido, type ContinuationContext, type WorkflowStepResult, type AuthDecision } from './WorkflowTypes';
 
 import {
     ToolResult, ToolExecutor, LoopMetrics, ChannelContext,
@@ -4542,6 +4542,11 @@ export class AgentLoop {
                     if (wfResult) {
                         move('FINAL_READY', { decision, txnId: pending.txnId });
                         return { action: 'earlyReturn', result: await this.resumeFromWorkflow(conversationId, wfResult) };
+                    }
+                    this.esquecerAutorizacao(pending.txnId);
+                    if (soRespondeAoPedido(trimmed)) {
+                        move('FINAL_READY', { decision, txnId: pending.txnId });
+                        return { action: 'earlyReturn', result: MENSAGEM_PEDIDO_FECHADO };
                     }
                 }
             }

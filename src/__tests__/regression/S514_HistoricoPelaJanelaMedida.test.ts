@@ -128,6 +128,31 @@ console.log('\n=== S514-3 — a mesma conversa, janela grande: não compacta ant
     db.close();
 }
 
+console.log('\n=== S514-3b — o pedido do turno chega uma vez só ao modelo (24/12/2026: já gravado na conversa, ia também no histórico) ===');
+{
+    const { sm, sc, db, key } = novaSessao('uma-vez');
+    const t = await sm.getOrCreateSession(key);
+    const enviadas = async (atual: Parameters<typeof sc.buildLLMMessages>[2]) => {
+        await t.flush();
+        const { messages } = await sc.buildLLMMessages(key, 'PROMPT', atual, undefined, undefined, undefined, janela(200000));
+        return messages.filter(m => m.role !== 'system').map(m => `${m.role}:${m.content}`);
+    };
+    await sm.recordUserMessage(key, 'rode o teste');
+    const primeira = await enviadas('rode o teste');
+    assert(JSON.stringify(primeira) === '["user:rode o teste"]', 'primeiro turno: só o pedido, uma vez', primeira);
+    await sm.recordAssistantMessage(key, 'rodei');
+    await sm.recordUserMessage(key, 'rode o teste');
+    const repetida = await enviadas('rode o teste');
+    assert(JSON.stringify(repetida) === '["user:rode o teste","assistant:rodei","user:rode o teste"]', 'a pessoa repetiu o pedido: o anterior continua no histórico', repetida);
+    const etapa = await enviadas('etapa 1 do plano');
+    assert(etapa.length === 4 && etapa[2] === 'user:rode o teste' && etapa[3] === 'user:etapa 1 do plano', 'etapa de objetivo: o pedido da pessoa continua no histórico', etapa);
+    await sm.recordAssistantMessage(key, 'pronto');
+    const semGravar = await enviadas('pronto');
+    assert(semGravar.length === 5 && semGravar[3] === 'assistant:pronto', 'só a mensagem da pessoa sai: a resposta de mesmo texto fica', semGravar);
+    await sm.closeSession(key);
+    db.close();
+}
+
 console.log('\n=== S514-4 — o resumo falhou: nada é descartado, o corte é declarado e a próxima mensagem tenta de novo ===');
 {
     const { sm, sc, db, key } = novaSessao('falha');

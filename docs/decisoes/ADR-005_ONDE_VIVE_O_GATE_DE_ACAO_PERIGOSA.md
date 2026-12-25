@@ -301,3 +301,76 @@ não recusou nenhuma vez, então o defeito não teve como aparecer. A versão no
 teria deixado) e a anterior com 0 (o valor gravado). Quem prova a diferença entre as versões é o `S558`.
 
 **Cobertura:** `S558` (13 asserções; 13 mutações, todas reprovadas pelo teste).
+
+## 11. Emenda de 24/12/2026 — quanto vale um pedido de aprovação
+
+**Achado.** Quando um objetivo que esperava aprovação era encerrado, o pedido continuava em `workflow_transactions`. A pessoa lia
+"foi cancelada", e o botão antigo ainda executava a ação, por até 30 dias. O painel seguia mostrando o cartão. Reproduzido com o
+callback real do botão. A mesma investigação achou mais dois casos:
+
+- botão e "sim" escrito ao mesmo tempo executavam a ação duas vezes: o texto não passa pela fila do botão, e
+  `WorkflowEngine.resume` não conferia se o pedido ainda estava pendente;
+- se o processo caísse no meio da ação, o botão a executava de novo depois do reinício.
+
+**Decisão da operadora.** Revoga "autorização não expira", de 23/05/2026.
+
+| Situação | Regra |
+|---|---|
+| Objetivo encerrado (pedido novo, cancelamento, falha, prazo, reinício) | O pedido é apagado junto. `/cancelar` também cancela o pedido feito fora de um objetivo |
+| Prazo | O mesmo da espera do objetivo: `LIMITE_DO_OBJETIVO_MIN`, 30 minutos por padrão, contados da criação do pedido. Vale também fora de um objetivo |
+| Duas respostas ao mesmo pedido | Uma só vence. A outra não executa nada |
+| Queda durante a ação | O pedido já foi usado. Para tentar de novo é preciso outro pedido |
+
+**Como.** `resume` toma o pedido com um único `UPDATE`, que só muda a linha se ela está pendente e no prazo, e segue apenas se
+mudou. A ação começa logo depois, sem espera no meio, por isso não há segunda conferência. O prazo fica no pedido porque o
+objetivo vencido só é encerrado quando chega alguma mensagem: sem ela, o clique tardio ainda encontrava o objetivo à espera.
+
+**Alternativas descartadas.**
+
+- *Estados `EXPIRED`, `CANCELLED` e `SUPERSEDED`:* a hora de vencimento já está na linha, e a limpeza periódica apaga o vencido. O
+  custo de não os ter é que o botão antigo não diz qual dos motivos o fechou.
+- *Número de geração da execução, como no Hermes Agent:* cada pedido já nasce com outro ID.
+- *Passar o texto pela fila do botão:* não resolveria a queda no meio da ação.
+
+**Consequências.**
+
+- O prazo limita o início da ação, não a duração: a que começou a tempo termina.
+- A aprovação é de uso único; a ação, não. Se ela falhar, o agente pode propor outra, com novo pedido.
+- O aviso do botão antigo fala só daquela resposta ("não executou nada"): depois de uma queda, a ação pode ter rodado em parte.
+- Um "sim" de até duas palavras recebe o mesmo aviso. Uma mensagem maior que começa igual ("faz um resumo…") segue como nova.
+- Um "não" ou "cancela" escrito enquanto a ação aprovada roda encerra o objetivo. A ação em curso pode terminar; o resto não é feito.
+- Se outra mensagem já encerrou o objetivo vencido, um "sim" posterior é uma mensagem comum: não há mais pedido a que responder.
+- Pedidos gravados com validade de 30 dias passam ao prazo atual na primeira partida.
+
+**Cobertura:** `S565` (60 asserções; 29 mutações, todas reprovadas pelo teste).
+
+## 12. Emenda de 24/12/2026 — o que conta como comando de leitura
+
+**Achado.** No teste real da §11, em modo SAFE, `echo clique >> conta.txt` gravou o arquivo sem pedir aprovação. `isReadOnlyExecCommand`
+olhava só a primeira palavra de cada trecho separado por `&&` e `;`, e só via gravação em caminho começado por `/`. Nos comandos já
+usados nas duas instalações passavam do mesmo jeito `find … -exec sed -i`, `marp --version || npm install -g …`, `cat $(…)` e
+`node script.js`. Outro trecho do mesmo arquivo já registrava a falha e a contornava só para a sua pergunta (`podeMudarOAmbiente`).
+
+**Regra.** Comando de leitura é aquele em que tudo é leitura:
+
+- cada pedaço, separado por `;`, `|`, `&` ou quebra de linha, começa com um comando de leitura;
+- nada vai para arquivo (`2>&1`, `/dev/null`, `nul` e `$null` não são arquivo);
+- não há comando dentro do comando (`$( )`, crase, `( )`, `{ }`);
+- `find`, `file`, `sort`, `date`, `env`, `command`, `hostname`, `uniq` e `npm` dependem dos argumentos;
+- `node` e `npx` rodam código e saíram da lista. A consulta de versão ou de ajuda de qualquer programa continua livre, menos depois
+  de um `|`: `cat x.sh | bash -v` roda o script;
+- `./ls` é um arquivo qualquer com nome conhecido: caminho completo só vale nas pastas do sistema.
+
+O operador entre aspas é texto (`grep "a|b"`), conforme o shell em que o comando roda. Quando não dá para saber onde a aspa fecha,
+o comando pede autorização. `podeMudarOAmbiente` passou a usar a mesma regra, e as três expressões que ela tinha à parte saíram.
+
+**Medido** nos 2.009 usos de comando guardados nas duas instalações: os que rodavam sem pedir caem de 855 para 734. Conferidos um a
+um, os que passam a pedir gravam, instalam, rodam código ou têm comando dentro do comando, como `echo "$(date)"`, que só lê.
+
+**Consequências.**
+
+- Só muda o modo SAFE. DEVELOPER e GOD seguem sem pedir.
+- O avaliador que confere a saída de um comando que age passa a ver também estes. Os de leitura continuam fora.
+- `marp` continua na lista, como decidido em 23/05/2026, embora grave o arquivo convertido.
+
+**Cobertura:** `S188` (52 mutações, todas reprovadas pelo teste) e `S555`.
