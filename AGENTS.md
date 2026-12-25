@@ -1,6 +1,7 @@
 @docs/DIRETRIZ_ARQUITETURA_2026-07-13.md
 @docs/ARCHITECTURE.md
 @docs/ARCHITECTURE/REUTILIZACAO_ANTES_DA_CRIACAO.md
+@docs/ARCHITECTURE/TRATAMENTO_DE_DEFEITOS.md
 
 # Instruções adicionais para o trabalho neste projeto
 
@@ -16,10 +17,10 @@
 
 6. **Verificar regressões e o fluxo completo de navegação.** Após cada modificação, verifique as regressões pertinentes e percorra a navegação como uma pessoa usuária iniciante, seguindo o fluxo completo desde o início até o resultado, sem pular etapas. Informe o que foi verificado e quaisquer limitações do ambiente. Não afirme que verificações foram feitas se não foram executadas.
 
-    A suíte de regressão completa leva mais de meia hora; por isso, duas etapas:
+    A suíte de regressão completa leva mais de meia hora; por isso:
 
     - **Durante o trabalho:** `npm run test:regression:afetados` — roda só os testes afetados pelas mudanças desde que a branch saiu de `origin/main` (commits, alterações não commitadas e arquivos novos). A seleção é conservadora e mostra o motivo de cada teste escolhido (ver `docs/testes/TESTES_AFETADOS.md`).
-    - **Ao terminar, antes de enviar ao GitHub (push ou PR):** a suíte completa, `npm run test:regression`. O resultado dos afetados nunca substitui a completa nem pode ser relatado como "suíte verde" — o relatório diz `modo: "afetados"`. O CI também roda a completa em todo push e PR.
+    - **Suíte completa (`npm run test:regression`):** roda no CI a cada push no `main`, logo depois do merge; em todo PR o CI roda os afetados, em Windows e Ubuntu (decisão da operadora, 30/10/2026). Confira o resultado do `main` depois do merge. O resultado dos afetados nunca pode ser relatado como "suíte verde" — o relatório diz `modo: "afetados"`.
     - **Sempre que fizer uma correção, utilizar as skills de validação pertinentes** antes de declarar concluído ou enviar ao GitHub:
       - **Revisão do diff (`/review` / `/code-review`):** aplicar o checklist de revisão pré-landing (duas passadas + *Fix-First*) sobre o diff completo para capturar regressões sutis, casos de borda e desvios de contrato.
       - **Validação em instância isolada real (`verify` — `.agents/skills/verify/SKILL.md` / `.claude/skills/verify/SKILL.md`):** subir instância isolada com LLM, banco, workspace e porta separados conforme a Etapa 4 da Validação Progressiva (`docs/DIRETRIZ_ARQUITETURA_2026-07-13.md`).
@@ -38,7 +39,7 @@
     2. Trate as sprints como etapas da mesma campanha, não como investigações independentes nem checkpoints de aprovação.
     3. Incorpore novas descobertas relacionadas ao problema original à sprint adequada ou a uma nova sprint da mesma campanha; não inicie outra campanha para fragmentar o mesmo problema.
     4. Execute todas as sprints aplicáveis sem pedir confirmação entre elas e apresente uma única conclusão consolidada ao final.
-    5. Registre problemas que não pertençam ao problema original como **fora do escopo**, sem desviar a campanha.
+    5. Registre problemas que não pertençam ao problema original como **fora do escopo**, sem desviar a campanha, e dê destino a cada um (Regra 13).
     6. Não tome decisões arquiteturais sem evidências. Se uma decisão depender do julgamento do usuário, conclua as análises possíveis, registre evidências, alternativas e riscos, marque-a como **pendente** e apresente-a na conclusão consolidada.
 
     O objetivo é investigar profundamente o problema inteiro, organizar e executar o trabalho em etapas internas sem fragmentar a campanha nem substituir decisões desconhecidas por hipóteses, e entregar uma única conclusão consolidada.
@@ -61,3 +62,5 @@
     - **Registro da decisão:** Toda decisão de alteração relevante deve registrar o problema, as soluções existentes investigadas, as alternativas consideradas, a justificativa da escolha e as evidências.
 
     *Princípio:* Investigue antes de criar. Reutilize antes de duplicar. Adapte antes de substituir. Demonstre antes de declarar superioridade. Documente para que o próximo agente não precise começar do zero.
+
+13. **Tratar todo defeito encontrado.** Siga a diretriz **Tratamento de Defeitos** (`docs/ARCHITECTURE/TRATAMENTO_DE_DEFEITOS.md`): todo defeito é investigado, de qualquer gravidade; a causa raiz é corrigida na origem; adiar exige motivo técnico e plano; teste ignorado, falha ou cenário não executado nunca é relatado como aprovado.
