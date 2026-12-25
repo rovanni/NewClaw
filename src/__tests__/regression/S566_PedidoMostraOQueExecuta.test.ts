@@ -203,11 +203,6 @@ async function main(): Promise<void> {
         const r = await rodar([LER, PASSO('exec_command', { command: 'python publicar.py "{{step_1.output}}"' })]);
         assert(!!r.pedidos[0] && !r.pedidos[0].texto.includes('Senha-Falsa-88') && /1 credencial\(is\) não aparece/.test(r.pedidos[0].texto), 'credencial de outro passo não vai para a conversa, e o pedido diz isso', r.pedidos[0]?.texto);
         assert(recebidos.some(x => String(x.args.command).includes('Senha-Falsa-88')), 'a ação aprovada recebe o valor', recebidos);
-        const engine = new WorkflowEngine(new Database(':memory:'));
-        const ctx = { workflow: 'goal_step', step: 'exec_command', userGoal: 'x' } as any;
-        const com = engine.createTransaction('c', 'exec_command', { command: 'python p.py "DB_PASSWORD=Senha-Falsa-88"' }, ctx);
-        const sem = engine.createTransaction('c', 'exec_command', { command: 'python p.py' }, ctx);
-        assert(engine.descartarSigiloso(com.id) && !engine.getTransaction(com.id) && !engine.descartarSigiloso(sem.id) && !!engine.getTransaction(sem.id), 'objetivo que termina sem a decisão não deixa a credencial no banco');
     }
 
     console.log('\n=== S566-2 — passo que o esquema recusa: não incomoda a pessoa ===');

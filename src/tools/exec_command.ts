@@ -152,10 +152,54 @@ const POSIX_ONLY_NO_WIN_EQUIVALENT = new Set([
 // x.pptx && ls -lh x.pptx" tem 'ls' no segundo segmento, não no primeiro.
 const COMMAND_SEPARATOR = /&&|\|\||;|\|/;
 
+/** Descarte de saída e junção de fluxos: os únicos redirecionamentos que não gravam arquivo. */
+const REDIRECIONAMENTO_SEM_ARQUIVO = /(?:\d|&|\*)?>>?\s*(?:&\d|\/dev\/null|\$null|nul)(?=$|[\s;|&])/gi;
+
+/** Crase, `$( )`, `<( )` e os `( )` e `{ }` do PowerShell rodam outro comando dentro dos argumentos. `\(` do `find` e `${VAR}` não. */
+const COMANDO_DENTRO_DO_COMANDO = /`|(?<!\\)\(|(?<!\$)\{/;
+
+/** Onde não dá para saber, sem ser o próprio shell, em que ponto uma aspa abre ou fecha. */
+const ASPAS_INCERTAS = /\\["']|`|<#|[\u2018-\u201E]|[\r\n]/;
+
+/**
+ * O `|` de `grep "a|b"` é texto, não operador: some daqui. Aspas simples não valem no `cmd` (`echo 'a & del x'` apaga), o shell do
+ * Windows quando a chamada não declara outro nem o comando vai para o PowerShell. Na dúvida nada some, e o operador pede autorização.
+ */
+function semOperadorEntreAspas(cmd: string, shell: unknown): string {
+    const declarado = typeof shell === 'string' ? shell.trim().toLowerCase() : '';   // a mesma leitura de `execute`
+    const noCmd = declarado ? declarado === 'cmd' : process.platform === 'win32' && !needsPowerShellWrap(cmd);
+    if (ASPAS_INCERTAS.test(cmd) || (noCmd && cmd.includes('^'))) return cmd;
+    return cmd.replace(noCmd ? /"[^"]*"/g : /"[^"]*"|'[^']*'/g, t => (t[0] === '"' && t.includes('$(') ? t : t.replace(/[|&;<>(){}]/g, '_')));
+}
+
+const NOME_SO_LEITURA = new Set([
+    'ls', 'dir', 'cat', 'pwd', 'echo', 'which', 'type',
+    // Equivalentes Windows de `which` — mesma natureza (resolvem caminho de comando, não
+    // mudam nada). Sem eles, o MESMO comando de leitura exigia autorização no Windows e não
+    // no Linux: comportamento dependente de sistema operacional num projeto que roda nos
+    // três. Achado ao mapear os despachantes de tool (05/08/2026).
+    'where', 'where.exe', 'get-command',
+    'head', 'tail', 'grep', 'findstr', 'wc', 'cut', 'tr', 'stat',
+    'printenv', 'df', 'du', 'ps', 'uname',
+    'id', 'whoami', 'uptime', 'lsb_release', 'readlink',
+    'marp',  // conversor de formato, não destrutivo
+]);
+
+/** Só leem com parte dos argumentos: os outros apagam, gravam, mudam o sistema ou rodam outro programa. */
+const SO_LEITURA_CONFORME_OS_ARGUMENTOS: Record<string, RegExp> = {
+    find: /^(?!.*\W-(?:delete|exec|ok|fprint|fls))/s,
+    file: /^(?!.*\W-(?:\w*C|-comp))/s,
+    sort: /^(?!.*(?:\W-\S*o|\s\/o))/is,
+    uniq: /^(?:\s+-\S+)*$/,
+    command: /^\s+-[vV]\s/,
+    env: /^$/,
+    hostname: /^(?:\s+-[sfdiIA])?$/,
+    date: /^(?!.*\s-\S*s)(?:\s+(?:-u|\/t))*(?:\s+\+.*)?$/i,
+    npm: /^\s+(?:ls|list|view|outdated|root|prefix)(?:\s|$)/,
+};
+
 /**
  * Invocações de `exec_command` que são leitura-apenas e podem rodar sem autorização humana.
- * Script multi-linha, padrão destrutivo, escrita em arquivo ou pipe para comando destrutivo
- * sempre exigem autorização.
  *
  * Morava como método privado do `AgentLoop` (ADR-005). Foi movido para cá porque este módulo já
  * é o dono da semântica de comando — e porque, enquanto vivia dentro de um dos caminhos de
@@ -165,57 +209,38 @@ const COMMAND_SEPARATOR = /&&|\|\||;|\|/;
  *
  * Análise estrutural do comando — nunca texto de interface nem mensagem traduzida — então vale
  * igual em Windows, Linux e macOS e em qualquer idioma da interface.
+ *
+ * Todo pedaço do comando precisa ser de leitura, e nada pode ir para arquivo (ADR-005 §12).
  */
 export function isReadOnlyExecCommand(toolName: string, args: Record<string, unknown>): boolean {
     if (toolName !== 'exec_command') return false;
     const cmd = String(args.command || '').trim();
 
     // Script multi-linha (mais de 3 linhas não vazias) sempre exige autorização
-    const nonEmptyLines = cmd.split('\n').filter(l => l.trim().length > 0);
-    if (nonEmptyLines.length > 3) return false;
+    if (cmd.split('\n').filter(l => l.trim().length > 0).length > 3) return false;
 
-    // Padrões destrutivos sempre exigem autorização
-    if (/\brm\s+-r|\brm\s+--?\w*r|\bmkfs\b|drop\s+table|truncate\s+table/i.test(cmd)) return false;
+    const semDescarte = semOperadorEntreAspas(cmd, args.shell).replace(REDIRECIONAMENTO_SEM_ARQUIVO, ' ');
+    if (semDescarte.includes('>') || COMANDO_DENTRO_DO_COMANDO.test(semDescarte)) return false;
 
-    // Escrita em arquivo sempre exige autorização — ignora redirecionamentos para /dev/null
-    const cmdWithoutNullRedirects = cmd.replace(/\d*>>?\/dev\/null/g, '');
-    if (/(?<![0-9a-z&|])>>?\s*\/(?!dev\/null)/i.test(cmdWithoutNullRedirects)) return false;
+    const pedacos = semDescarte.replace(/\|[&\s]+/g, '|').split(/\|\||[;&\r\n]+/)
+        .flatMap(s => s.split('|').map((p, i) => ({ texto: p.trim(), recebeDeOutro: i > 0 })))
+        .filter(p => p.texto && !/^cd(\s|$)/i.test(p.texto));
+    return pedacos.length > 0 && pedacos.every(p => soLeitura(p.texto, p.recebeDeOutro));   // `cd` puro não entrega leitura nenhuma
+}
 
-    // Pipe para comando destrutivo sempre exige autorização
-    if (/\|\s*(rm|dd|mkfs|shred)\b/.test(cmd)) return false;
-
-    // Checagem de versão/ajuda é leitura-apenas, seja qual for o binário
-    if (/^\S+\s+(--version|-v|-V|--help|-h)$/.test(cmd)) return true;
-
-    const SAFE_COMMANDS = new Set([
-        'ls', 'cat', 'find', 'pwd', 'echo', 'which', 'command', 'type',
-        // Equivalentes Windows de `which` — mesma natureza (resolvem caminho de comando, não
-        // mudam nada). Sem eles, o MESMO comando de leitura exigia autorização no Windows e não
-        // no Linux: comportamento dependente de sistema operacional num projeto que roda nos
-        // três. Achado ao mapear os despachantes de tool (05/08/2026).
-        'where', 'where.exe', 'get-command',
-        'head', 'tail', 'grep', 'wc', 'stat', 'file', 'node', 'npm', 'npx',
-        'env', 'printenv', 'df', 'du', 'ps', 'uname', 'hostname',
-        'id', 'whoami', 'date', 'uptime', 'lsb_release', 'readlink',
-        'marp',  // conversor de formato, não destrutivo
-    ]);
-
-    // Separa em sub-comandos por && ou ; e ignora os `cd /caminho`: `cd /dir && ls` é seguro se
-    // todas as partes que não são `cd` forem seguras.
-    const subCmds = cmd.split(/&&|;/).map(s => s.trim()).filter(Boolean);
-    const nonCdSubCmds = subCmds.filter(s => !/^cd(\s|$)/.test(s));
-    if (nonCdSubCmds.length === 0) return false; // `cd` puro não entrega leitura nenhuma
-    return nonCdSubCmds.every(sub => {
-        const word = sub.split(/[\s;|&]/)[0].replace(/^\.\//, '');
-        // Também confere o basename, para invocação por caminho completo (/usr/local/bin/marp)
-        const basename = word.includes('/') ? word.split('/').pop()! : word;
-        if (SAFE_COMMANDS.has(word) || SAFE_COMMANDS.has(basename)) return true;
-        // Cmdlet do PowerShell (Verbo-Substantivo) é case-insensitive POR DEFINIÇÃO — `Get-Command`
-        // e `get-command` são o mesmo comando. A comparação continua exata para o resto: em
-        // Linux/macOS `LS` não é `ls`, e afrouxar isso para todos abriria a lista sem necessidade.
-        if (POWERSHELL_CMDLET_PATTERN.test(basename)) return SAFE_COMMANDS.has(basename.toLowerCase());
-        return false;
-    });
+function soLeitura(pedaco: string, recebeDeOutro: boolean): boolean {
+    // Checagem de versão/ajuda é leitura-apenas, seja qual for o binário. Depois de um `|`, não: `cat x.sh | bash -v` roda o script.
+    if (!recebeDeOutro && /^\S+\s+(--version|-v|-V|--help|-h)$/.test(pedaco)) return true;
+    const palavra = pedaco.split(/\s/, 1)[0];
+    const argumentos = pedaco.slice(palavra.length).replace(/["'\\]/g, '').trimEnd();   // `find . "-delete"` também apaga
+    // Caminho completo só vale nas pastas do sistema (/usr/local/bin/marp): `./ls` é um arquivo qualquer com nome conhecido.
+    const basename = palavra.replace(/^\/(?:usr\/)?(?:local\/)?bin\//, '');
+    // Cmdlet do PowerShell (Verbo-Substantivo) é case-insensitive POR DEFINIÇÃO — `Get-Command`
+    // e `get-command` são o mesmo comando. A comparação continua exata para o resto: em
+    // Linux/macOS `LS` não é `ls`, e afrouxar isso para todos abriria a lista sem necessidade.
+    const nome = POWERSHELL_CMDLET_PATTERN.test(basename) ? basename.toLowerCase() : basename;
+    if (NOME_SO_LEITURA.has(nome)) return true;
+    return Object.prototype.hasOwnProperty.call(SO_LEITURA_CONFORME_OS_ARGUMENTOS, nome) && SO_LEITURA_CONFORME_OS_ARGUMENTOS[nome].test(argumentos);
 }
 
 /** Procuram texto ou arquivos. grep, rg e findstr saem com código 1 quando nada foi encontrado. */
@@ -253,28 +278,19 @@ export function comoOFindstrProcurou(command: string): string {
     return notas.join('\n');
 }
 
-/** Roda código ou grava (`npm install`, `cat x | python y.py`): `isReadOnlyExecCommand` aceita sem autorização — só olha a 1ª palavra. */
-const RODA_CODIGO = /(?:^|&&|[;|])\s*(?:\S*[\\/])?(?:node|npm|npx|python3?|pip3?|bash|sh|tee|xargs|sudo|env(?=\s+[^\s|;&]))(?:\.exe|\.cmd)?(?=\s|$)(?!\s+(?:--version|-v)\s*(?:$|[&|;]))/i;
-/** `find` que apaga ou roda outro comando em cada arquivo achado. */
-const FIND_QUE_AGE = /(?:^|&&|[;|])\s*(?:\S*\/)?find\s[^|;]*\s-(?:delete|exec|execdir|ok|okdir|fprint\w*)\b/i;
-/** Redirecionamento para arquivo; `2>&1`, `/dev/null` e `NUL` não gravam nada. */
-const GRAVA_EM_ARQUIVO = />(?!\s*(?:&|\/dev\/null\b|nul\b))/i;
-
 /** Ferramenta que, dando certo, muda arquivos com certeza (grava ou move) — não só "pode ter mudado". */
 export const mudaArquivos = (toolName: string): boolean => toolName === 'write' || toolName === 'edit' || toolName === 'organize_workspace';
 
 /**
  * Esta chamada, dando certo, pode mudar o que um comando repetido depois dela vai encontrar (arquivo, dependência, serviço)?
- * Pergunta diferente da autorização: `npm install` roda sem pedir e muda o ambiente. Na dúvida sobre um comando, responde que
- * sim — "nada mudou" seria afirmar o que não se observou. Memória e agenda não entram: não mudam o que um comando encontra.
+ * Um comando que não é só de leitura pode: na dúvida a resposta é sim, porque "nada mudou" seria afirmar o que não se observou.
+ * Memória e agenda não entram: não mudam o que um comando encontra.
  */
 export function podeMudarOAmbiente(toolName: string, args: Record<string, unknown>): boolean {
     if (mudaArquivos(toolName)) return true;
     if (toolName === 'api_request') return !/^(GET|HEAD)?$/i.test(String(args.method ?? '').trim());
     if (toolName !== 'exec_command' && toolName !== 'ssh_exec') return false;
-    const comando = String(args.command ?? '').trim();
-    return !isReadOnlyExecCommand('exec_command', { command: comando }) || RODA_CODIGO.test(comando) || FIND_QUE_AGE.test(comando)
-        || GRAVA_EM_ARQUIVO.test(comando.replace(/\d*>+\s*(?:&\d|\/dev\/null\b|nul\b)/gi, ''));
+    return !isReadOnlyExecCommand('exec_command', args);
 }
 
 export function needsPowerShellWrap(command: string): boolean {

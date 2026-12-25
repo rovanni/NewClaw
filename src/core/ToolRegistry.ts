@@ -440,7 +440,7 @@ export class ToolRegistryClass {
      * estrutural do comando e a declaração da própria tool de que a chamada apaga dado do
      * usuário (ADR-028) — nunca por texto de interface ou mensagem traduzida.
      *
-     * Chamada que o esquema recusa não pede (ADR-005 §11): ela não vai rodar, e o clique da pessoa seria por nada. `false`
+     * Chamada que o esquema recusa não pede (ADR-005 §13): ela não vai rodar, e o clique da pessoa seria por nada. `false`
      * aqui não é licença para executar: todo despacho confere o esquema antes de `tool.execute()` e devolve o motivo.
      */
     requiresAuthorization(name: string, args: Record<string, unknown>): boolean {

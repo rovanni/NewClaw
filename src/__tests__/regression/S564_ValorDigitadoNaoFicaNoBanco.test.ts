@@ -156,7 +156,7 @@ async function rodar(plano: any[], opcoes: { modo?: OperationalMode; modelo?: Mo
     loop.setWorkflowEngine(engine);
     (loop as any).sessionManager = sessoes;
     // A mesma ligação da produção: quem junta o objetivo e o pedido de aprovação é o GoalOrchestrator.
-    GoalOrchestrator.prototype.setWorkflowEngine.call({ executionLoop: loop, goalStore, agentLoop: agente } as any, engine);
+    Object.assign(Object.create(GoalOrchestrator.prototype), { executionLoop: loop, goalStore, agentLoop: agente }).setWorkflowEngine(engine);
 
     const goal = makeGoal(goalStore, structuredClone(plano), { userIntent: 'Entre no site de exemplo com a minha senha', objective: 'Entrar no site de exemplo' } as any);
     const r: Rodada = { db, goalStore, engine, sessao, goal, log: '', aprovacoes: 0, pedidos: [], rastros: '', naEspera: [], aoJuiz: '', continuar: async () => {} };

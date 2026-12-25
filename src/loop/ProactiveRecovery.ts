@@ -302,7 +302,7 @@ export class ProactiveRecovery {
 
                 const mutKey = makeKey(toolName, mutatedArgs);
                 if (usedInputs.has(mutKey)) continue;
-                // O portão julgou os argumentos originais; estes são outra chamada, que ninguém aprovou (ADR-005 §11).
+                // O portão julgou os argumentos originais; estes são outra chamada, que ninguém aprovou (ADR-005 §13).
                 if (ToolRegistry.requiresAuthorization(toolName, mutatedArgs)) continue;
 
                 log.info(`[RECOVERY] Trying arg mutation for "${toolName}": ${JSON.stringify(semSigilosos(toolName, mutatedArgs))}`);

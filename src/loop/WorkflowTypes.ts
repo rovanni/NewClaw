@@ -64,7 +64,7 @@ export interface AuthTransaction {
     continuationCtx: ContinuationContext;
     status: WorkflowStatus;
     createdAt: number;
-    /** Transação expira após TTL — evita acúmulo de estado zumbi */
+    /** Depois disto a aprovação não vale mais (ADR-005 §11): o mesmo prazo do objetivo parado à espera. */
     expiresAt: number;
 }
 
@@ -120,6 +120,21 @@ export function falhaDaAcaoAprovada(result: Pick<WorkflowStepResult, 'success' |
         error: result.error ?? '(a ação aprovada falhou sem mensagem de erro)',
         ...(result.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
     };
+}
+
+/** Resposta a um clique ou "sim" que chega quando o pedido não está mais aberto. Fala só da resposta: a ação pode ter rodado antes. */
+export const MENSAGEM_PEDIDO_FECHADO = '⚠️ Este pedido de aprovação não está mais aberto: já foi respondido, o prazo venceu ou a tarefa foi encerrada. '
+    + 'Esta resposta não executou nada. Se ainda quiser a ação, faça o pedido de novo.';
+
+/** Recusa escrita com o pedido já fechado e o objetivo ainda aberto: a ação aprovada pode estar rodando, e não há como desfazê-la. */
+export const MENSAGEM_TAREFA_CANCELADA = '⏹ Tarefa cancelada. Se a ação aprovada já tinha começado, ela pode ir até o fim, mas nada mais será feito depois dela.';
+
+/**
+ * Com o pedido já fechado, só uma resposta de até duas palavras ("sim", "pode fazer") é tratada como resposta a ele. "Faz um
+ * resumo do arquivo" também começa como um "sim", mas é uma mensagem nova e segue o caminho dela.
+ */
+export function soRespondeAoPedido(texto: string): boolean {
+    return texto.trim().split(/\s+/).length <= 2;
 }
 
 /** Callback registrado pelo AgentController nos adapters de canal */

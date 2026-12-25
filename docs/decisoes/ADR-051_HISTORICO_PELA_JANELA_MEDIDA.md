@@ -131,3 +131,9 @@ de resultados anteriores. Antes: começava com 78.725 caracteres, foi encerrada 
 começa com cerca de 48 mil, lê os três e responde certo. É uma rodada de cada versão.
 
 Cobertura: S559.
+
+## Emenda de 24/12/2026 — o pedido do turno, uma vez só
+
+A mensagem da pessoa é gravada na conversa antes de o agente rodar e entrava duas vezes no contexto: no fim do histórico e como
+mensagem atual. Num teste real o modelo comentou que "o pedido apareceu duas vezes". Agora a última mensagem do histórico sai quando é
+da pessoa e tem o mesmo texto da atual. Pedido repetido de propósito e etapa de objetivo não mudam (`S514-3b`).

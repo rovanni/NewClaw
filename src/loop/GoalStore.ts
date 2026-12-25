@@ -361,7 +361,7 @@ export class GoalStore {
                 statusToWrite = undefined;
             }
             encerrado = ESTADOS_FINAIS.includes(statusToWrite ?? current ?? '');
-            if (encerrado && statusToWrite !== undefined) this.esquecerValoresSigilosos(id);
+            if (encerrado && statusToWrite !== undefined) this.limparAoEncerrar(id);
         }
 
         if (statusToWrite !== undefined)           { sets.push('status = ?');             values.push(statusToWrite); }
@@ -465,8 +465,8 @@ export class GoalStore {
         this.aoEncerrar = fn;
     }
 
-    /** O objetivo vai terminar: nem o plano nem o pedido de aprovação precisam mais do valor sigiloso. Antes de limpar `pending_txn_id`. */
-    private esquecerValoresSigilosos(id: string): void {
+    /** O objetivo vai terminar: o plano perde o valor sigiloso e o pedido de aprovação sem decisão acaba. Antes de limpar `pending_txn_id`. */
+    private limparAoEncerrar(id: string): void {
         const row = this.db.prepare('SELECT current_plan, pending_txn_id FROM goals WHERE id = ?').get(id) as Pick<GoalRow, 'current_plan' | 'pending_txn_id'> | undefined;
         if (!row) return;
         const limpo = JSON.stringify(planoParaGravar(this.parseJson<PlanStep[]>(row.current_plan, []), true));
@@ -485,7 +485,7 @@ export class GoalStore {
         }
 
         const isTerminal = ESTADOS_FINAIS.includes(status);
-        if (isTerminal) this.esquecerValoresSigilosos(id);
+        if (isTerminal) this.limparAoEncerrar(id);
         const completedAt = isTerminal ? now : null;
         // Sprint 005 (achado de código, não hipotético): resumeGoal() (GoalExecutionLoop.ts) e
         // abortGoalFromAuth() (GoalOrchestrator.ts) já limpam pending_txn_id/requires_auth
@@ -728,7 +728,7 @@ export class GoalStore {
         // Uma transação só: as N escritas viram um commit (isto roda a cada mensagem recebida).
         this.db.transaction(() => {
             for (const { id } of expirando) {
-                this.esquecerValoresSigilosos(id);
+                this.limparAoEncerrar(id);
                 this.markAbandonReason(id, 'O pedido ficou parado à espera por mais tempo que o permitido e foi encerrado.');
                 changes += abandonar.run(now, id, now).changes;
             }

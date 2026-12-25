@@ -57,7 +57,7 @@ import { createLogger } from '../shared/AppLogger';
 import { MessageBus, MENSAGEM_JA_GRAVADA } from '../channels/MessageBus';
 import type { ChannelAdapter, ChannelType } from '../channels/ChannelAdapter';
 import type { WorkflowCallbackFn } from '../loop/WorkflowTypes';
-import { falhaDaAcaoAprovada } from '../loop/WorkflowTypes';
+import { falhaDaAcaoAprovada, MENSAGEM_PEDIDO_FECHADO } from '../loop/WorkflowTypes';
 import { WebChannelAdapter } from '../channels/WebChannelAdapter';
 import { TelegramAdapter } from '../channels/TelegramAdapter';
 import { DiscordAdapter } from '../channels/DiscordAdapter';
@@ -183,6 +183,9 @@ export class AgentController {
 
         // GoalStore: tabela goals no mesmo SQLite
         this.goalStore = new GoalStore(this.db);
+        // Antes da varredura abaixo: os objetivos que ela encerra levam o pedido de aprovação junto. O GoalOrchestrator, criado
+        // depois, troca esta ligação por uma que também limpa a pendência do AgentLoop (que na partida está vazia).
+        this.goalStore.aoEncerrarComPedido(txnId => this.workflowEngine.descartar(txnId));
         // ITEM6: detecta goals em estado não-terminal deixados por shutdown anterior.
         //
         // Issue 045 (23/09/2026, achado ao vivo testando o dashboard real): esta detecção
@@ -955,7 +958,7 @@ export class AgentController {
                 // Resolvida ou expirada, a transação acabou: a pendência dela sai do AgentLoop em qualquer caminho (S456).
                 this.agentLoop.esquecerAutorizacao(txnId);
                 if (!result) {
-                    await adapter.send({ text: '⚠️ Sessão de autorização expirada. Repita o comando.', format: 'plain' }, rawCtx);
+                    await adapter.send({ text: MENSAGEM_PEDIDO_FECHADO, format: 'plain' }, rawCtx);
                     return;
                 }
 

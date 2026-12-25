@@ -121,7 +121,8 @@ Leitura em memória, feita para consulta periódica.
 
   Um objetivo parado esperando decisão não aparece aqui.
 - **`pendingAuth`:** as ações perigosas desta conversa esperando decisão. Em `detail` vem o comando ou a descrição do que
-  seria feito, nunca o conteúdo inteiro dos parâmetros. A lista fica vazia sem `sessionId`.
+  seria feito, nunca o conteúdo inteiro dos parâmetros. A lista fica vazia sem `sessionId`. Um pedido sai dela quando é
+  respondido, quando o prazo vence (30 min por padrão) ou quando o objetivo que o fez é encerrado.
 - **`pending`:** o `turnId` foi aceito e ainda não recebeu entrega nenhuma. Cobre a janela entre o `202` e o trabalho
   aparecer em `active` (classificação, fila). É `false` sem `turnId`.
 - **`progresso`:** o último relato de progresso desta conversa (ADR-027). Cada relato substitui o anterior, e ele some quando
@@ -196,7 +197,8 @@ entrega. A outra deve ler o histórico.
 
 - **Corpo:** `{ sessionId, txnId, decision: "approved" | "rejected" }`. O `txnId` vem de `pendingAuth`.
 - **Respostas:**
-  - `200 { success: true, response, attachments }`: o texto que a decisão produziu. A rota espera por ele até 10 min.
+  - `200 { success: true, response, attachments }`: o texto que a decisão produziu. A rota espera por ele até 10 min. Se o
+    pedido não está mais aberto, `response` diz isso e nada é executado.
   - `400`: falta campo ou a decisão é inválida.
   - `503`: agente não inicializado.
   - `500`: falha.

@@ -188,6 +188,12 @@ export class SessionContext {
             stateBlock += `\n\n${deliveredArtifacts}`;
         }
 
+        // A mensagem deste turno já foi gravada na conversa e entra de novo no fim, como mensagem atual: aqui ela sai do histórico.
+        // Repetida, o modelo lia dois pedidos iguais ("o pedido apareceu duas vezes", execução real de 24/12/2026).
+        const conversa = transcriptMessages.filter(e => e.role === 'user' || e.role === 'assistant');
+        const ultima = conversa.at(-1);
+        if (ultima?.role === 'user' && ultima.content === currentMessage) conversa.pop();
+
         // 5. Build context using ContextBudget (modular, budgeted)
         const blocks: ContextBlock[] = budget.buildMessages({
             systemPrompt,
@@ -197,9 +203,7 @@ export class SessionContext {
             resultadosBlock: blocoDosResultadosGuardados(composeSessionKey(key), passoDoTurno()?.goalId) || undefined,
             skillsBlock: skillsBlock ? `[HABILIDADES]\n${skillsBlock}` : undefined,
             checkpointBlock: checkpointSummary || undefined,
-            recentMessages: transcriptMessages
-                .filter(e => e.role === 'user' || e.role === 'assistant')
-                .map(e => ({ role: e.role, content: e.content })),
+            recentMessages: conversa.map(e => ({ role: e.role, content: e.content })),
             currentUserMessage: currentMessage
         });
 
@@ -210,7 +214,7 @@ export class SessionContext {
         }));
 
         // 7. Calculate stats
-        stats.recentMessages = transcriptMessages.filter(e => e.role === 'user' || e.role === 'assistant').length;
+        stats.recentMessages = conversa.length;
         stats.tokenEstimate = blocks.reduce((sum, b) => sum + estimateTokens(b.content), 0);
         stats.budgetUsed = stats.tokenEstimate;
 

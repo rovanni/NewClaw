@@ -13,7 +13,7 @@ export function mdToTelegramHTML(md: string): string {
     let html = md;
 
     // Código é literal: sai do texto aqui e volta no fim, para nenhuma regra abaixo mexer nele. Antes, `python __init__.py`
-    // aparecia como "python init.py" em negrito, inclusive no pedido de aprovação (ADR-005 §11).
+    // aparecia como "python init.py" em negrito, inclusive no pedido de aprovação (ADR-005 §13).
     const codigos: string[] = [];
     const guardar = (trecho: string): string => `\u0000${codigos.push(trecho) - 1}\u0000`;
 

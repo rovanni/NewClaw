@@ -2879,7 +2879,7 @@ export class GoalExecutionLoop {
             // com `pendingTxnId` e dar ao usuário como aprovar (botão nos canais de mensageria,
             // rota no Dashboard, ou "sim" por texto via GoalOrchestrator).
             //
-            // ADR-005 §11: as referências {{step_N.output}} são resolvidas ANTES do portão, uma vez só. O que ele julga, o
+            // ADR-005 §13: as referências {{step_N.output}} são resolvidas ANTES do portão, uma vez só. O que ele julga, o
             // que a pessoa lê, o que a transação guarda e o que roda são os mesmos argumentos.
             const alterados: string[] = [];
             const argsDoPasso = step.toolName ? this.resolveStepRefs(step.toolArgs ?? {}, goal, state.saidasCompletas, alterados) : {};

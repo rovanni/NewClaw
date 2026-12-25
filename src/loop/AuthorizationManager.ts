@@ -40,7 +40,7 @@ export function textoOuLiteral(s: string): string {
 const LIMITE_DO_PEDIDO = 3000;
 
 /**
- * Os argumentos como a ação vai recebê-los (ADR-005 §11). Antes o comando saía cortado em 70 caracteres e as outras ferramentas
+ * Os argumentos como a ação vai recebê-los (ADR-005 §13). Antes o comando saía cortado em 70 caracteres e as outras ferramentas
  * mostravam dois argumentos de 60: a pessoa aprovava o que não via. `semNome`: o argumento que dispensa o nome (o comando).
  */
 function argumentosInteiros(args: Record<string, unknown>, semNome?: string): string[] {
