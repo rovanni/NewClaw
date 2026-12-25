@@ -152,7 +152,7 @@ async function main(): Promise<void> {
     for (const estranho of [['75'], { v: 75 }, true]) {
         assert(lerSaidaDoModelo(itens({ item: 'x', confere: 'sim', trecho: ['p50=120 ms', estranho] }))?.itens[0]?.trecho === undefined, `elemento que não é texto nem número (${JSON.stringify(estranho)}) invalida a citação, em vez de sumir dela`);
     }
-    assert(!citacaoExiste('total=1750 ms … 75', ['total=1750 ms']) && !citacaoExiste('token=abc … ok', ['token=abc']), 'valor curto dentro de outro não conta como presente');
+    assert(!citacaoExiste('total=1750 ms … 75', ['total=1750 ms']) && !citacaoExiste('token=abc … ok', ['token=abc']) && !citacaoExiste('estado … ok', ['estado tok']) && !citacaoExiste('estado … ok', ['estado oks']), 'valor curto dentro de outro não conta como presente');
     // O hífen escapado lançava exceção e derrubava a validação inteira (2ª revisão independente, 25/12/2026).
     for (const [fonte, valor] of [['temperatura mínima: -5 graus', '-5'], ['placar final 2-0', '2-0'], ['queda de –3% no mês', '–3%'], ['soma a+b', 'a+b'], ['nota (1)', '(1)'], ['pasta c\\d', 'c\\d']]) {
         assert(citacaoExiste(`${fonte} … ${valor}`, [fonte]), `valor curto com sinal é conferido sem erro: ${valor}`);
@@ -163,8 +163,12 @@ async function main(): Promise<void> {
     for (const [trecho, fonte] of [['p50,120,90 … 90', 'p50,120,90'], ['2026-12-24', '2026-12-24,350'], ['1234', '"ids":[1234,5678]'], ['portas 80', 'portas 80,443'], ['2026-12-25T19:15:05', '2026-12-25T19:15:05.123Z'], ['Python 3.12', 'Python 3.12.4'], ['taxa: 9 … 90', 'taxa: 9 e 90.0']]) {
         assert(citacaoExiste(trecho, [fonte]), `campo de lista, data, hora e versão copiados até o separador existem: ${trecho} em ${fonte}`);
     }
-    for (const [trecho, fonte] of [['750,00', 'total: R$ 1.750,00'], ['R$ 1', 'R$ 1.750,00'], ['234.567', '1.234.567 itens'], ['R$ 1.234', 'R$ 1.234.567,00'], ['R$ 90', 'R$ 90.000'], ['taxa 2', 'taxa 2.345'], ['1234', 'média 1234.567']]) {
+    for (const [trecho, fonte] of [['750,00', 'total: R$ 1.750,00'], ['R$ 1', 'R$ 1.750,00'], ['234.567', '1.234.567 itens'], ['R$ 1.234', 'R$ 1.234.567,00'], ['R$ 90', 'R$ 90.000'], ['taxa 2', 'taxa 2.345'], ['750.00', 'Total: $1,750.00'], ['US$ 1', 'US$ 1,750.00'], ['234,567', '€ 1,234,567'], ['$1,234', '$1,234,567.00']]) {
         assert(!citacaoExiste(trecho, [fonte]), `valor com milhar cortado não existe na fonte: ${trecho} em ${fonte}`);
+    }
+    for (const fonte of ['mínima: -5 graus', '-5 graus', 'mínima=-5 graus', 'de (-5 graus)', 'de [-5 graus]', 'mínima:-5 graus']) assert(!citacaoExiste('5 graus', [fonte]), `sinal de menos cortado muda o valor: ${fonte}`);
+    for (const [trecho, fonte] of [['5 graus', 'de 3-5 graus'], ['12-25', '2026-12-25'], ['-5 graus', 'mínima: -5 graus'], ['5 itens', '- 5 itens'], ['Chrome 120.0.6099', 'Chrome 120.0.6099.109'], ['1766700905', 'ts=1766700905.123'], ['750.00', 'a,1,750.00'], ['custa $1', 'custa $1, 750 vezes']]) {
+        assert(citacaoExiste(trecho, [fonte]), `intervalo, data, versão, carimbo e campo de lista não são corte: ${trecho} em ${fonte}`);
     }
     assert(citacaoExiste('versão 3.12', ['versão 3.12.400']) && citacaoExiste('R$ 1.750', ['R$ 1.750,00']) && citacaoExiste('são 1750', ['são 1750.']) && citacaoExiste('arquivo', ['arquivo.123']), 'versão, nome, centavos e ponto final não são corte de milhar');
     // A primeira forma desta regra percorria a lista inteira a cada ocorrência: 40 s de processo parado com 78 KB.

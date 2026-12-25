@@ -426,18 +426,24 @@ export function pedacosAusentes(trecho: string, fontes: string[]): string[] {
 export const MINIMO_DO_TRECHO = 4;
 
 /**
- * O trecho [ini, fim) corta um número ou uma palavra ao meio? Só olha os caracteres colados nele. Dígito com dígito é sempre número
- * cortado: "75" não está em "1750", nem "erros=7" em "erros=75". Ponto com três dígitos depois também: milhar ou decimal, nas duas
- * leituras "R$ 750,00" e "R$ 1" são pedaços de "R$ 1.750,00" (fora a fração de segundo e a versão, "19:15:05.123" e "3.12.400"). No resto,
- * ponto e vírgula não decidem: em "2026-12-25,350" separam campos, em "7,75" não, e a forma não diz qual é. Palavra cortada só conta no pedaço curto ("ok" em
- * "token"); no longo, é cópia que parou no meio.
+ * O trecho [ini, fim) corta um número ou uma palavra ao meio? Olha só a vizinhança dele, e só recusa o que é corte em qualquer leitura:
+ * - dígito colado em dígito: "75" em "1750", "erros=7" em "erros=75";
+ * - ponto com três dígitos depois, milhar ou decimal: "R$ 750,00" e "R$ 1" em "R$ 1.750,00". Fração de segundo e versão não são:
+ *   "19:15:05.123", "120.0.6099.109";
+ * - vírgula com três dígitos depois, em valor com símbolo de moeda: "750.00" em "$1,750.00";
+ * - sinal de menos: "5 graus" em "-5 graus" ("3-5" é intervalo);
+ * - palavra, só no pedaço curto: "ok" em "token". No longo, é cópia que parou no meio.
+ * No resto, ponto e vírgula não decidem: em "2026-12-25,350" separam campos, em "7,75" não, e a forma não diz qual é.
  */
 function cortaAoMeio(texto: string, ini: number, fim: number, curto: boolean): boolean {
-    const mesmaClasse = (a: string | undefined, b: string | undefined, classe: RegExp) => a !== undefined && b !== undefined && classe.test(a) && classe.test(b);
-    if (/\d\.$/.test(texto.slice(Math.max(0, ini - 2), ini)) && /^\d{3}(?!\d)/.test(texto.slice(ini, ini + 4))) return true;
-    const fimDoTrecho = texto.slice(Math.max(0, fim - 5), fim);
-    if (/^\.\d{3}(?!\d)/.test(texto.slice(fim, fim + 5)) && /\d$/.test(fimDoTrecho) && !/\d[.:]\d{1,2}$/.test(fimDoTrecho)) return true;
-    return [/\d/, ...(curto ? [/\p{L}/u] : [])].some(classe => mesmaClasse(texto[ini - 1], texto[ini], classe) || mesmaClasse(texto[fim - 1], texto[fim], classe));
+    const antes = texto.slice(Math.max(0, ini - 24), ini), depois = texto.slice(fim, fim + 5);
+    const comeco = texto.slice(ini, ini + 4), ateOFim = texto.slice(Math.max(0, fim - 24), fim);
+    if (/^\d/.test(comeco) && (/(?:^|[\s([:=])-$/.test(antes) || /\d$/.test(antes))) return true;
+    if (/^\d{3}(?!\d)/.test(comeco) && (/\d\.$/.test(antes) || /\p{Sc} ?\d{1,3}(?:,\d{3})*,$/u.test(antes))) return true;
+    if (/\d$/.test(ateOFim) && /^\d/.test(depois)) return true;
+    if (/^\.\d{3}(?!\d)/.test(depois) && /(?:^|\D)\d{1,3}$/.test(ateOFim) && !/\d[.:]\d{1,2}$/.test(ateOFim)) return true;
+    if (/^,\d{3}(?!\d)/.test(depois) && /\p{Sc} ?\d{1,3}(?:,\d{3})*$/u.test(ateOFim)) return true;
+    return curto && (/\p{L}$/u.test(antes) && /^\p{L}/u.test(comeco) || /\p{L}$/u.test(ateOFim) && /^\p{L}/u.test(depois));
 }
 
 /** O pedaço está no texto, inteiro? */

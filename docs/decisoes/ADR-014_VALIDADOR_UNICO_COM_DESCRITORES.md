@@ -267,8 +267,8 @@ observações `faltou` não apontam entrada obrigatória ausente.
     palavra em comum (`src/shared/palavrasDoTexto.ts`, a lista da busca na conversa, mais as que só este uso precisa). Ela não decide se a citação
     prova o item, só recusa a que não conserta nada; o item recusado fica como ficava antes da segunda chance.
   - **Número cortado ao meio não é citação.** "erros=7" era achado dentro de "erros=75", e "75" dentro de "1750", em qualquer tamanho de
-    trecho e desde antes desta mudança. A conferência agora recusa dígito colado em dígito e ponto seguido
-    de três dígitos ("R$ 750,00" não é "R$ 1.750,00"). No resto, ponto e vírgula não decidem, porque a forma não diz se separam campos (data, versão, lista) ou casas decimais. Refeita sobre 3.530 citações gravadas (quatro
+    trecho e desde antes desta mudança. A conferência agora recusa dígito colado em dígito, o milhar
+    cortado ("R$ 750,00" não é "R$ 1.750,00") e o sinal de menos perdido ("5 graus" não é "-5 graus"). No resto, ponto e vírgula não decidem, porque a forma não diz se separam campos (data, versão, lista) ou casas decimais. Refeita sobre 3.530 citações gravadas (quatro
     medições e duas repetições), nenhuma que valia deixou de valer.
   - **Revisões independentes (25/12).** A primeira achou nove defeitos na versão inicial; a segunda, onze na correção deles; a terceira, sete na
     correção seguinte. Dois eram graves: um pedaço curto com hífen ("-5") lançava exceção e o veredito inteiro se perdia; e a regra do número
@@ -284,6 +284,7 @@ observações `faltou` não apontam entrada obrigatória ausente.
     incompleta, passa, como já passaria se fosse a primeira citação. Quando o juiz não citou nada na primeira vez, só resta comparar com o
     item, e uma linha certa pode não ter palavra em comum com ele: fonte em outra língua, ou contagem que cita uma linha da lista (1 das 5 citações
     recuperadas do Qwen4). O item fica sem evidência, como antes: aceitar qualquer linha nesse caso deixaria passar dado inventado. Um
-    pedaço de número separado por vírgula ainda é achado ("75" em "7,75", "750.00" em "1,750.00"), porque a vírgula também separa campos; e o
+    pedaço de número separado por vírgula ainda é achado ("75" em "7,75"; "750.00" em "1,750.00" sem símbolo de moeda), e com quatro
+    caracteres ou mais prova sozinho, porque a vírgula também separa campos; e o
     mesmo número escrito de outra forma ("12.5" e "12.50") não casa e custa a segunda chamada. O "reprovado" acima é erro de julgamento que antes ficava
     escondido como "não avaliável". As 15 falhas foram refeitas por outro modelo (Qwen4), não pelo modelo de nuvem que as produziu.
