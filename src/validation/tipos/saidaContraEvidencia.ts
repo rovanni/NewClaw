@@ -48,7 +48,8 @@ export function adaptarGrounding(v: VereditoPadrao): DecisaoDeGrounding {
         // Só ids no formato das evidências do turno (E1, G2…); o resto do texto do campo é descartado.
         evidence: (i.evidencia ?? '').split(/[\s,;]+/).map(x => x.trim()).filter(x => /^[A-Z]\d+$/.test(x)),
         verdict: VEREDITO_POR_CONFERE[i.confere] ?? 'NOT_EVALUABLE',
-        ...(i.trecho ? { trecho: i.trecho } : {}),
+        // Só a citação CONFERIDA: os consumidores a apresentam como "na fonte: …" e autorizam a reescrita a copiar o valor dela.
+        ...(i.trecho && i.citacaoConfere ? { trecho: i.trecho } : {}),
         ...(i.confere === 'nao' || i.confereDoModelo === 'nao' ? { contradicaoApontada: true as const } : {}),
     }));
     return { state: estadoDeGrounding(v), claims };

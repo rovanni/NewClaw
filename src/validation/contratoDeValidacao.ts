@@ -43,6 +43,7 @@ export interface ItemJulgado {
     item: string;
     confere: 'sim' | 'nao' | 'sem_evidencia';
     evidencia?: string;
+    /** A citação. O modelo devolve um trecho ou uma lista deles; a lista chega aqui unida por " … " (`lerTrecho`). */
     trecho?: string;
     /** Preenchido pela pré-verificação `citacao_existe_na_fonte`. */
     citacaoConfere?: boolean;
@@ -91,6 +92,11 @@ export interface DescritorDeValidacao<TAdaptado = VereditoPadrao> {
      * em que o próprio objeto é fonte legítima (o pedido do usuário pode conter o dado) declara também `objeto`.
      */
     fontesDaCitacao?: PapelDaEntrada[];
+    /**
+     * Quais vereditos do item precisam de citação. Padrão: `sim` e `nao`. Um tipo em que `nao` quer dizer "não está escrito em
+     * lugar nenhum" declara só `sim`: ausência não tem trecho para copiar, e cobrar um rebaixava o item sempre.
+     */
+    citacaoExigidaEm?: ReadonlyArray<'sim' | 'nao'>;
     /**
      * ADR-015: campos de texto a mais na saída do modelo (ex.: a pergunta a fazer ao usuário). O motor os pede no
      * formato JSON com a instrução declarada e os devolve em `VereditoPadrao.extras`. Genérico — o motor não sabe o
@@ -163,6 +169,41 @@ export class RegistroDeValidacoes {
 }
 
 // ── Leitura estrutural da saída do modelo ────────────────────────────────────────────────────────
+
+/** O item precisa de citação conferida neste tipo? */
+export function exigeCitacao(d: Pick<DescritorDeValidacao<unknown>, 'citacaoExigidaEm'>, confere: ItemJulgado['confere']): boolean {
+    return confere !== 'sem_evidencia' && (d.citacaoExigidaEm ?? ['sim', 'nao']).includes(confere);
+}
+
+/**
+ * A citação como o modelo a devolveu: um trecho, ou uma lista quando a afirmação se apoia em pedaços separados da fonte ("caiu
+ * de 120 para 90" precisa de dois). A lista vira o texto com " … " que a conferência já sabe separar.
+ */
+function lerTrecho(v: unknown): string | undefined {
+    if (typeof v === 'string') return v;
+    if (!Array.isArray(v)) return undefined;
+    // Número solto (`["erros=0", 75]`) também é citação: descartá-lo deixava um valor inventado passar sem conferência.
+    const partes = v.map(x => (typeof x === 'number' ? String(x) : x)).filter((x): x is string => typeof x === 'string' && x.trim() !== '');
+    return partes.length ? partes.join(' … ') : undefined;
+}
+
+/**
+ * Lê a resposta ao pedido de nova citação: `{"itens":[{"n":1,"trecho":["…"],"sustenta":true}]}`. `sustenta: false`
+ * retira o item. Qualquer outro campo (inclusive um `confere` diferente) é ignorado: o juiz pode desistir do que marcou, nunca trocar.
+ */
+export function lerCitacoesRefeitas(saida: string): Map<number, string> {
+    const refeitas = new Map<number, string>();
+    const itens = extrairObjetoDoVeredito(saida)?.itens;
+    for (const x of Array.isArray(itens) ? itens : []) {
+        const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+        const trecho = lerTrecho(o.trecho);
+        const n = typeof o.n === 'string' && /^\d+$/.test(o.n.trim()) ? Number(o.n) : o.n;
+        // Relendo a fonte, o próprio juiz retirou o que tinha marcado: o item fica sem evidência, com ou sem citação.
+        if (o.sustenta === false || String(o.sustenta).trim().toLowerCase() === 'false') continue;
+        if (typeof n === 'number' && Number.isInteger(n) && trecho) refeitas.set(n, trecho);
+    }
+    return refeitas;
+}
 
 const CONFERE: ReadonlySet<string> = new Set(['sim', 'nao', 'sem_evidencia']);
 const ESTADOS: ReadonlySet<string> = new Set(['aprovado', 'reprovado']);
@@ -245,7 +286,7 @@ export function lerSaidaDoModelo(
             item,
             confere: confere as ItemJulgado['confere'],
             evidencia: typeof o.evidencia === 'string' ? o.evidencia : undefined,
-            trecho: typeof o.trecho === 'string' ? o.trecho : undefined,
+            trecho: lerTrecho(o.trecho),
         });
     }
     const estado = typeof bruto.estado === 'string' ? bruto.estado.trim().toLowerCase() : '';
@@ -318,8 +359,25 @@ const semEscapeDoJson = (s: string): string => s.replace(/\\(u[0-9a-fA-F]{4}|["\
  * correta virou "não avaliável" para a usuária.
  */
 export function citacaoExiste(trecho: string, fontes: string[]): boolean {
+    const { partes, ausentes } = conferirCitacao(trecho, fontes);
+    return partes > 0 && ausentes.length === 0;
+}
+
+/** Os pedaços da citação que não estão nas fontes, como o modelo os escreveu — o fato que o pedido de nova citação mostra. */
+export function pedacosAusentes(trecho: string, fontes: string[]): string[] {
+    return conferirCitacao(trecho, fontes).ausentes;
+}
+
+/** Menos que isto não prova nada sozinho ("13" está em qualquer texto grande). */
+export const MINIMO_DO_TRECHO = 4;
+
+/**
+ * `partes`: pedaços que bastam como prova. Um pedaço curto não basta, mas também precisa existir: em `["p50=120 ms", "75"]` o "75"
+ * inventado passava de carona no trecho verdadeiro. Só pontuação (o ")" que sobra de um corte) não diz nada e fica de fora.
+ */
+function conferirCitacao(trecho: string, fontes: string[]): { partes: number; ausentes: string[] } {
     const texto = fontes.join('\n');
     const alvos = [normalizar(texto), normalizar(semEscapeDoJson(texto))];
-    const partes = trecho.split(/…|\.\.\./).map(normalizar).filter(p => p.length >= 4);
-    return partes.length > 0 && partes.every(p => alvos.some(a => a.includes(p)));
+    const partes = trecho.split(/…|\.\.\./).filter(p => /[\p{L}\p{N}]/u.test(p) || normalizar(p).length >= MINIMO_DO_TRECHO);
+    return { partes: partes.filter(p => normalizar(p).length >= MINIMO_DO_TRECHO).length, ausentes: partes.filter(p => !alvos.some(a => a.includes(normalizar(p)))).map(p => p.trim()) };
 }

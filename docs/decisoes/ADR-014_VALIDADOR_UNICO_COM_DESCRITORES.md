@@ -246,3 +246,24 @@ observações `faltou` não apontam entrada obrigatória ausente.
   - Fora do ADR, consequência: `VALIDACAO_SOMBRA`, `src/validation/sombra.ts` e os testes S306/S307/S369 foram removidos.
 
 > **Atualização 10/10/2026:** o jeito de CHAMAR o modelo juiz (modo de raciocínio, fatias do orçamento, disjuntor) passou a ser descoberto/aprendido pelo motor — ver `ADR-016`.
+
+- **25/12/2026 — a citação recusada volta uma vez ao juiz (S569).**
+  - **Defeito.** Com o modelo de nuvem em uso (24/12, 75 vereditos sobre respostas certas), 17 vieram errados: 15 com citação
+    recusada, 13 deles só por isso: o juiz unia dois pedaços por " / " ou " | ", ou emendava um comentário na cópia. O trecho não existia na fonte, o item virava
+    "sem evidência" e a resposta certa, "não avaliável": aviso indevido, etapa refeita, replanejamento.
+  - **Correção.** (1) `trecho` pode vir como lista; todos os pedaços precisam existir, inclusive os curtos, que sozinhos não provam nada.
+    (2) A citação que não está na fonte volta UMA vez ao mesmo juiz, com a conversa inteira. Ele copia de novo e diz em `sustenta` se,
+    relendo, a fonte confirma o que marcou; `false` retira o item. Ele pode desistir, nunca trocar o veredito. (3) `citacaoExigidaEm`: em
+    `suficiencia_do_pedido`, "nao" quer dizer "não está escrito em lugar nenhum" e deixou de exigir citação. (4) A conferência também usa a
+    fonte com os segredos mascarados (ADR-019), que é o texto que o juiz lê. (5) Só a citação conferida segue adiante como "na fonte".
+  - **O primeiro pedido do juiz contra a evidência não mudou, e isso é decisão.** Três versões que falavam de lista nele foram medidas e
+    descartadas: o juiz passou a juntar afirmações num item só (10 de 42 execuções do caso da lista de músicas, contra 0 de 18 no pedido
+    atual; na medição final, com o pedido atual, 2 de 24), a copiar pedaços demais e, na terceira, **aprovou uma resposta errada**.
+  - **`sustenta` também saiu de medição.** Com 18 afirmações falsas marcadas como certas e mal citadas de propósito, sem essa pergunta o
+    juiz copiava uma linha qualquer e 15 passavam; com ela, 2.
+  - **Medição final** (Qwen4 local, níveis baixo e alto, motor real): 93 de 94 vereditos certos, nenhuma resposta errada aprovada; na lista
+    de músicas certa, 11 de 12 (antes, 10 de 12). A segunda chance ocorreu em 7 de 94 e somou 11,9% dos tokens de saída. Refazendo só a
+    citação das 15 falhas reais da nuvem: 12 certas, 2 ainda "não avaliável", 1 "reprovado".
+  - **Limites.** A conferência prova que o trecho existe, não que ele basta: duas das 18 afirmações falsas passaram com uma linha real sem
+    relação ou incompleta, como já passariam se fosse a primeira citação. O "reprovado" acima é erro de julgamento que antes ficava
+    escondido como "não avaliável". As 15 falhas foram refeitas por outro modelo (Qwen4), não pelo modelo de nuvem que as produziu.
