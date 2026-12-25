@@ -31,7 +31,7 @@ import { descreverAgora } from '../shared/dataEHora';
 import { descreverAmbienteDeExecucao } from '../shared/ambienteDeExecucao';
 import { gravarAvaliacao, novaAvaliacaoId, versaoDoPrompt, INSTRUCAO_FALTOU, INSTRUCAO_DIFICULDADE, type ContextoAvaliacao } from '../shared/evaluatorFlightRecorder';
 import {
-    RegistroDeValidacoes, lerSaidaDoModelo, agregarPorItens, citacaoExiste, pedacosAusentes, lerCitacoesRefeitas, exigeCitacao, MINIMO_DO_TRECHO,
+    RegistroDeValidacoes, lerSaidaDoModelo, agregarPorItens, citacaoExiste, pedacosAusentes, lerCitacoesRefeitas, citacaoDoMesmoAssunto, exigeCitacao, MINIMO_DO_TRECHO,
     type DescritorDeValidacao, type VereditoPadrao, type PapelDaEntrada, type ItemJulgado, type ModoDeRaciocinio,
 } from './contratoDeValidacao';
 
@@ -94,22 +94,30 @@ function trechoDeclarado(texto: string, limite: number): string {
 /**
  * O pedido de nova citação: os itens, o que não foi achado e a regra. O juiz pode retirar o que marcou (`sustenta: false`), nunca trocar.
  * Medido em 25/12/2026 com 18 afirmações falsas marcadas como certas e mal citadas: sem a pergunta "sustenta", o juiz copiava uma linha
- * qualquer da fonte e 15 das 18 passavam; com ela, 2.
+ * qualquer da fonte e 15 das 18 passavam; com ela, 2 — e estas param em `citacaoDoMesmoAssunto`.
+ * O número é o da posição do item na resposta do próprio juiz, que está na conversa: uma numeração nova deixava a citação de um item cair
+ * em outro.
  */
-function pedidoDeNovaCitacao(recusados: readonly ItemJulgado[], fontes: string[]): string {
-    const linhas = recusados.map((it, i) => {
+function pedidoDeNovaCitacao(recusados: ReadonlyArray<{ n: number; it: ItemJulgado }>, fontes: string[]): string {
+    const linhas = recusados.map(({ n, it }) => {
         const ausentes = pedacosAusentes(it.trecho ?? '', fontes);
         const fato = ausentes.length ? `não existe nas fontes: ${ausentes.map(a => JSON.stringify(a)).join(', ')}`
             : it.trecho?.trim() ? `${JSON.stringify(it.trecho)} é curta demais para conferir (menos de ${MINIMO_DO_TRECHO} caracteres): copie com o texto em volta`
-            : 'veio vazia';
-        return `${i + 1}. ${it.item} — você marcou "${it.confere}"; a citação ${fato}`;
+            : 'veio vazia ou num formato que o sistema não lê (use texto)';
+        return `${n}. ${it.item} — você marcou "${it.confere}"; a citação ${fato}`;
     });
-    return `O sistema procurou as suas citações nas fontes e estas não foram encontradas como você as escreveu:\n${linhas.join('\n')}\n\n` +
+    return `O sistema procurou as suas citações nas fontes e estas não foram encontradas como você as escreveu (o número é a posição do item na sua resposta):\n${linhas.join('\n')}\n\n` +
         `Para cada item: procure nas fontes o que ele afirma, copie de novo a citação e diga em "sustenta" se, relendo, as fontes confirmam o que você marcou. ${COMO_CITAR} ` +
         `A citação tem de falar do assunto do item. Não encurte uma citação só para tirar a parte que não existe: se era essa parte que decidia o item, "sustenta" é false. "sustenta": false retira o item (fica sem evidência); não o troca por outro veredito. ` +
         `Se nada nas fontes sustenta o que você marcou, devolva a lista vazia — não ponha outro trecho no lugar.\n` +
-        `Responda APENAS com JSON:\n{"itens":[{"n":1,"trecho":["..."],"sustenta":true}]}`;
+        `Responda APENAS com JSON:\n{"itens":[{"n":${recusados[0]?.n ?? 1},"trecho":["..."],"sustenta":true|false}]}`;
 }
+
+/**
+ * Muda quando o texto do segundo pedido muda, em qualquer dos três motivos de recusa: sem isso, medições de versões diferentes se
+ * misturariam no registro.
+ */
+const VERSAO_DO_SEGUNDO_PEDIDO = versaoDoPrompt(pedidoDeNovaCitacao(['', '1', 'fora da fonte'].map((trecho, i) => ({ n: i + 1, it: { item: '', confere: 'sim', trecho } })), ['1']));
 
 export class ValidationEngine {
     constructor(
@@ -200,7 +208,9 @@ export class ValidationEngine {
         const modosTentados: string[] = [];
         let orcamentoMs: number | undefined;
         let orcamentoEscalado = false;
-        let novaCitacao: { pedidas: number; aceitas: number; status: string; saida?: string } | undefined;
+        // `recusados`: itens cuja citação falhou; `pedidas`: quantos voltaram ao juiz (0 = o pedido não coube na janela, nada foi chamado);
+        // `semRelacao`: a nova citação existe, mas não tem nada em comum com o item.
+        let novaCitacao: { recusados: number; pedidas: number; aceitas: number; retiradas: number; semRelacao: number; status: string; versao: string; saida?: string } | undefined;
 
         const concluir = (veredito: VereditoPadrao, desfecho: string): ResultadoDaValidacao<T> => {
             const v = { ...veredito, avaliacaoId };
@@ -221,7 +231,7 @@ export class ValidationEngine {
                 telemetria,
                 depois: {
                     desfecho, estado: v.estado, duracaoMs: Date.now() - t0,
-                    fatos: { itens: v.itens.length, ...(novaCitacao ? { novaCitacao: { pedidas: novaCitacao.pedidas, aceitas: novaCitacao.aceitas, status: novaCitacao.status } } : {}), confianca: v.confianca, faltouInformado: !!v.faltou, dificuldadeInformada: !!v.dificuldade, naoAvaliavelPorque: v.naoAvaliavelPorque, faltou: v.faltou, dificuldade: v.dificuldade },
+                    fatos: { itens: v.itens.length, ...(novaCitacao ? { novaCitacao: { ...novaCitacao, saida: undefined } } : {}), confianca: v.confianca, faltouInformado: !!v.faltou, dificuldadeInformada: !!v.dificuldade, naoAvaliavelPorque: v.naoAvaliavelPorque, faltou: v.faltou, dificuldade: v.dificuldade },
                     conteudo: { saidaBruta, ...(novaCitacao?.saida ? { saidaDaNovaCitacao: novaCitacao.saida } : {}), itens: v.itens, motivo: v.motivo, faltou: v.faltou, dificuldade: v.dificuldade, extras: v.extras },
                 },
             });
@@ -401,7 +411,7 @@ export class ValidationEngine {
             for (const it of citados) it.citacaoConfere = citacaoExiste(it.trecho ?? '', fontes);
             // Citação que ninguém exigiu não decide nada, mas é conferida: quem a mostra ("na fonte: …") precisa saber se ela existe.
             for (const it of lido.itens) if (it.trecho && !citados.includes(it)) it.citacaoConfere = citacaoExiste(it.trecho, fontes);
-            const recusados = citados.filter(it => !it.citacaoConfere);
+            const recusados = lido.itens.map((it, i) => ({ n: i + 1, it })).filter(({ it }) => citados.includes(it) && !it.citacaoConfere);
             if (recusados.length) {
                 // A cópia errada é um erro de FORMA do juiz: quem a conserta é ele, com a conversa inteira à vista. Descartar o item
                 // aqui transformava resposta certa em "não avaliável" (aviso indevido, etapa refeita, replanejamento).
@@ -410,29 +420,37 @@ export class ValidationEngine {
                     { role: 'user', content: pedidoDeNovaCitacao(recusados, fontes) },
                 ];
                 const tamanho = mensagens.reduce((n, m) => n + m.content.length, 0);
-                let status = 'acima_do_teto', saida: string | undefined;
+                const registro = novaCitacao = { recusados: recusados.length, pedidas: 0, aceitas: 0, retiradas: 0, semRelacao: 0, status: 'acima_do_teto', versao: VERSAO_DO_SEGUNDO_PEDIDO, saida: undefined as string | undefined };
                 if (tamanho <= teto.chars) {
+                    registro.pedidas = recusados.length;
                     try {
                         const r = await chamar(mensagens, modoDoVeredito, Math.max(orcamento.timeoutMs, pelaMedicao.get(modoDoVeredito)?.prazoMs ?? 0), `${d.tipo}_nova_citacao`);
-                        status = r.status;
-                        if (r.status === 'success') saida = r.content;
+                        // `cancelled` sem o sinal do usuário é o corte por silêncio do próprio motor, como no laço do veredito.
+                        const doUsuario = opcoes.signal?.aborted || sinalDoTurno()?.aborted;
+                        registro.status = r.status === 'cancelled' && !doUsuario ? 'timeout' : r.status;
+                        if (r.status === 'success') registro.saida = r.content;
                     } catch (err) {
                         // O veredito já existe: a falha daqui só deixa os itens como estavam, e fica registrada.
-                        status = `erro: ${String(err).slice(0, 120)}`;
+                        registro.status = `erro: ${String(err).slice(0, 120)}`;
                     }
                     if (opcoes.signal?.aborted || sinalDoTurno()?.aborted) return naoAvaliavel('cancelado pelo usuário', 'llm_cancelled');
                 }
-                const refeitas = lerCitacoesRefeitas(saida ?? '');
-                recusados.forEach((it, i) => {
-                    const trecho = refeitas.get(i + 1);
-                    if (trecho && citacaoExiste(trecho, fontes)) { it.trecho = trecho; it.citacaoConfere = true; }
-                });
-                novaCitacao = { pedidas: recusados.length, aceitas: recusados.filter(it => it.citacaoConfere).length, status, saida };
-                log.info(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} ${recusados.length} citação(ões) fora da fonte — nova citação pedida ao juiz: ${novaCitacao.aceitas} aceita(s) (${status})`);
+                const refeitas = lerCitacoesRefeitas(registro.saida ?? '');
+                for (const { n, it } of recusados) {
+                    const respostas = refeitas.get(n) ?? [];
+                    if (respostas.some(r => r.confere === 'nao')) it.confereDoModelo = 'nao';
+                    // O item só se mantém com a confirmação dele E a citação conferida. Outro veredito no lugar é desistência, nunca troca.
+                    if (respostas.some(r => !r.sustenta || (r.confere && r.confere !== it.confere))) { registro.retiradas++; continue; }
+                    const existentes = respostas.filter(r => r.trecho && citacaoExiste(r.trecho, fontes));
+                    const nova = existentes.find(r => citacaoDoMesmoAssunto(r.trecho!, it));
+                    if (nova) { it.trecho = nova.trecho; it.citacaoConfere = true; registro.aceitas++; } else if (existentes.length) registro.semRelacao++;
+                }
+                log.info(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} ${recusados.length} citação(ões) fora da fonte — ` +
+                    (registro.pedidas ? `nova citação pedida ao juiz: ${registro.aceitas} aceita(s), ${registro.retiradas} retirada(s), ${registro.semRelacao} sem relação com o item (${registro.status})` : 'nova citação NÃO pedida: a conversa não cabe na janela do juiz'));
             }
-            for (const it of recusados) {
-                // Citação que não está na fonte não decide nada — mas o que o modelo disse fica registrado no item (A1-r).
-                if (!it.citacaoConfere && it.confere !== 'sem_evidencia') { it.confereDoModelo = it.confere; it.confere = 'sem_evidencia'; }
+            for (const { it } of recusados) {
+                // Citação que não está na fonte não decide nada — mas o que o modelo disse fica registrado no item (A1-r). O "nao" da releitura já está lá.
+                if (!it.citacaoConfere && it.confere !== 'sem_evidencia') { it.confereDoModelo ??= it.confere; it.confere = 'sem_evidencia'; }
             }
         }
         const estado = d.agregacao === 'itens' ? agregarPorItens(lido.itens) : (lido.estadoDoModelo ?? 'nao_avaliavel');

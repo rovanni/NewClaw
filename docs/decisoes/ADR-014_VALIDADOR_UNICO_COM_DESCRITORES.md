@@ -253,17 +253,37 @@ observações `faltou` não apontam entrada obrigatória ausente.
     "sem evidência" e a resposta certa, "não avaliável": aviso indevido, etapa refeita, replanejamento.
   - **Correção.** (1) `trecho` pode vir como lista; todos os pedaços precisam existir, inclusive os curtos, que sozinhos não provam nada.
     (2) A citação que não está na fonte volta UMA vez ao mesmo juiz, com a conversa inteira. Ele copia de novo e diz em `sustenta` se,
-    relendo, a fonte confirma o que marcou; `false` retira o item. Ele pode desistir, nunca trocar o veredito. (3) `citacaoExigidaEm`: em
+    relendo, a fonte confirma o que marcou. Só a confirmação explícita (`true` ou "sim") mantém o item: resposta ausente, "nao" ou outro veredito no lugar é desistência. Ele
+    pode desistir, nunca trocar o veredito. (3) `citacaoExigidaEm`: em
     `suficiencia_do_pedido`, "nao" quer dizer "não está escrito em lugar nenhum" e deixou de exigir citação. (4) A conferência também usa a
     fonte com os segredos mascarados (ADR-019), que é o texto que o juiz lê. (5) Só a citação conferida segue adiante como "na fonte".
   - **O primeiro pedido do juiz contra a evidência não mudou, e isso é decisão.** Três versões que falavam de lista nele foram medidas e
     descartadas: o juiz passou a juntar afirmações num item só (10 de 42 execuções do caso da lista de músicas, contra 0 de 18 no pedido
     atual; na medição final, com o pedido atual, 2 de 24), a copiar pedaços demais e, na terceira, **aprovou uma resposta errada**.
-  - **`sustenta` também saiu de medição.** Com 18 afirmações falsas marcadas como certas e mal citadas de propósito, sem essa pergunta o
-    juiz copiava uma linha qualquer e 15 passavam; com ela, 2.
+  - **`sustenta` e a barreira de assunto também saíram de medição.** Com 18 afirmações falsas marcadas como certas e mal citadas de
+    propósito, sem essa pergunta o juiz copiava uma linha qualquer e 15 passavam; com ela, 2. A nova citação precisa ainda ter uma palavra
+    ou um número em comum com o item, com o valor que ele traz ou com a citação que falhou (`citacaoDoMesmoAssunto`): aplicada às respostas já gravadas, a barreira
+    derruba as 6 citações falsas que ainda eram aceitas e nenhuma das 104 recuperadas das falhas reais. Preposições e afins não contam como
+    palavra em comum (`src/shared/palavrasDoTexto.ts`, a lista da busca na conversa, mais as que só este uso precisa). Ela não decide se a citação
+    prova o item, só recusa a que não conserta nada; o item recusado fica como ficava antes da segunda chance.
+  - **Número cortado ao meio não é citação.** "erros=7" era achado dentro de "erros=75", e "75" dentro de "1750", em qualquer tamanho de
+    trecho e desde antes desta mudança. A conferência agora recusa dígito colado em dígito e ponto seguido
+    de três dígitos ("R$ 750,00" não é "R$ 1.750,00"). No resto, ponto e vírgula não decidem, porque a forma não diz se separam campos (data, versão, lista) ou casas decimais. Refeita sobre 3.530 citações gravadas (quatro
+    medições e duas repetições), nenhuma que valia deixou de valer.
+  - **Revisões independentes (25/12).** A primeira achou nove defeitos na versão inicial; a segunda, onze na correção deles; a terceira, sete na
+    correção seguinte. Dois eram graves: um pedaço curto com hífen ("-5") lançava exceção e o veredito inteiro se perdia; e a regra do número
+    cortado, na forma que interpretava vírgula e ponto, parava o processo por 40 s com uma lista de 78 KB (por isso a regra atual só olha o vizinho). Foram corrigidos com teste, fora os que estão em "Limites". Os que explicam o
+    desenho: só confirmação explícita mantém o item; entre uma confirmação e uma desistência do mesmo item, em qualquer ordem, fica a
+    desistência; um "nao" dito em qualquer das duas leituras continua registrado como contradição apontada, e a resposta não sai só com
+    aviso; o número do item é o da resposta do próprio juiz; o registro separa o que não foi pedido, o que ele retirou e o que não tinha
+    relação com o item, e guarda a versão do segundo pedido.
   - **Medição final** (Qwen4 local, níveis baixo e alto, motor real): 93 de 94 vereditos certos, nenhuma resposta errada aprovada; na lista
     de músicas certa, 11 de 12 (antes, 10 de 12). A segunda chance ocorreu em 7 de 94 e somou 11,9% dos tokens de saída. Refazendo só a
     citação das 15 falhas reais da nuvem: 12 certas, 2 ainda "não avaliável", 1 "reprovado".
-  - **Limites.** A conferência prova que o trecho existe, não que ele basta: duas das 18 afirmações falsas passaram com uma linha real sem
-    relação ou incompleta, como já passariam se fosse a primeira citação. O "reprovado" acima é erro de julgamento que antes ficava
+  - **Limites.** A conferência prova que o trecho existe, não que ele basta: uma linha real sobre o mesmo assunto, mas
+    incompleta, passa, como já passaria se fosse a primeira citação. Quando o juiz não citou nada na primeira vez, só resta comparar com o
+    item, e uma linha certa pode não ter palavra em comum com ele: fonte em outra língua, ou contagem que cita uma linha da lista (1 das 5 citações
+    recuperadas do Qwen4). O item fica sem evidência, como antes: aceitar qualquer linha nesse caso deixaria passar dado inventado. Um
+    pedaço de número separado por vírgula ainda é achado ("75" em "7,75", "750.00" em "1,750.00"), porque a vírgula também separa campos; e o
+    mesmo número escrito de outra forma ("12.5" e "12.50") não casa e custa a segunda chamada. O "reprovado" acima é erro de julgamento que antes ficava
     escondido como "não avaliável". As 15 falhas foram refeitas por outro modelo (Qwen4), não pelo modelo de nuvem que as produziu.

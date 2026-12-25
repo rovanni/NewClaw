@@ -9,6 +9,7 @@
  *
  * Este módulo é folha: só tipos, o registro de descritores e a leitura estrutural da saída do modelo. Não chama LLM.
  */
+import { PALAVRAS_VAZIAS, normalizarParaBusca } from '../shared/palavrasDoTexto';
 
 /** Papel de uma entrada no julgamento — define a seção do prompt e se pode ser cortada. */
 export type PapelDaEntrada =
@@ -36,7 +37,7 @@ export type ModoDeRaciocinio = 'desligado' | 'livre';
 
 /** Verificações determinísticas que o motor sabe executar sobre a saída do modelo, declaradas pelo nome. */
 export type PreVerificacao =
-    /** Todo item marcado `sim`/`nao` precisa citar um trecho que existe literalmente numa fonte de verdade. */
+    /** O item marcado precisa citar um trecho que existe literalmente na fonte. Quais vereditos exigem: `citacaoExigidaEm`. */
     | 'citacao_existe_na_fonte';
 
 export interface ItemJulgado {
@@ -51,6 +52,8 @@ export interface ItemJulgado {
      * O que o MODELO disse do item, quando a pré-verificação de citação o rebaixou para `sem_evidencia`. É fato do veredito, não
      * reinterpretação: "o juiz apontou contradição, mas a citação não conferiu" não é o mesmo que "a evidência não determina"
      * (A1-r, decisão da operadora em 05/11/2026 — 2 contradições reais perdidas assim em produção, 30/10 e 04/11).
+     * Na segunda chance, um "nao" dito em qualquer das duas leituras fica aqui, mesmo que o juiz tenha voltado atrás: ele ainda impede
+     * liberar a resposta só com aviso (na dúvida, o lado seguro).
      */
     confereDoModelo?: 'sim' | 'nao';
 }
@@ -183,26 +186,77 @@ function lerTrecho(v: unknown): string | undefined {
     if (typeof v === 'string') return v;
     if (!Array.isArray(v)) return undefined;
     // Número solto (`["erros=0", 75]`) também é citação: descartá-lo deixava um valor inventado passar sem conferência.
-    const partes = v.map(x => (typeof x === 'number' ? String(x) : x)).filter((x): x is string => typeof x === 'string' && x.trim() !== '');
+    // Pela mesma razão, um elemento que não é texto nem número (`{"v":75}`, `["75"]`) invalida a citação inteira.
+    const lidas = v.map(x => (typeof x === 'number' ? String(x) : x ?? ''));
+    if (!lidas.every((x): x is string => typeof x === 'string')) return undefined;
+    const partes = lidas.filter(x => x.trim() !== '');
     return partes.length ? partes.join(' … ') : undefined;
 }
 
+/** O que o juiz respondeu, para um item, ao pedido de nova citação. */
+export interface CitacaoRefeita {
+    trecho?: string;
+    /** Só `true` quando ele disse que sim. Campo ausente, "nao", 0 ou qualquer outra forma não é confirmação. */
+    sustenta: boolean;
+    /** Veredito mandado junto, que ninguém pediu: diferente do original, é o juiz voltando atrás. */
+    confere?: string;
+}
+
+const textoDoCampo = (v: unknown): string => normalizarParaBusca(String(v).trim());
+
 /**
- * Lê a resposta ao pedido de nova citação: `{"itens":[{"n":1,"trecho":["…"],"sustenta":true}]}`. `sustenta: false`
- * retira o item. Qualquer outro campo (inclusive um `confere` diferente) é ignorado: o juiz pode desistir do que marcou, nunca trocar.
+ * Lê a resposta ao pedido de nova citação: `{"itens":[{"n":1,"trecho":["…"],"sustenta":true}]}`. Devolve TODAS as respostas dadas a
+ * cada item: respondido duas vezes, uma desistência vale mais que uma confirmação, e quem sabe o que é desistência é o motor.
  */
-export function lerCitacoesRefeitas(saida: string): Map<number, string> {
-    const refeitas = new Map<number, string>();
+export function lerCitacoesRefeitas(saida: string): Map<number, CitacaoRefeita[]> {
+    const refeitas = new Map<number, CitacaoRefeita[]>();
     const itens = extrairObjetoDoVeredito(saida)?.itens;
     for (const x of Array.isArray(itens) ? itens : []) {
         const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
-        const trecho = lerTrecho(o.trecho);
         const n = typeof o.n === 'string' && /^\d+$/.test(o.n.trim()) ? Number(o.n) : o.n;
-        // Relendo a fonte, o próprio juiz retirou o que tinha marcado: o item fica sem evidência, com ou sem citação.
-        if (o.sustenta === false || String(o.sustenta).trim().toLowerCase() === 'false') continue;
-        if (typeof n === 'number' && Number.isInteger(n) && trecho) refeitas.set(n, trecho);
+        if (typeof n !== 'number' || !Number.isInteger(n)) continue;
+        refeitas.set(n, [...(refeitas.get(n) ?? []), {
+            trecho: lerTrecho(o.trecho),
+            // "sim" é o vocabulário do próprio contrato: contá-lo como desistência derrubava item certo.
+            sustenta: o.sustenta === true || ['true', 'sim'].includes(textoDoCampo(o.sustenta)),
+            confere: o.confere === undefined || o.confere === null ? undefined : textoDoCampo(o.confere),
+        }]);
     }
     return refeitas;
+}
+
+/** Palavras que aparecem em qualquer frase, além das da busca: "para" ou "mais" em comum não fazem dois textos falarem da mesma coisa. */
+const PALAVRAS_SEM_ASSUNTO: ReadonlySet<string> = new Set([...PALAVRAS_VAZIAS, 'este', 'esta', 'isto', 'esses', 'essas', 'aquele', 'aquela', 'ele', 'ela', 'eles', 'elas',
+    'sera', 'serao', 'seria', 'sendo', 'sido', 'estava', 'estavam', 'havia', 'houve', 'vai', 'vao', 'deve', 'devem', 'podem', 'tinha', 'nada',
+    'seu', 'sua', 'seus', 'suas', 'meu', 'minha', 'voce', 'sem', 'sob', 'sobre', 'entre', 'ate', 'desde', 'pelo', 'pela', 'pelos', 'pelas', 'num', 'numa', 'aos', 'mais', 'menos',
+    'muito', 'muita', 'muitos', 'muitas', 'todo', 'toda', 'todos', 'todas', 'cada', 'outro', 'outra', 'outros', 'outras', 'quando', 'onde', 'qual', 'quais', 'quem', 'porque', 'entao', 'tambem', 'ainda',
+    'apenas', 'nem', 'sim', 'aqui', 'ali', 'foi', 'foram', 'ser', 'sao', 'era', 'estao', 'tem', 'ter', 'esta', 'estar', 'ha',
+    'this', 'that', 'these', 'those', 'from', 'was', 'were', 'are', 'has', 'have', 'had', 'been', 'being', 'will', 'would', 'can', 'could', 'should', 'must', 'may', 'does', 'did', 'not', 'yes', 'you', 'your', 'its', 'all', 'any', 'when', 'where', 'which', 'who', 'into', 'than', 'then', 'there',
+    'los', 'las', 'una', 'del', 'por', 'con', 'sin', 'pero', 'donde', 'como', 'este', 'esto', 'son', 'fue', 'fueron', 'sera', 'puede', 'debe', 'hay', 'mas', 'muy']);
+
+/** As palavras de um texto, comparáveis. `forte`: basta uma em comum — palavra de 3 letras ou mais, sigla ("CPU", "TV") ou medida ("15h", "90"). */
+function palavras(texto: string): Array<{ chave: string; forte: boolean }> {
+    return (texto.normalize('NFC').match(/[\p{L}\p{N}]+/gu) ?? []).flatMap(crua => {
+        const chave = normalizarParaBusca(crua);
+        // "E1" é o número que o sistema deu à evidência: está em toda fonte e em todo item, então não aproxima nada.
+        if (PALAVRAS_SEM_ASSUNTO.has(chave) || /^E\d+$/.test(crua)) return [];
+        const forte = chave.length >= 3 || (chave.length === 2 && (/\d/.test(chave) || /^\p{Lu}+$/u.test(crua)));
+        // "90ms" e "90 ms" são a mesma medida.
+        return [{ chave, forte }, ...(chave.match(/\d{2,}/g) ?? []).map(numero => ({ chave: numero, forte: true }))];
+    });
+}
+
+/**
+ * A nova citação é o CONSERTO da que falhou, então tem de ter alguma palavra em comum com ela, com o item ou com o valor que ele traz.
+ * Não diz se a citação prova o item (isso é do juiz); recusa a linha qualquer que ele copia para cumprir a tarefa. Citação só de
+ * palavras fracas ("x = 5") é comparada por elas. Sem nada em comum, o item
+ * fica como ficava antes da segunda chance: sem evidência. Medições na ADR-014 (25/12/2026).
+ */
+export function citacaoDoMesmoAssunto(nova: string, item: Pick<ItemJulgado, 'item' | 'trecho' | 'evidencia'>): boolean {
+    const doItem = new Set(palavras([item.item, item.trecho, item.evidencia].filter(Boolean).join(' ')).map(p => p.chave));
+    const daNova = palavras(nova);
+    const fortes = daNova.filter(p => p.forte);
+    return (fortes.length ? fortes : daNova).some(p => doItem.has(p.chave));
 }
 
 const CONFERE: ReadonlySet<string> = new Set(['sim', 'nao', 'sem_evidencia']);
@@ -372,6 +426,29 @@ export function pedacosAusentes(trecho: string, fontes: string[]): string[] {
 export const MINIMO_DO_TRECHO = 4;
 
 /**
+ * O trecho [ini, fim) corta um número ou uma palavra ao meio? Só olha os caracteres colados nele. Dígito com dígito é sempre número
+ * cortado: "75" não está em "1750", nem "erros=7" em "erros=75". Ponto com três dígitos depois também: milhar ou decimal, nas duas
+ * leituras "R$ 750,00" e "R$ 1" são pedaços de "R$ 1.750,00" (fora a fração de segundo e a versão, "19:15:05.123" e "3.12.400"). No resto,
+ * ponto e vírgula não decidem: em "2026-12-25,350" separam campos, em "7,75" não, e a forma não diz qual é. Palavra cortada só conta no pedaço curto ("ok" em
+ * "token"); no longo, é cópia que parou no meio.
+ */
+function cortaAoMeio(texto: string, ini: number, fim: number, curto: boolean): boolean {
+    const mesmaClasse = (a: string | undefined, b: string | undefined, classe: RegExp) => a !== undefined && b !== undefined && classe.test(a) && classe.test(b);
+    if (/\d\.$/.test(texto.slice(Math.max(0, ini - 2), ini)) && /^\d{3}(?!\d)/.test(texto.slice(ini, ini + 4))) return true;
+    const fimDoTrecho = texto.slice(Math.max(0, fim - 5), fim);
+    if (/^\.\d{3}(?!\d)/.test(texto.slice(fim, fim + 5)) && /\d$/.test(fimDoTrecho) && !/\d[.:]\d{1,2}$/.test(fimDoTrecho)) return true;
+    return [/\d/, ...(curto ? [/\p{L}/u] : [])].some(classe => mesmaClasse(texto[ini - 1], texto[ini], classe) || mesmaClasse(texto[fim - 1], texto[fim], classe));
+}
+
+/** O pedaço está no texto, inteiro? */
+function contem(texto: string, pedaco: string): boolean {
+    for (let i = texto.indexOf(pedaco); i >= 0; i = texto.indexOf(pedaco, i + 1)) {
+        if (!cortaAoMeio(texto, i, i + pedaco.length, pedaco.length < MINIMO_DO_TRECHO)) return true;
+    }
+    return false;
+}
+
+/**
  * `partes`: pedaços que bastam como prova. Um pedaço curto não basta, mas também precisa existir: em `["p50=120 ms", "75"]` o "75"
  * inventado passava de carona no trecho verdadeiro. Só pontuação (o ")" que sobra de um corte) não diz nada e fica de fora.
  */
@@ -379,5 +456,5 @@ function conferirCitacao(trecho: string, fontes: string[]): { partes: number; au
     const texto = fontes.join('\n');
     const alvos = [normalizar(texto), normalizar(semEscapeDoJson(texto))];
     const partes = trecho.split(/…|\.\.\./).filter(p => /[\p{L}\p{N}]/u.test(p) || normalizar(p).length >= MINIMO_DO_TRECHO);
-    return { partes: partes.filter(p => normalizar(p).length >= MINIMO_DO_TRECHO).length, ausentes: partes.filter(p => !alvos.some(a => a.includes(normalizar(p)))).map(p => p.trim()) };
+    return { partes: partes.filter(p => normalizar(p).length >= MINIMO_DO_TRECHO).length, ausentes: partes.filter(p => !alvos.some(a => contem(a, normalizar(p)))).map(p => p.trim()) };
 }
