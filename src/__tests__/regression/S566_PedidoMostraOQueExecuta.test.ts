@@ -20,7 +20,9 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import type { AddressInfo } from 'net';
 import Database from 'better-sqlite3';
+import express from 'express';
 import { DiscordAdapter } from '../../channels/DiscordAdapter';
 import { TelegramAdapter } from '../../channels/TelegramAdapter';
 import { WhatsAppAdapter } from '../../channels/WhatsAppAdapter';
@@ -35,6 +37,7 @@ import { falhaDaAcaoAprovada } from '../../loop/WorkflowTypes';
 import { ToolRegistry } from '../../core/ToolRegistry';
 import { permissionRegistry } from '../../core/PermissionRegistry';
 import { OperationalMode } from '../../core/CapabilityMode';
+import { createChatRouter } from '../../dashboard/routes/chat';
 import { MemoryManager } from '../../memory/MemoryManager';
 import { ResultadosDeFerramenta, usarResultadosDeFerramenta } from '../../memory/ResultadosDeFerramenta';
 import { SessionManager } from '../../session/SessionManager';
@@ -203,6 +206,16 @@ async function main(): Promise<void> {
         const r = await rodar([LER, PASSO('exec_command', { command: 'python publicar.py "{{step_1.output}}"' })]);
         assert(!!r.pedidos[0] && !r.pedidos[0].texto.includes('Senha-Falsa-88') && /1 credencial\(is\) não aparece/.test(r.pedidos[0].texto), 'credencial de outro passo não vai para a conversa, e o pedido diz isso', r.pedidos[0]?.texto);
         assert(recebidos.some(x => String(x.args.command).includes('Senha-Falsa-88')), 'a ação aprovada recebe o valor', recebidos);
+        // O painel monta o cartão a partir do que a transação guarda, e não do texto do pedido.
+        const motor = new WorkflowEngine(new Database(':memory:'));
+        motor.createTransaction('c', 'exec_command', r.pedidos[0].params, { workflow: 'goal_step', step: 'exec_command', userGoal: 'x' });
+        const servidor = express().use('/api/chat', createChatRouter({ controller: { getActiveTurns: () => [], getWorkflowEngine: () => motor } } as any)).listen(0, '127.0.0.1');
+        await new Promise(ok => servidor.once('listening', ok));
+        const resposta = await fetch(`http://127.0.0.1:${(servidor.address() as AddressInfo).port}/api/chat/active?sessionId=c`);
+        const corpo: any = await resposta.json();
+        servidor.close();
+        const cartao = String(corpo.pendingAuth?.[0]?.detail);
+        assert(cartao.startsWith('python publicar.py') && cartao.includes('<CREDENCIAL_OCULTADA>') && !JSON.stringify(corpo).includes('Senha-Falsa-88'), 'nem para o cartão do painel', corpo);
     }
 
     console.log('\n=== S566-2 — passo que o esquema recusa: não incomoda a pessoa ===');
