@@ -62,6 +62,8 @@ export interface ChannelAttachment {
     data?: string;
     /** URL para download direto (Discord usa isso) */
     url?: string;
+    /** Tamanho em bytes que o canal declarou. Quem não traz o conteúdo por causa do teto informa aqui, e o Core sabe dizer o motivo. */
+    size?: number;
 }
 
 /** Resposta normalizada do agente para qualquer canal */
@@ -114,6 +116,17 @@ export class ErroDeEnvio extends Error {
     ) {
         super(message);
         this.name = 'ErroDeEnvio';
+    }
+}
+
+/**
+ * O arquivo recebido não pode ser baixado, e tentar de novo não muda isso: a plataforma o recusou pelo tamanho, ou o canal não
+ * tem download. Quem vê o sinal é o adaptador. `message` é o motivo, em texto que pode chegar à pessoa.
+ */
+export class DownloadRecusado extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'DownloadRecusado';
     }
 }
 

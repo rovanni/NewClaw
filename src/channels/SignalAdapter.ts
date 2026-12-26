@@ -360,6 +360,7 @@ export class SignalAdapter implements ChannelAdapter {
                         mimeType: contentType,
                         fileName: att.filename,
                         data,
+                        size: att.size,
                     });
                 } else if (contentType.startsWith('audio/')) {
                     // O signal-cli diz se é nota de voz (`isVoiceNote`). Versão que não manda o campo: nota de voz, como antes.
@@ -370,15 +371,17 @@ export class SignalAdapter implements ChannelAdapter {
                         mimeType: contentType,
                         fileName: att.filename,
                         data,
+                        size: att.size,
                     });
                 } else {
-                    type = 'document';
+                    type = contentType.startsWith('video/') ? 'video' : 'document';
                     attachments.push({
-                        type: 'document',
+                        type,
                         fileId: att.id || '',
                         mimeType: contentType,
                         fileName: att.filename,
                         data,
+                        size: att.size,
                     });
                 }
             }

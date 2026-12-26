@@ -66,7 +66,7 @@ import { mascararSegredos, ocultarCredenciais } from '../shared/segredos';
 import { computeToolInputKey } from '../shared/computeToolInputKey';
 import { mudaArquivos, podeMudarOAmbiente } from '../tools/exec_command';
 import { resolveInstallCommand } from './planning/resolveInstallCommand';
-import { inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
+import { arquivosRecebidos, inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
 import { MIN_DELIVERABLE_SIZE, resolveArtifactPathFromEvidence } from './planning/artifactContract';
 import { GOAL_LIMITS } from './GoalLimits';
 import { AcaoJaExecutada, avisoDoTrecho, comFimDoComando, fimDoComando, ChannelContext, ContextAwareTool, GroundingBlock, ProviderFailure } from './agentLoopTypes';
@@ -2164,7 +2164,7 @@ export class GoalExecutionLoop {
         if (!goal.strategiesTried.includes('deliverable_check_done')) {
             const expectedExts = inferExpectedExtensions(goal.userIntent);
             if (expectedExts.length > 0) {
-                const foundFiles = await this.checkDeliverables(expectedExts, goal.createdAt);
+                const foundFiles = await this.checkDeliverables(expectedExts, goal.createdAt, arquivosRecebidos(goal.userIntent));
                 // Fix #2: ignora arquivos já enviados nesta sessão de execução do goal
                 // Fix S1: ignora arquivos menores que MIN_DELIVERABLE_SIZE — stubs/placeholders
                 // não devem ser enviados ao usuário nem consumir replanBudget com sends inúteis.
@@ -6073,7 +6073,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
      * goalCreatedAt garante que arquivos pré-existentes no workspace não sejam
      * enviados como entregáveis do goal atual (ex: imagens promocionais do sistema).
      */
-    private async checkDeliverables(extensions: string[], goalCreatedAt: number): Promise<string[]> {
+    private async checkDeliverables(extensions: string[], goalCreatedAt: number, recebidos: ReadonlySet<string>): Promise<string[]> {
         // S9: scan nativo Node.js em vez de exec_command + find.
         // Motivo: exec_command pode estar indisponível e, quando disponível, retorna caminhos
         // relativos ao CWD do shell (diferente do CWD do Node.js) — fs.statSync falha com ENOENT
@@ -6093,7 +6093,11 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                         scan(fullPath, depth + 1);
                     } else if (extensions.some(ext => entry.name.endsWith(ext))) {
                         try {
-                            if (fs.statSync(fullPath).mtimeMs >= cutoff) {
+                            const alteradoEm = fs.statSync(fullPath).mtimeMs;
+                            // O arquivo que a pessoa enviou chega segundos antes do objetivo, dentro do buffer acima: sem isto,
+                            // o vídeo a cortar era "achado" como resultado e devolvido a ela. Editado depois, volta a contar.
+                            if (recebidos.has(entry.name) && alteradoEm <= goalCreatedAt) continue;
+                            if (alteradoEm >= cutoff) {
                                 found.push(fullPath);
                             }
                         } catch { /* arquivo desapareceu — ignorar */ }

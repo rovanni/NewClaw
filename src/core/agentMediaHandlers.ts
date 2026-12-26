@@ -1,7 +1,7 @@
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import type { NormalizedMessage, ChannelAttachment } from '../channels/ChannelAdapter';
-import { MODALIDADE_FALA } from '../channels/ChannelAdapter';
+import { MODALIDADE_FALA, DownloadRecusado } from '../channels/ChannelAdapter';
 import { MessageBus } from '../channels/MessageBus';
 import type { MemoryManager } from '../memory/MemoryManager';
 import type { ProviderFactory } from './ProviderFactory';
@@ -87,7 +87,8 @@ const MAX_DOWNLOAD_ATTEMPTS = 3;
 
 /**
  * Executa um download com repetição e espera progressiva. Devolve o buffer, ou `null` quando as
- * tentativas se esgotam — o chamador decide como reportar a falha.
+ * tentativas se esgotam — o chamador decide como reportar a falha. A recusa definitiva
+ * (`DownloadRecusado`) sobe na hora: repetir não muda o resultado.
  *
  * Agnóstico de canal e de origem dos bytes: serve tanto para `downloadFile` por fileId (Telegram)
  * quanto para `fetch` de URL (Discord), que antes não tinha repetição nenhuma.
@@ -101,6 +102,7 @@ async function downloadWithRetry(
         try {
             return await download();
         } catch (e) {
+            if (e instanceof DownloadRecusado) throw e;
             logger.warn('download_failed', `${what} attempt=${attempt}/${MAX_DOWNLOAD_ATTEMPTS} error=${errorMessage(e)}`);
             if (attempt === MAX_DOWNLOAD_ATTEMPTS) {
                 logger.error('download_exhausted', e);
@@ -191,48 +193,49 @@ export function appendTranscription(msg: NormalizedMessage, transcription: strin
     if (fala) msg.metadata = { ...msg.metadata, modalidade: MODALIDADE_FALA };
 }
 
-/** Os bytes do áudio, venham de onde vierem (inline, URL ou fileId), ou o motivo de não terem chegado. */
-async function obterAudio(msg: NormalizedMessage, attachment: ChannelAttachment, messageBus: MessageBus): Promise<Buffer | string> {
-    const fileId = attachment.fileId;
+/**
+ * Os bytes de um anexo, venham de onde vierem (inline, URL ou fileId), ou o motivo de não terem chegado. Um único lugar para
+ * todos os tipos: documento e foto tinham cada um a sua cópia, escolhida pelo nome do canal.
+ */
+async function obterAnexo(
+    msg: NormalizedMessage, attachment: ChannelAttachment, messageBus: MessageBus, logger: ReturnType<typeof createLogger>,
+): Promise<Buffer | string> {
+    const { type, data, url, fileId } = attachment;
 
-    if (attachment.data) {
+    if (data) {
         // Canais sem download por fileId (ex: web) enviam o conteúdo já em base64.
-        if (inlineAttachmentTooLarge(attachment.data)) {
-            voiceLog.warn('audio_inline_too_large', `bytes~=${Buffer.byteLength(attachment.data, 'base64')} limit=${MessageBus.MAX_ATTACHMENT_BYTES}`);
+        if (inlineAttachmentTooLarge(data)) {
+            logger.warn('attachment_inline_too_large', `type=${type} bytes~=${Buffer.byteLength(data, 'base64')} limit=${MessageBus.MAX_ATTACHMENT_BYTES}`);
             return attachmentTooLargeMessage();
         }
-        const audioBuffer = Buffer.from(attachment.data, 'base64');
-        voiceLog.info('audio_from_inline_data', `size=${audioBuffer.length} type=${attachment.type}`);
-        return audioBuffer;
-    } else if (attachment.url) {
-        // Discord entrega o áudio via CDN URL — sem fileId/downloadFile por adapter.
-        const url = attachment.url;
-        const downloaded = await downloadWithRetry('audio_url', voiceLog, () => fetchBuffer(url));
-        if (!downloaded) {
-            return `⚠️ Falha ao baixar o arquivo de áudio do canal ${msg.channel}. Tente reenviar.`;
-        }
-        voiceLog.info('audio_from_url', `size=${downloaded.length} type=${attachment.type}`);
-        return downloaded;
-    } else {
-        if (!fileId) {
-            voiceLog.error('missing_file_id', 'fileId ausente no attachment');
-            return '⚠️ Não foi possível obter o arquivo de áudio (fileId ausente).';
-        }
-
-        const downloaded = await downloadWithRetry(
-            'audio_file', voiceLog, () => messageBus.downloadFile(msg.channel, fileId),
-        );
-        if (!downloaded) {
-            return `⚠️ Falha ao baixar o arquivo de áudio do canal ${msg.channel}. Tente reenviar.`;
-        }
-        voiceLog.info('audio_downloaded', `size=${downloaded.length} type=${attachment.type}`);
-        return downloaded;
+        return Buffer.from(data, 'base64');
     }
+    // WhatsApp e Signal não trazem o conteúdo acima do teto: o tamanho declarado diz que foi isso, e não uma falha de rede.
+    if (attachment.size !== undefined && attachment.size > MessageBus.MAX_ATTACHMENT_BYTES) return attachmentTooLargeMessage();
+    if (!url && !fileId) {
+        logger.error('missing_file_id', `type=${type}: sem data, url nem fileId`);
+        return '⚠️ O canal não informou como baixar o arquivo.';
+    }
+
+    let baixado: Buffer | null;
+    try {
+        // Discord entrega o anexo via CDN URL — sem fileId/downloadFile por adapter.
+        baixado = url
+            ? await downloadWithRetry(`${type}_url`, logger, () => fetchBuffer(url))
+            : await downloadWithRetry(type, logger, () => messageBus.downloadFile(msg.channel, fileId!));
+    } catch (err) {
+        if (!(err instanceof DownloadRecusado)) throw err;
+        logger.warn('download_refused', `type=${type} ${err.message}`);
+        return `⚠️ ${err.message}`;
+    }
+    if (!baixado) return `⚠️ Falha ao baixar o arquivo do canal ${msg.channel}. Tente reenviar.`;
+    logger.info('attachment_downloaded', `type=${type} size=${baixado.length}`);
+    return baixado;
 }
 
-type Transcricao = { texto: string } | { falhou: 'sem_fala' | 'indisponivel' };
+type Transcricao = { texto: string } | { falhou: 'sem_fala' | 'indisponivel' | 'audio_nao_extraido' };
 
-async function transcrever(audioBuffer: Buffer, tmpDir: string): Promise<Transcricao> {
+async function transcrever(audioBuffer: Buffer, tmpDir: string, tipo: ChannelAttachment['type']): Promise<Transcricao> {
     // Convert OGG/OGA (Telegram Opus) to WAV 16kHz mono — whisper.cpp requires WAV
     const fs = await import('fs/promises');
     const pathMod = await import('path');
@@ -253,6 +256,8 @@ async function transcrever(audioBuffer: Buffer, tmpDir: string): Promise<Transcr
         voiceLog.info('audio_converted', `oggSize=${audioBuffer.length} wavSize=${wavBuffer.length}`);
     } catch (convErr) {
         voiceLog.warn('audio_conversion_failed', errorMessage(convErr));
+        // Um áudio que não converteu ainda pode ser lido pelo transcritor; um vídeo inteiro, não. Vídeo mudo também para aqui.
+        if (tipo === 'video') return { falhou: 'audio_nao_extraido' };
         wavBuffer = audioBuffer;
     } finally {
         await fs.unlink(tmpOgg).catch(() => {});
@@ -348,9 +353,9 @@ export async function transcribeAttachment(
     tmpDir: string
 ): Promise<string | null> {
     try {
-        const audio = await obterAudio(msg, attachment, messageBus);
+        const audio = await obterAnexo(msg, attachment, messageBus, voiceLog);
         if (typeof audio === 'string') return audio;
-        const r = await transcrever(audio, tmpDir);
+        const r = await transcrever(audio, tmpDir, attachment.type);
         if ('texto' in r) {
             appendTranscription(msg, r.texto, attachment.type);
             return null;
@@ -364,28 +369,31 @@ export async function transcribeAttachment(
     }
 }
 
-/** Extensão de um áudio que chegou sem nome (WhatsApp, música encaminhada). Tipo fora da lista fica sem extensão. */
-const EXTENSAO_DO_AUDIO: Readonly<Record<string, string>> = {
+/** Extensão de um áudio ou vídeo que chegou sem nome (WhatsApp, mídia encaminhada). Tipo fora da lista fica sem extensão. */
+const EXTENSAO_DA_MIDIA: Readonly<Record<string, string>> = {
     'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/mp4': '.m4a', 'audio/x-m4a': '.m4a', 'audio/m4a': '.m4a', 'audio/aac': '.aac',
     'audio/ogg': '.ogg', 'audio/opus': '.opus', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/flac': '.flac', 'audio/x-flac': '.flac',
+    'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm', 'video/x-matroska': '.mkv', 'video/3gpp': '.3gp', 'video/x-msvideo': '.avi',
 };
 
-function nomeDoAudio(attachment: ChannelAttachment): string {
-    const nome = attachment.fileName?.trim() || `audio_${Date.now()}`;
+function nomeDaMidia(attachment: ChannelAttachment): string {
+    const nome = attachment.fileName?.trim() || `${attachment.type}_${Date.now()}`;
     // "Vol. 2" e "No. 1" são título, não extensão.
     if (/^\.(?=.*[a-z])[a-z0-9]{2,4}$/i.test(pathStatic.extname(nome))) return nome;
-    return nome + (EXTENSAO_DO_AUDIO[(attachment.mimeType ?? '').split(';')[0].trim().toLowerCase()] ?? '');
+    return nome + (EXTENSAO_DA_MIDIA[(attachment.mimeType ?? '').split(';')[0].trim().toLowerCase()] ?? '');
 }
 
 /**
- * Arquivo de áudio (música, gravação, podcast): é um arquivo da pessoa, como um documento, e fica salvo no workspace. A
- * transcrição vem junto quando há fala; sem fala, o arquivo continua recebido e o fato diz só que não há o que transcrever.
+ * Arquivo de áudio ou vídeo (música, gravação, podcast, filmagem): é um arquivo da pessoa, como um documento, e fica salvo no
+ * workspace. A transcrição vem junto quando há fala; sem fala, o arquivo continua recebido e o fato diz só que não há o que
+ * transcrever.
  *
- * Antes ele passava pelo caminho da nota de voz: era transcrito e apagado. Caso real (26/12/2026): a pessoa mandou uma música
- * pedindo para pô-la numa playlist; o agente recebeu "não consegui entender o áudio, pode falar novamente" e, sem o arquivo,
- * baixou outra gravação da internet.
+ * Antes o áudio passava pelo caminho da nota de voz: era transcrito e apagado. Caso real (26/12/2026): a pessoa mandou uma
+ * música pedindo para pô-la numa playlist; o agente recebeu "não consegui entender o áudio, pode falar novamente" e, sem o
+ * arquivo, baixou outra gravação da internet. O vídeo nem chegava: o Telegram o ignorava em silêncio, e nos outros canais
+ * faltava o processador.
  */
-export async function handleAudioFileAttachment(
+export async function handleMediaFileAttachment(
     msg: NormalizedMessage,
     attachment: ChannelAttachment,
     messageBus: MessageBus,
@@ -393,27 +401,28 @@ export async function handleAudioFileAttachment(
     memory?: MemoryManager,
 ): Promise<string | null> {
     try {
-        const audio = await obterAudio(msg, attachment, messageBus);
-        if (typeof audio === 'string') return audio;
+        const midia = await obterAnexo(msg, attachment, messageBus, voiceLog);
+        if (typeof midia === 'string') return midia;
 
-        const nome = nomeDoAudio(attachment);
-        const { safeFileName, targetPath } = await salvarNoWorkspace(nome, audio);
-        voiceLog.info('audio_saved', `Saved to ${targetPath}`, { path: targetPath, size: audio.length });
+        const nome = nomeDaMidia(attachment);
+        const { safeFileName, targetPath } = await salvarNoWorkspace(nome, midia);
+        voiceLog.info('media_saved', `Saved to ${targetPath}`, { path: targetPath, size: midia.length });
         acrescentarAoTexto(msg, fatoDoArquivo(nome, safeFileName));
         if (memory) refreshWorkspaceIndex(memory);
 
         // O arquivo já está salvo: daqui em diante, nenhuma falha pode virar "anexo não processado".
-        const r = await transcrever(audio, tmpDir).catch((err): Transcricao => {
+        const r = await transcrever(midia, tmpDir, attachment.type).catch((err): Transcricao => {
             voiceLog.error('transcription_failed', err);
             return { falhou: 'indisponivel' };
         });
         appendTranscription(msg, 'texto' in r ? r.texto
             : r.falhou === 'sem_fala' ? '(nenhuma fala reconhecida; o arquivo pode ser música ou outro som)'
+            : r.falhou === 'audio_nao_extraido' ? '(não foi feita: não deu para extrair o áudio deste vídeo; o arquivo está salvo)'
             : '(não foi feita: o transcritor não respondeu; o arquivo está salvo)', attachment.type);
         return null;
     } catch (err) {
-        voiceLog.error('audio_file_failed', err);
-        return `⚠️ Erro ao processar o arquivo de áudio: ${errorMessage(err)}`;
+        voiceLog.error('media_file_failed', err);
+        return `⚠️ Erro ao processar o arquivo de ${attachment.type === 'video' ? 'vídeo' : 'áudio'}: ${errorMessage(err)}`;
     }
 }
 
@@ -428,58 +437,32 @@ export async function handleDocumentAttachment(
     providerFactory?: ProviderFactory
 ): Promise<string | null> {
     try {
-        const channel = msg.channel;
-        let fileBuffer: Buffer | null = null;
         const fileName = attachment.fileName || `file_${Date.now()}`;
+        const fileBuffer = await obterAnexo(msg, attachment, messageBus, documentLog);
+        if (typeof fileBuffer === 'string') return fileBuffer;
 
-        if (channel === 'telegram') {
-            const fileId = attachment.fileId;
-            if (!fileId) {
-                documentLog.error('missing_file_id', 'fileId ausente no attachment');
-            } else {
-                documentLog.info('downloading_from_telegram', `Downloading ${fileName}`);
-                fileBuffer = await downloadWithRetry(
-                    'document', documentLog, () => messageBus.downloadFile('telegram', fileId),
-                );
-            }
-        } else if (channel === 'discord' && attachment.url) {
-            const url = attachment.url;
-            documentLog.info('downloading_from_discord', `Downloading ${fileName}`, { url });
-            fileBuffer = await downloadWithRetry('document_url', documentLog, () => fetchBuffer(url));
-        } else if (attachment.data) {
-            if (inlineAttachmentTooLarge(attachment.data)) {
-                documentLog.warn('document_inline_too_large', `bytes~=${Buffer.byteLength(attachment.data, 'base64')} limit=${MessageBus.MAX_ATTACHMENT_BYTES}`);
-                return attachmentTooLargeMessage();
-            }
-            fileBuffer = Buffer.from(attachment.data, 'base64');
+        const { safeFileName, targetPath } = await salvarNoWorkspace(fileName, fileBuffer);
+        documentLog.info('document_saved', `Saved to ${targetPath}`, { path: targetPath, size: fileBuffer.length });
+
+        const isImage = visionProfile != null && (
+            (attachment.mimeType != null && attachment.mimeType.startsWith('image/')) ||
+            IMAGE_EXTENSIONS.test(safeFileName)
+        );
+        if (isImage) {
+            const mimeInfo = attachment.mimeType ? ` (${attachment.mimeType})` : '';
+            documentLog.info('image_document_detected', `[VISION] image detected via document: ${safeFileName}${mimeInfo}`);
+            documentLog.info('image_processing', `[VISION] processing image: ${safeFileName}`);
+            const visionDescription = await processVision(fileBuffer, safeFileName, visionProfile, providerFactory);
+            documentLog.info('image_analysis_complete', `[VISION] analysis completed: ${safeFileName} (${visionDescription.length} chars)`);
+            msg.text = (msg.text || '') + `\n[IMAGEM RECEBIDA: ${safeFileName}]\n[DESCRIÇÃO DA VISÃO]: ${visionDescription}\n`;
+        } else {
+            msg.text = (msg.text || '') + `\n${fatoDoArquivo(fileName, safeFileName)}\n`;
         }
 
-        if (fileBuffer) {
-            const { safeFileName, targetPath } = await salvarNoWorkspace(fileName, fileBuffer);
-            documentLog.info('document_saved', `Saved to ${targetPath}`, { path: targetPath, size: fileBuffer.length });
+        // Refresh the workspace index so the model sees all files after this upload.
+        if (memory) refreshWorkspaceIndex(memory);
 
-            const isImage = visionProfile != null && (
-                (attachment.mimeType != null && attachment.mimeType.startsWith('image/')) ||
-                IMAGE_EXTENSIONS.test(safeFileName)
-            );
-            if (isImage) {
-                const mimeInfo = attachment.mimeType ? ` (${attachment.mimeType})` : '';
-                documentLog.info('image_document_detected', `[VISION] image detected via document: ${safeFileName}${mimeInfo}`);
-                documentLog.info('image_processing', `[VISION] processing image: ${safeFileName}`);
-                const visionDescription = await processVision(fileBuffer, safeFileName, visionProfile, providerFactory);
-                documentLog.info('image_analysis_complete', `[VISION] analysis completed: ${safeFileName} (${visionDescription.length} chars)`);
-                msg.text = (msg.text || '') + `\n[IMAGEM RECEBIDA: ${safeFileName}]\n[DESCRIÇÃO DA VISÃO]: ${visionDescription}\n`;
-            } else {
-                msg.text = (msg.text || '') + `\n${fatoDoArquivo(fileName, safeFileName)}\n`;
-            }
-
-            // Refresh the workspace index so the model sees all files after this upload.
-            if (memory) refreshWorkspaceIndex(memory);
-
-            return null;
-        }
-
-        return `⚠️ Falha ao baixar o arquivo do canal ${channel}.`;
+        return null;
     } catch (err) {
         documentLog.error('document_handling_failed', err);
         return `⚠️ Erro ao processar documento: ${errorMessage(err)}`;
@@ -531,39 +514,16 @@ export async function handlePhotoAttachment(
     providerFactory?: ProviderFactory
 ): Promise<string | null> {
     try {
-        const channel = msg.channel;
-        let fileBuffer: Buffer | null = null;
-        let fileName = attachment.fileName || `photo_${Date.now()}.jpg`;
+        const fileName = attachment.fileName || `photo_${Date.now()}.jpg`;
+        const fileBuffer = await obterAnexo(msg, attachment, messageBus, visionLog);
+        if (typeof fileBuffer === 'string') return fileBuffer;
 
-        if (channel === 'telegram') {
-            const fileId = attachment.fileId;
-            if (fileId) {
-                fileBuffer = await downloadWithRetry(
-                    'photo', visionLog, () => messageBus.downloadFile('telegram', fileId),
-                );
-                if (fileBuffer) fileName = `photo_${Date.now()}.jpg`;
-            }
-        } else if (channel === 'discord' && attachment.url) {
-            const url = attachment.url;
-            fileBuffer = await downloadWithRetry('photo_url', visionLog, () => fetchBuffer(url));
-        } else if (attachment.data) {
-            if (inlineAttachmentTooLarge(attachment.data)) {
-                visionLog.warn('photo_inline_too_large', `bytes~=${Buffer.byteLength(attachment.data, 'base64')} limit=${MessageBus.MAX_ATTACHMENT_BYTES}`);
-                return attachmentTooLargeMessage();
-            }
-            fileBuffer = Buffer.from(attachment.data, 'base64');
-        }
+        const { safeFileName, targetPath } = await salvarNoWorkspace(fileName, fileBuffer);
+        visionLog.info('photo_saved', `Saved to ${targetPath}`, { path: targetPath, size: fileBuffer.length });
 
-        if (fileBuffer) {
-            const { safeFileName, targetPath } = await salvarNoWorkspace(fileName, fileBuffer);
-            visionLog.info('photo_saved', `Saved to ${targetPath}`, { path: targetPath, size: fileBuffer.length });
-
-            const visionDescription = await processVision(fileBuffer, safeFileName, visionProfile, providerFactory);
-            msg.text = (msg.text || '') + `\n[IMAGEM RECEBIDA: ${safeFileName}]\n[DESCRIÇÃO DA VISÃO]: ${visionDescription}\n`;
-            return null;
-        }
-
-        return `⚠️ Falha ao baixar a imagem do canal ${channel}.`;
+        const visionDescription = await processVision(fileBuffer, safeFileName, visionProfile, providerFactory);
+        msg.text = (msg.text || '') + `\n[IMAGEM RECEBIDA: ${safeFileName}]\n[DESCRIÇÃO DA VISÃO]: ${visionDescription}\n`;
+        return null;
     } catch (err) {
         visionLog.error('photo_handling_failed', err);
         return `⚠️ Erro ao processar imagem: ${errorMessage(err)}`;

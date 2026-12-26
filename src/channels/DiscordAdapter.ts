@@ -359,9 +359,9 @@ export class DiscordAdapter implements ChannelAdapter {
                             duration: undefined,
                         });
                     } else {
-                        type = 'document';
+                        type = contentType.startsWith('video/') ? 'video' : 'document';
                         attachments.push({
-                            type: 'document',
+                            type,
                             fileId: attachment.id,
                             url: attachment.url,
                             fileName: attachment.name || undefined,
