@@ -9,6 +9,9 @@
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/rovanni/NewClaw/pulls)
 
 
+> [!IMPORTANT]
+> **AI training notice:** the author does not consent to the use of this project to train AI models, by Anthropic or by anyone else. This covers code, docs, issues and pull requests. Full statement: [AI_TRAINING_NOTICE.md](AI_TRAINING_NOTICE.md).
+
 > **Security:** [Security Policy](SECURITY.md) — how to report a vulnerability privately.
 >
 > **Technical docs:** [Technical Overview](docs/TECHNICAL_OVERVIEW.md) — architecture, the goal-driven
