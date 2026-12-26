@@ -69,7 +69,8 @@ async function main() {
     // ── 2 e 3. Comportamento real do middleware, via HTTP ──────────────────────
     const app = express();
     app.post('/api/chat', uploadFiles, (req, res) => {
-        const files = (req.files as Array<{ originalname: string }>) || [];
+        const recebidos = req.files;
+        const files = Array.isArray(recebidos) ? recebidos : [];
         res.json({ ok: true, files: files.length, nomes: files.map((f) => f.originalname) });
     });
     const server = app.listen(0);
