@@ -259,7 +259,7 @@ observações `faltou` não apontam entrada obrigatória ausente.
     fonte com os segredos mascarados (ADR-019), que é o texto que o juiz lê. (5) Só a citação conferida segue adiante como "na fonte".
   - **O primeiro pedido do juiz contra a evidência não mudou, e isso é decisão.** Três versões que falavam de lista nele foram medidas e
     descartadas: o juiz passou a juntar afirmações num item só (10 de 42 execuções do caso da lista de músicas, contra 0 de 18 no pedido
-    atual; na medição final, com o pedido atual, 2 de 24), a copiar pedaços demais e, na terceira, **aprovou uma resposta errada**.
+    atual; em medição posterior, com o pedido atual, 2 de 24), a copiar pedaços demais e, na terceira, **aprovou uma resposta errada**.
   - **`sustenta` e a barreira de assunto também saíram de medição.** Com 18 afirmações falsas marcadas como certas e mal citadas de
     propósito, sem essa pergunta o juiz copiava uma linha qualquer e 15 passavam; com ela, 2. A nova citação precisa ainda ter uma palavra
     ou um número em comum com o item, com o valor que ele traz ou com a citação que falhou (`citacaoDoMesmoAssunto`): aplicada às respostas já gravadas, a barreira
@@ -268,23 +268,37 @@ observações `faltou` não apontam entrada obrigatória ausente.
     prova o item, só recusa a que não conserta nada; o item recusado fica como ficava antes da segunda chance.
   - **Número cortado ao meio não é citação.** "erros=7" era achado dentro de "erros=75", e "75" dentro de "1750", em qualquer tamanho de
     trecho e desde antes desta mudança. A conferência agora recusa dígito colado em dígito, o milhar
-    cortado ("R$ 750,00" não é "R$ 1.750,00") e o sinal de menos perdido ("5 graus" não é "-5 graus"). No resto, ponto e vírgula não decidem, porque a forma não diz se separam campos (data, versão, lista) ou casas decimais. Refeita sobre 3.530 citações gravadas (quatro
-    medições e duas repetições), nenhuma que valia deixou de valer.
-  - **Revisões independentes (25/12).** A primeira achou nove defeitos na versão inicial; a segunda, onze na correção deles; a terceira, sete na
-    correção seguinte. Dois eram graves: um pedaço curto com hífen ("-5") lançava exceção e o veredito inteiro se perdia; e a regra do número
+    cortado ("R$ 750,00" não é "R$ 1.750,00"), a casa inteira antes do ponto ("25 ms" não é "1.25 ms") e o sinal de menos perdido, com ou
+    sem moeda ("R$ 750,00" não é "-R$ 750,00"). Zero à esquerda de um número solto não conta: "122" vale por "0122". No resto, ponto e vírgula não decidem, porque a forma não diz se separam campos (data, versão, lista) ou casas decimais. Refeita sobre 5.113 citações gravadas,
+    nenhuma que valia deixou de valer.
+  - **Revisões independentes (25 e 26/12).** A primeira achou nove defeitos na versão inicial; a segunda, onze na correção deles; a terceira, sete na
+    correção seguinte; as cinco últimas trataram só do número cortado e do texto do segundo pedido. Dois eram graves: um pedaço curto com hífen ("-5") lançava exceção e o veredito inteiro se perdia; e a regra do número
     cortado, na forma que interpretava vírgula e ponto, parava o processo por 40 s com uma lista de 78 KB (por isso a regra atual só olha o vizinho). Foram corrigidos com teste, fora os que estão em "Limites". Os que explicam o
     desenho: só confirmação explícita mantém o item; entre uma confirmação e uma desistência do mesmo item, em qualquer ordem, fica a
     desistência; um "nao" dito em qualquer das duas leituras continua registrado como contradição apontada, e a resposta não sai só com
     aviso; o número do item é o da resposta do próprio juiz; o registro separa o que não foi pedido, o que ele retirou e o que não tinha
     relação com o item, e guarda a versão do segundo pedido.
-  - **Medição final** (Qwen4 local, níveis baixo e alto, motor real): 93 de 94 vereditos certos, nenhuma resposta errada aprovada; na lista
-    de músicas certa, 11 de 12 (antes, 10 de 12). A segunda chance ocorreu em 7 de 94 e somou 11,9% dos tokens de saída. Refazendo só a
-    citação das 15 falhas reais da nuvem: 12 certas, 2 ainda "não avaliável", 1 "reprovado".
+  - **Medição final** (26/12, Qwen4 local, motor real, com o texto atual do segundo pedido). As regras de número mudaram depois dela e
+    foram conferidas sobre as respostas gravadas, sem chamar o modelo de novo.
+    - Vereditos completos, níveis baixo e alto: 84 de 86 certos, e nenhuma resposta errada aprovada. Os 2 errados saíram "não avaliável".
+    - Só a citação das 15 falhas reais da nuvem, refeita: 11 certas, 3 "não avaliável", 1 "reprovado".
+    - Vereditos certos com a citação estragada de propósito, contradições e ausências verdadeiras: 54 de 56 mantidos no nível baixo, 27 de 28 no alto.
+      Os 3 perdidos viraram "não avaliável". Nenhuma contradição se perdeu.
+    - Afirmações falsas dadas como certas e mal citadas de propósito: **7 de 126 passaram no nível baixo e 1 de 54 no alto**.
+    - App inteiro: 7 citações estragadas no caminho foram refeitas e aceitas, e a resposta saiu certa.
+  - **Tentativa descartada.** Nas que passaram, a resposta dizia que algo não estava numa lista de mais de mil linhas; o juiz achava só um
+    parecido e afirmava ter procurado. Mandar, no segundo pedido, procurar o que contradiz a marca não mudou o resultado (5 de 108 com a
+    frase, 6 de 108 sem ela), e a primeira redação levava a retirar um "nao" certo. A frase saiu. O erro é de leitura do modelo, e o mesmo
+    juízo passaria se a primeira citação viesse bem copiada; o que mudou o número foi o nível de raciocínio, assunto da decisão sobre
+    nível por função, que recebe esta medição.
   - **Limites.** A conferência prova que o trecho existe, não que ele basta: uma linha real sobre o mesmo assunto, mas
     incompleta, passa, como já passaria se fosse a primeira citação. Quando o juiz não citou nada na primeira vez, só resta comparar com o
     item, e uma linha certa pode não ter palavra em comum com ele: fonte em outra língua, ou contagem que cita uma linha da lista (1 das 5 citações
     recuperadas do Qwen4). O item fica sem evidência, como antes: aceitar qualquer linha nesse caso deixaria passar dado inventado. Um
     pedaço de número separado por vírgula ainda é achado ("75" em "7,75"; "750.00" em "1,750.00" sem símbolo de moeda), e com quatro
-    caracteres ou mais prova sozinho, porque a vírgula também separa campos; e o
+    caracteres ou mais prova sozinho, porque a vírgula também separa campos. Também passam as casas decimais cortadas à direita ("1" em
+    "1.25", mesma forma de "Node 20" em "Node 20.11"), o milhar com espaço ("750 000" em "1 750 000") e o negativo escrito de outro jeito
+    ("(R$ 750,00)", "- R$ 750,00", "-BRL 750,00"). No sentido contrário, são recusados, e custam a segunda chamada, o fim de data, versão ou IP
+    ("11.1" em "Node 20.11.1") e o item de lista com traço colado ("5 camisas" em "-5 camisas"). O
     mesmo número escrito de outra forma ("12.5" e "12.50") não casa e custa a segunda chamada. O "reprovado" acima é erro de julgamento que antes ficava
     escondido como "não avaliável". As 15 falhas foram refeitas por outro modelo (Qwen4), não pelo modelo de nuvem que as produziu.
