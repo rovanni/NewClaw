@@ -98,7 +98,8 @@ async function main(): Promise<void> {
     assert(m3.content.includes(`\n2. ${MEDIANA}`) && /"n":2,/.test(m3.content), 'com o número que o item tem na resposta do próprio juiz: numerar de novo trocava a citação de item', m3.content);
     assert(/"sustenta":true\|false/.test(m3.content) && /as fontes confirmam o que você marcou/.test(m3.content), 'e pergunta se, relendo, a fonte confirma: sem isso o juiz copiava uma linha qualquer e a afirmação falsa passava', m3.content);
     assert(/tem de falar do assunto do item/.test(m3.content) && /Não encurte uma citação só para tirar a parte que não existe/.test(m3.content), 'citação do assunto do item, sem esconder a parte inventada');
-    assert(/procure nas fontes o que CONTRADIZ o item/.test(m3.content) && /achar só parecidos não prova a ausência/.test(m3.content), 'antes de confirmar, o juiz procura o que contradiz o item: numa ausência, a própria coisa dita ausente');
+    assert(/procure nas fontes o que contradiz o que você MARCOU/.test(m3.content) && /Se marcou "sim" num item que diz que algo não está nelas, procure exatamente esse algo/.test(m3.content), 'antes de confirmar, o juiz procura o que contradiz a MARCA dele: falar do item mandava retirar o "nao" certo de uma ausência falsa');
+    assert(/se estiver lá, "sustenta" é false; se, percorrida a fonte, só houver parecidos, "sustenta" é true e a citação é o mais parecido/.test(m3.content), 'e diz o que responder nos dois casos: sem isso a ausência verdadeira poderia ser retirada');
     assert(c2[1].opts.raciocinio === c2[0].opts.raciocinio && c2[1].opts.saidaJson === true, 'no modo de raciocínio que deu o veredito, com saída JSON');
     assert(c2[1].opts.diag.phase !== c2[0].opts.diag.phase, 'com fase própria: não entra na medição de custo do veredito', c2[1].opts.diag);
 
