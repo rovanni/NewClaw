@@ -25,6 +25,7 @@ import { PerfilDoJuiz } from '../../validation/perfilDoJuiz';
 import { ValidationEngine } from '../../validation/ValidationEngine';
 import { criarRegistroPadrao } from '../../validation/motorPadrao';
 import { persistConfigToEnv } from '../../dashboard/routes/config';
+import { GoalExecutionLoop } from '../../loop/GoalExecutionLoop';
 
 let passed = 0;
 let failed = 0;
@@ -248,6 +249,24 @@ async function main(): Promise<void> {
             ['memory/DomainRegistry.ts', "funcao: 'classifierModel'"], ['loop/RiskAnalyzer.ts', "funcao: 'riskModel'"], ['loop/AgentLoop.ts', 'funcao: chatProfile?.category'], ['core/agentMediaHandlers.ts', "raciocinioDaFuncao?.('vision'"],
         ]) assert(ler(arquivo).includes(trecho), `${arquivo} informa ${trecho}`);
         assert((ler('loop/AgentLoop.ts').match(/definirNiveis\?\.\(/g) ?? []).length === 2, 'o AgentLoop entrega as escolhas na partida e a cada mudança de configuração');
+
+        // O aprendizado de skills usa o modelo do planejador, e por isso segue o nível dele: a chamada de verdade, até o corpo HTTP.
+        const pf = fabrica(CALADO);
+        const aprender = async (doPlanejador: string) => {
+            const laco = Object.assign(Object.create(GoalExecutionLoop.prototype), { providerFactory: pf, planner: { getModel: () => doPlanejador } }) as { chamarLLMDeAprendizado(pedido: string, goalId: string): Promise<string | null> };
+            respostas = ['{"aprender": false}'];
+            const texto = await laco.chamarLLMDeAprendizado('revise a tarefa', 's572-goal');
+            const c = corpos[corpos.length - 1];
+            return { texto, modelo: c.model, think: c.think };
+        };
+        pf.definirNiveis({ nivel_plannerModel: `high@${NAO_DESLIGA}` });
+        const comNivel = await aprender(NAO_DESLIGA);
+        assert(comNivel.think === 'high' && comNivel.modelo === NAO_DESLIGA && comNivel.texto === '{"aprender": false}', 'aprendizado de skills: vai no modelo e no nível do planejador', comNivel);
+        const trocado = await aprender(OUTRO);
+        assert(trocado.think === undefined && trocado.modelo === OUTRO, 'planejador trocado: o aprendizado segue no padrão do novo modelo', trocado);
+        pf.definirNiveis({ nivel_chat: `high@${NAO_DESLIGA}` });
+        const semNivel = await aprender(NAO_DESLIGA);
+        assert(semNivel.think === undefined && semNivel.modelo === NAO_DESLIGA, 'sem nível no planejador: o aprendizado continua como antes', semNivel);
     }
 
     console.log('\n=== S572-8 — o painel ===');

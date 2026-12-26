@@ -259,12 +259,16 @@ configuração.
 
 ## Validação
 
-- **Regressão:** `S572`, com um servidor Ollama simulado por HTTP, e 20 mutações, todas reprovadas pelo teste.
+- **Regressão:** `S572`, com um servidor Ollama simulado por HTTP, e 22 mutações, todas reprovadas pelo teste.
 - **Windows, instância isolada, modelo local real (26/12/2026):** com "desligado" escolhido para conversa e demais conferências, um repassador
   entre o NewClaw e o Ollama gravou `think: false` só nessas chamadas. Planejador, classificador e tarefa seguiram sem o campo. A escolha
   sobreviveu ao reinício, e o aviso de modelo trocado apareceu no painel.
 - **Conversa completa na mesma instância, com o código final (26/12/2026):** a conversa e a primeira tentativa do juiz foram com
   `think: false`; a segunda tentativa do juiz foi com o padrão do modelo; a resposta foi entregue.
+- **Aprendizado de skill, Windows, modelo local real (26/12/2026):** com "desligado" escolhido para o planejador, o planejador e o
+  aprendizado foram com `think: false`, e a skill foi criada. Conversa, classificador e a primeira tentativa dos juízes seguiram no padrão.
+- **Painel, navegador real (26/12/2026):** "Apagar essa escolha" nos dois avisos (outro modelo e nível não declarado): o aviso some, o `.env`
+  fica sem a escolha apagada, e as escolhas das outras funções permanecem.
 - **Testes afetados (26/12/2026, 488 de 559; não é a suíte completa):** 483 passaram, 3 falharam e 2 foram ignorados (`S167` e `S168`, pacote
   opcional ausente nesta máquina). As falhas (`S416`, `S443`, `S483`) eram testes presos à forma antiga do código. Foram atualizados, passam
   isolados e reprovam quatro mutações.
