@@ -545,7 +545,7 @@ export class GoalExecutionLoop {
         const { timeoutMs } = this.providerFactory.getBudgetAuxiliar('validacao', pedido.length);
         const r = await this.providerFactory.chatWithFallback(
             [{ role: 'user', content: pedido }], undefined, undefined, timeoutMs, undefined, this.planner.getModel() || undefined,
-            { reasoningIntensive: true, diag: { component: 'SkillLearner', role: 'skill_writer', phase: 'aprender_com_trajetoria', goalId } },
+            { funcao: 'plannerModel', reasoningIntensive: true, diag: { component: 'SkillLearner', role: 'skill_writer', phase: 'aprender_com_trajetoria', goalId } },
         );
         return r.status === 'success' && r.content ? r.content : null;
     }

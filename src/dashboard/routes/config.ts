@@ -8,6 +8,7 @@ import { MAX_UPLOAD_FILES } from './chat';
 import { isNativePickerPolicyAllowed } from '../../core/DirectoryPickerService';
 import { applyEnvUpdates } from '../../shared/envSerializer';
 import { VARIAVEL_DO_MODELO_NATIVO, type ModelosNativos } from '../../core/ProviderFactory';
+import { FUNCOES_COM_NIVEL, VARIAVEL_DO_NIVEL, chaveDoNivel } from '../../core/providerTypes';
 
 const log = createLogger('Dashboardserver');
 
@@ -75,6 +76,8 @@ export function persistConfigToEnv(ctx: DashboardContext): string[] | null {
         for (const [provedor, variavel] of Object.entries(VARIAVEL_DO_MODELO_NATIVO)) {
             updates[variavel] = ctx.config.modelosNativos?.[provedor as keyof ModelosNativos] || '';
         }
+        // ADR-062: o nível de raciocínio de cada função (vazio = o padrão do modelo).
+        for (const funcao of FUNCOES_COM_NIVEL) updates[VARIAVEL_DO_NIVEL[funcao]] = ctx.config.modelRouter?.[chaveDoNivel(funcao)] || '';
 
         try {
             const mm = ctx.controller ? (ctx.controller as unknown as { memory?: { db?: import('better-sqlite3').Database } }).memory : null;

@@ -960,7 +960,7 @@ export class GoalPlanner {
         // antes de emitir o JSON do plano — o teto de "thinking" pensado pra chat curto abortava
         // esse raciocínio legítimo, cascateando pro fallback llamafile morto. reasoningIntensive
         // aplica o mesmo fator (4×) já calibrado pra chamadas de validação (auxTimeout.ts).
-        const result = await this.providerFactory.chatWithFallback(messages, undefined, undefined, timeoutMs, undefined, this.model, { reasoningIntensive: true, diag: { component: 'GoalPlanner', role: 'planner', phase, goalId } });
+        const result = await this.providerFactory.chatWithFallback(messages, undefined, undefined, timeoutMs, undefined, this.model, { funcao: 'plannerModel', reasoningIntensive: true, diag: { component: 'GoalPlanner', role: 'planner', phase, goalId } });
         if (result.status !== 'success') {
             const lastAttempt = result.attempts[result.attempts.length - 1];
             log.warn(`[GoalPlanner] callPlannerLLM failed: model=${this.model} status=${result.status} providersTried=${result.attempts.length} lastError="${(lastAttempt?.errorMessage ?? '').slice(0, 300)}"`);

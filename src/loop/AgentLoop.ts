@@ -567,6 +567,7 @@ export class AgentLoop {
         this.skillLearner = skillLearner as SkillLearner;
         this.skillLoader = skillLoader as SkillLoader;
         this.profileRegistry = new ModelProfileRegistry(config.modelRouter, providerFactory);
+        providerFactory.definirNiveis?.(config.modelRouter);   // ADR-062
         this.intentRouter = new UnifiedIntentRouter(this.skillLearner, providerFactory);
         this.stateManager = new AgentStateManager(memory);
         this.protocolParser = new ProtocolParser();
@@ -642,6 +643,7 @@ export class AgentLoop {
                 cfg.modelRouter as Partial<import('./ModelProfileRegistry').ProfileRegistryConfig> & Record<string, string>,
                 this.providerFactory
             );
+            this.providerFactory.definirNiveis?.(cfg.modelRouter);   // ADR-062
             log.info('[updateConfig] ModelProfileRegistry reloaded with updated modelRouter');
 
             const { observerModel, plannerModel, riskModel, classifierModel } = cfg.modelRouter;
@@ -2442,7 +2444,7 @@ export class AgentLoop {
         // Sem histórico deste modelo no tipo, o ponto de partida declarado (ADR-024, decisão 2): sem ele, um modelo local cortado
         // sempre aos ~210 s nunca formaria o próprio orçamento (validação real com o modelo local, 21/10/2026).
         const medido = typeof this.providerFactory.orcamentoPeloTrabalho === 'function'
-            ? this.providerFactory.orcamentoPeloTrabalho(chatProfile?.model, undefined, `AgentLoop:${phase}`, totalChars, { pontoDePartida: true })
+            ? this.providerFactory.orcamentoPeloTrabalho(chatProfile?.model, await this.providerFactory.raciocinioDaFuncao?.(chatProfile?.category, chatProfile?.model, chatProfile?.provider), `AgentLoop:${phase}`, totalChars, { pontoDePartida: true })
             : null;
         if (medido && medido.prazoMs > timeoutMs) {
             log.info(`[${this.ts()}] [TIMEOUT] pelo trabalho medido: ${medido.tokens} tokens (${medido.origem === 'historico' ? `histórico, n=${medido.amostras}` : 'ponto de partida declarado — sem histórico deste modelo'}) a ${medido.geracao.toFixed(1)} tok/s (modelo=${medido.modelo}) → ${Math.round(medido.prazoMs / 1000)}s (era ${Math.round(timeoutMs / 1000)}s)`);
@@ -2452,7 +2454,7 @@ export class AgentLoop {
         const callStart = Date.now();
         try {
             const result = await generationQueue.add(
-                () => this.providerFactory.chatWithFallback(messages, toolDefs, chatProfile?.provider, timeoutMs, signal, chatProfile?.model, { diag: { component: 'AgentLoop', role: chatProfile?.category, phase, respostaDaConversa: true } }),
+                () => this.providerFactory.chatWithFallback(messages, toolDefs, chatProfile?.provider, timeoutMs, signal, chatProfile?.model, { funcao: chatProfile?.category, diag: { component: 'AgentLoop', role: chatProfile?.category, phase, respostaDaConversa: true } }),
                 { priority: TaskPriority.INTERACTIVE }
             );
 

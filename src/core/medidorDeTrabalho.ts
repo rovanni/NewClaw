@@ -6,7 +6,7 @@
  * (Bonsai 27B) gera ~38 tokens/s e lê 400–880 tokens/s — os mesmos prazos cortam trabalho legítimo. Em tokens, a mesma
  * tarefa tem o mesmo tamanho em qualquer modelo; a velocidade MEDIDA de cada modelo só converte em tempo.
  *
- * Tudo é por MODELO e MODO DE RACIOCÍNIO (livre / desligado / padrão) — nunca por provedor (a latência por provedor
+ * Tudo é por MODELO e MODO DE RACIOCÍNIO (livre / desligado / menor nível / um nível escolhido / padrão) — nunca por provedor (a latência por provedor
  * misturava modelos de nuvem e locais do mesmo Ollama). O orçamento-sombra é por modelo + modo + TIPO de chamada
  * (componente:fase — cada juiz, o agente, o planejador…), aprendido do que deu certo: percentil 95 × 1,5, com amostra mínima.
  *
@@ -17,8 +17,10 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import type { PedidoDeRaciocinio } from './providerTypes';
 
-export type ModoDeRaciocinio = 'livre' | 'desligado' | 'padrao';
+/** ADR-062: cada nível é um modo à parte. O gasto médio por chamada variou de 5 a 13 vezes entre os níveis de um mesmo modelo. */
+export type ModoDeRaciocinio = PedidoDeRaciocinio | 'padrao';
 export type DesfechoDaChamada = 'concluiu' | 'limite_de_tokens' | 'cortada_pelo_relogio' | 'cancelada' | 'erro';
 
 export interface ObservacaoDeChamada {
@@ -142,6 +144,12 @@ export class MedidorDeTrabalho {
     velocidade(modelo: string, modo: ModoDeRaciocinio): { geracao?: number; leitura?: number; amostras: number } {
         const v = this.dados.velocidades[`${modelo}|${modo}`];
         return { geracao: v ? mediana(v.geracao) : undefined, leitura: v ? mediana(v.leitura) : undefined, amostras: v?.geracao.length ?? 0 };
+    }
+
+    /** A velocidade de leitura típica do modelo em cada modo em que ela já foi medida, qualquer que seja o modo. */
+    leiturasMedidas(modelo: string): number[] {
+        return Object.entries(this.dados.velocidades).filter(([chave]) => chave.startsWith(`${modelo}|`))
+            .map(([, v]) => mediana(v.leitura)).filter((v): v is number => typeof v === 'number' && v > 0);
     }
 
     /** Orçamento-sombra em tokens de saída para modelo + modo + tipo; `null` sem amostra mínima de chamadas que concluíram. */

@@ -261,9 +261,9 @@ Regras:
             // medida) — só ESTENDE. A latência do provedor com teto de 60 s não cabe num modelo local: validação real
             // (21/10/2026), o modelo local leu este prompt a ~21 tokens/s (1.326 tokens ≈ 63 s só de leitura) e a classificação
             // estourou os 15 s em todo turno — o pedido nunca virava objetivo.
-            const pf = this.providerFactory as unknown as Partial<Pick<ProviderFactory, 'orcamentoPeloTrabalho'>>;
+            const pf = this.providerFactory as unknown as Partial<Pick<ProviderFactory, 'orcamentoPeloTrabalho' | 'raciocinioDaFuncao'>>;
             const pelaTarefa = typeof pf.orcamentoPeloTrabalho === 'function'
-                ? pf.orcamentoPeloTrabalho(this.classifierModel, undefined, 'GoalExtractor:classifier', prompt.length, { pontoDePartida: true })
+                ? pf.orcamentoPeloTrabalho(this.classifierModel, await pf.raciocinioDaFuncao?.('classifierModel', this.classifierModel), 'GoalExtractor:classifier', prompt.length, { pontoDePartida: true })
                 : null;
             let detalheDoTrabalho = '';
             if (pelaTarefa && pelaTarefa.prazoMs > orcamento.timeoutMs) {
@@ -282,7 +282,7 @@ Regras:
                 orcamento.timeoutMs,
                 undefined,
                 this.classifierModel,
-                { diag: { component: 'GoalExtractor', role: 'classifier' } }
+                { funcao: 'classifierModel', diag: { component: 'GoalExtractor', role: 'classifier' } }
             );
 
             if (result.status !== 'success') {

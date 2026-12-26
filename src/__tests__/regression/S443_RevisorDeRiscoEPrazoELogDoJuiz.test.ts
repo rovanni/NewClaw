@@ -27,7 +27,7 @@ console.log('\n=== S443-1 — revisor de risco: prazo pelo trabalho, nunca menor
 {
     const ra = src('loop/RiskAnalyzer.ts');
     assert(pontoDePartidaEmTokens('RiskAnalyzer:risk') === Math.ceil(5895 * FOLGA), 'ponto de partida declarado para o revisor');
-    assert(/orcamentoPeloTrabalho\(this\.model \|\| undefined, undefined, 'RiskAnalyzer:risk', prompt\.length, \{ pontoDePartida: true \}\)/.test(ra), 'o revisor pede o prazo pelo trabalho');
+    assert(/orcamentoPeloTrabalho\(this\.model \|\| undefined, await pf\.raciocinioDaFuncao\?\.\('riskModel', this\.model \|\| undefined\), 'RiskAnalyzer:risk', prompt\.length, \{ pontoDePartida: true \}\)/.test(ra), 'o revisor pede o prazo pelo trabalho, no nível em que ele vai rodar (ADR-062)');
     assert(/const prazoDoRevisor = Math\.max\(60_000, pelaTarefa\?\.prazoMs \?\? 0\);/.test(ra), 'só estende: nunca menos que os 60 s de antes');
     assert(/this\.callRiskLLM\(\s*\[\{ role: 'user', content: prompt \}\] as LLMMessage\[\],\s*prazoDoRevisor,/.test(ra), 'a chamada usa esse prazo (não mais o 60_000 fixo)');
 }

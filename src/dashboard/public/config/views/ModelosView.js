@@ -1,4 +1,4 @@
-import { configStore, providersStore, logAcaoUI, activeChatModel } from '../state.js';
+import { configStore, providersStore, logAcaoUI, activeChatModel, situacaoDoNivel } from '../state.js';
 import { showToast } from '../components/Toast.js';
 import { updateDropdownModels } from '../components/ModelDropdown.js';
 import { addCustomProvider, removeCustomProvider, editCustomProvider, reindexEmbeddings, testarModeloDeBusca, ativarBuscaPorSignificado, desativarBuscaPorSignificado, situacaoDaBuscaPorSignificado, getCloudCatalog, getJudgeCandidates, medirJuiz, testCustomProvider, getLocalModels, serveLocalModel, stopLocalModel, previewLocalCommand } from '../api.js';
@@ -446,6 +446,8 @@ export function render(container) {
                  linha cobre quem não passa — e é a maioria.
                  (Sem crases neste comentário: ele vive dentro de um template literal.) -->
             <div class="form-hint" id="rt-applyHint" style="display:none;margin-top:6px;"></div>
+            <!-- ADR-062: quanto o modelo desta função raciocina. Preenchido por renderNivelDeRaciocinio(). -->
+            <div class="rt-nivel" id="rt-nivel"></div>
 
             <label id="rt-judgeShowAllWrap" class="form-hint" style="display:none;margin:6px 0;"><input type="checkbox" id="rt-judgeShowAll"> ${t('judge_show_all')}</label>
             <div class="model-table-wrap">
@@ -2218,13 +2220,68 @@ function renderCategoryPicker() {
   const applyAllBtn = document.getElementById('rt-applyAllBtn');
   if (applyAllBtn) applyAllBtn.disabled = !(routingPendingModel || currentModel);
 
+  renderNivelDeRaciocinio();
+
   const tbody = document.getElementById('rt-tbody');
   if (tbody) {
     tbody.innerHTML = buildModelRows(compatible, { selectable: true, selectedId: routingPendingModel || currentModel, currentId: currentModel, extraTags: etiquetasDeVelocidade });
   }
 }
 
+/**
+ * ADR-062: o nível de raciocínio da função selecionada, para o modelo que ela usa AGORA (não o que está só marcado na lista). Os
+ * níveis são os que o servidor declara; sem essa informação não há escolha. O juiz tem dois: um modelo só, dois trabalhos.
+ */
+function renderNivelDeRaciocinio() {
+  const wrap = document.getElementById('rt-nivel');
+  if (!wrap) return;
+  const r = configStore.get('modelRouter') || {};
+  const catalog = providersStore.get('catalog') || [];
+  const provedor = (!INTERNAL_KEYS.includes(routingSelectedCategory) && r[`provider_${routingSelectedCategory}`]) || configStore.get('defaultProvider') || 'ollama';
+  // Sem modelo próprio, a função usa o padrão do provedor; a visão não: sem escolha, ela fica desligada.
+  const herdado = provedor === 'ollama' && routingSelectedCategory !== 'vision' ? configStore.get('ollamaModel') : '';
+  const modelo = r[routingSelectedCategory] || herdado || '';
+  if (!modelo || !catalog.length) { wrap.innerHTML = ''; return; }
+  const info = provedor === 'ollama'
+    ? catalog.find(m => m.provider === 'ollama' && m.id === modelo) || catalog.find(m => m.provider === 'ollama' && m.id === `${modelo}:latest`)
+    : undefined;
+  const nome = n => n === 'false' ? t('nivel_desligado') : n === 'true' ? t('nivel_ligado') : n;
+  const linhas = routingSelectedCategory === 'observerModel'
+    ? [['evidencia', t('nivel_juiz_evidencia')], ['conferencias', t('nivel_juiz_conferencias')]]
+    : [[routingSelectedCategory, t('nivel_label')]];
+  let temNiveis = false;
+  wrap.innerHTML = linhas.map(([funcao, rotulo]) => {
+    const s = situacaoDoNivel({ valor: r[`nivel_${funcao}`], modelo, info });
+    if (s.niveis.length) temNiveis = true;
+    const padrao = s.padrao ? t('nivel_padrao_com', { nivel: nome(s.padrao) }) : t('nivel_padrao');
+    const aviso = s.aviso === 'outro_modelo' ? t('nivel_aviso_outro_modelo', { nivel: nome(s.nivel), modelo: s.para })
+      : s.aviso ? t('nivel_aviso_nao_declarado', { nivel: nome(s.nivel), modelo }) : '';
+    return `<label class="rt-nivel-linha"><span>${esc(rotulo)}</span>
+      <select class="form-select" data-nivel="${esc(funcao)}" data-nivel-modelo="${esc(modelo)}"${s.niveis.length ? '' : ' disabled'}>
+        <option value="">${esc(padrao)}</option>
+        ${s.niveis.map(n => `<option value="${esc(n)}"${n === s.escolhido ? ' selected' : ''}>${esc(nome(n))}</option>`).join('')}
+      </select></label>${aviso ? `<div class="form-hint rt-nivel-aviso">⚠️ ${esc(aviso)} <button type="button" class="btn btn-ghost btn-sm" data-nivel-apagar="${esc(funcao)}">${esc(t('nivel_apagar'))}</button></div>` : ''}`;
+  }).join('') + `<div class="form-hint">${esc(temNiveis ? t('nivel_ajuda') : t('nivel_indisponivel', { modelo }))}</div>`;
+}
+
 function wireCategoryPicker(container) {
+  // Escolher o nível grava na hora, como o Aplicar do modelo.
+  const gravarNivel = async (controle, funcao, valor) => {
+    configStore.set('modelRouter', { ...(configStore.get('modelRouter') || {}), [`nivel_${funcao}`]: valor });
+    logAcaoUI('nivel-de-raciocinio', valor || 'padrão do modelo', funcao);
+    controle.disabled = true;
+    try { await doSave(); } finally { renderNivelDeRaciocinio(); }
+  };
+  document.getElementById('rt-nivel')?.addEventListener('change', e => {
+    const sel = e.target.closest('select[data-nivel]');
+    if (sel) gravarNivel(sel, sel.dataset.nivel, sel.value ? `${sel.value}@${sel.dataset.nivelModelo}` : '');
+  });
+  // O seletor já mostra o padrão quando a escolha não vale mais: sem este botão não haveria como apagá-la.
+  document.getElementById('rt-nivel')?.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-nivel-apagar]');
+    if (btn) gravarNivel(btn, btn.dataset.nivelApagar, '');
+  });
+
   // Os dois grupos (tarefas e componentes internos) são um seletor só do ponto de vista da
   // seleção: escolher em um desmarca o outro, porque a tabela abaixo serve a um alvo por vez.
   const allCatBtns = container.querySelectorAll('#rt-catSelector .cat-btn, #rt-catSelectorJudge .cat-btn, #rt-catSelectorInternal .cat-btn');

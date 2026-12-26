@@ -1,4 +1,4 @@
-import type { CustomProviderConfig } from './providerTypes';
+import type { CustomProviderConfig, NiveisNoRoteador } from './providerTypes';
 export interface NewClawConfig {
     telegramBotToken: string;
     telegramAllowedUserIds: string[];
@@ -82,5 +82,5 @@ export interface NewClawConfig {
         plannerModel?: string;
         riskModel?: string;
         observerModel?: string;
-    };
+    } & NiveisNoRoteador;   // ADR-062: o nível de raciocínio de cada função, junto do modelo dela
 }

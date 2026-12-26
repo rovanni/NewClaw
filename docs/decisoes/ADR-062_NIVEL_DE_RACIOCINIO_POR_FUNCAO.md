@@ -1,6 +1,6 @@
 # ADR-062 — O nível de raciocínio de cada função é escolha de quem usa
 
-Data: 26/12/2026. Status: **proposta**. Nada foi implementado. Aguarda as decisões D1 a D3.
+Data: 26/12/2026. Status: **aceita** (26/12/2026), com D1(a), D2(a) e D3(a).
 
 Relacionadas:
 - ADR-014 (validador único) e ADR-016 (juiz adaptativo);
@@ -167,8 +167,9 @@ Dos dois últimos foi lido só o resumo.
 6. **Registrar o que aconteceu.** O nível pedido vai para o gravador de voo e para o `[TOKENS-SOMBRA]`. O medidor separa tokens e
    velocidade por nível, porque o gasto médio por chamada variou de 5 a 13 vezes entre os níveis.
 7. **Segunda tentativa do juiz.** O nível escolhido é sempre o primeiro, seja qual for o histórico. A outra tentativa só roda quando não
-   houve veredito e é registrada pelo que é: "desligado" se o modelo desliga, "menor nível" se não desliga. Sem nível escolhido, a
-   ordem aprendida pela ADR-016 continua, com o nome certo no registro.
+   houve veredito e nunca repete a primeira: vai "desligada" se o modelo desliga; se não desliga, vai no padrão dele, ou no "menor nível"
+   quando o padrão foi o escolhido. O registro diz qual foi. Sem nível escolhido, a ordem aprendida pela ADR-016 continua, com o nome
+   certo no registro. O que se aprende com um nível escolhido fica à parte: não muda a ordem do outro tipo de conferência.
 
 Não há teto de saída, prazo novo nem limite de gasto (ADR-027). Nível é pedido ao modelo, não corte.
 
@@ -178,12 +179,17 @@ Nenhuma Tool, Skill ou Script novo, e nenhum arquivo novo em `src/` fora dos tes
 
 | Arquivo | Mudança |
 |---|---|
-| `core/OllamaProvider.ts` | Ler os níveis no `/api/show`; enviar o nível conferido, com e sem streaming |
-| `core/providerTypes.ts` | Níveis no `ModelInfo`; o pedido passa a aceitar um nível para um modelo |
+| `core/OllamaProvider.ts` | Ler os níveis no `/api/show` (guardados por 5 min) e enviá-los, com e sem streaming |
+| `core/providerTypes.ts` | Níveis no `ModelInfo`; as funções com nível e o formato guardado, `<nível>@<modelo>` |
+| `core/ProviderFactory.ts` | `raciocinioDaFuncao`: a única regra que decide se um nível é enviado. A chamada, o juiz e o medidor perguntam a ela |
 | `core/medidorDeTrabalho.ts`, `core/streamVigiado.ts` | Medir por nível |
-| `loop/ModelProfileRegistry.ts`, `GoalPlanner.ts`, `RiskAnalyzer.ts`, `GoalExtractor.ts`, `AgentLoop.ts` | Levar o nível junto do modelo |
-| `validation/ValidationEngine.ts`, `validation/perfilDoJuiz.ts` | Nível escolhido primeiro; registro correto da segunda tentativa |
+| `AgentLoop.ts`, `GoalPlanner.ts`, `RiskAnalyzer.ts`, `GoalExtractor.ts`, `GoalExecutionLoop.ts`, `DomainRegistry.ts`, `agentMediaHandlers.ts` | Dizer a função que a chamada atende |
+| `validation/perfilDoJuiz.ts` | Aprendizado separado por nível; a tela do juiz soma todos os níveis do modelo |
+| `validation/ValidationEngine.ts`, `contratoDeValidacao.ts`, `tipos/saidaContraEvidencia.ts` | Nível escolhido primeiro; registro correto da segunda tentativa; o tipo declara qual dos dois níveis usa |
 | `index.ts`, `dashboard/routes/config.ts`, painel de Modelos | Guardar e mostrar, em pt-BR, en-US e es-ES |
+
+O `SkillLearner` usa o modelo do planejador e, por isso, segue o nível dele. O `ModelProfileRegistry` não mudou: o nível é
+resolvido no `ProviderFactory`, que conhece o modelo de cada tentativa.
 
 As chamadas que hoje não seguem uma função do painel (por exemplo, o `UnifiedIntentRouter`, que usa o modelo padrão do provedor) continuam
 no padrão do modelo. O painel não pode prometer um controle que não chega a elas.
@@ -229,7 +235,7 @@ a decisão é da operadora.
 | Nível que o modelo não declara, vindo do `.env` | Não é enviado; o log e o painel dizem |
 | Queda para um modelo reserva | O reserva usa o próprio padrão |
 | Juiz com nível escolhido e falhas seguidas | O nível escolhido continua sendo o primeiro |
-| Segunda tentativa num modelo que não desliga | Registrada como "menor nível", nunca "desligado" |
+| Segunda tentativa num modelo que não desliga | Diferente da primeira, e nunca registrada como "desligado" |
 | Servidor sem o campo `thinking` | Sem escolha no painel e sem erro |
 | Reinício pelo PM2 | O nível salvo no painel continua valendo (S561) |
 | Uso real com a D3 | Menos saída nas conferências trocadas, sem aumento de "não avaliável" nem de etapas refeitas |
@@ -250,3 +256,17 @@ Validação nas quatro etapas da diretriz, com instância isolada e modelo real,
 
 Voltar a função para "Padrão do modelo" restaura o comportamento de hoje, sem publicar nada. Desfazer o código deixa um campo sem uso na
 configuração.
+
+## Validação
+
+- **Regressão:** `S572`, com um servidor Ollama simulado por HTTP, e 20 mutações, todas reprovadas pelo teste.
+- **Windows, instância isolada, modelo local real (26/12/2026):** com "desligado" escolhido para conversa e demais conferências, um repassador
+  entre o NewClaw e o Ollama gravou `think: false` só nessas chamadas. Planejador, classificador e tarefa seguiram sem o campo. A escolha
+  sobreviveu ao reinício, e o aviso de modelo trocado apareceu no painel.
+- **Conversa completa na mesma instância, com o código final (26/12/2026):** a conversa e a primeira tentativa do juiz foram com
+  `think: false`; a segunda tentativa do juiz foi com o padrão do modelo; a resposta foi entregue.
+- **Testes afetados (26/12/2026, 488 de 559; não é a suíte completa):** 483 passaram, 3 falharam e 2 foram ignorados (`S167` e `S168`, pacote
+  opcional ausente nesta máquina). As falhas (`S416`, `S443`, `S483`) eram testes presos à forma antiga do código. Foram atualizados, passam
+  isolados e reprovam quatro mutações.
+- **Falta:** um nível nomeado (`low`, `high`) num modelo real, porque só os modelos de nuvem os têm e o uso depende da operadora; e a execução no
+  Linux.

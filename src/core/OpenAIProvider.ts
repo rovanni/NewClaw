@@ -316,7 +316,7 @@ export class OpenAIProvider implements ILLMProvider {
                 ...(options?.saidaJson ? { response_format: { type: 'json_object' } } : {}),
                 // ADR-024: limite de tokens de saída declarado por quem chama — o modelo para sozinho, sem relógio.
                 ...(options?.limiteDeSaidaTokens && options.limiteDeSaidaTokens > 0 ? { max_tokens: Math.round(options.limiteDeSaidaTokens) } : {}),
-                ...(this.thinking ? { chat_template_kwargs: { enable_thinking: options?.raciocinio === 'desligado' ? false : this.thinking === 'on' } } : {}),
+                ...(this.thinking ? { chat_template_kwargs: { enable_thinking: options?.raciocinio === 'desligado' || options?.raciocinio === 'menor_nivel' ? false : this.thinking === 'on' } } : {}),
             });
 
             const tele = options?.telemetry;

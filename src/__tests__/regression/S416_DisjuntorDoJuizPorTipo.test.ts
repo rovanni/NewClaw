@@ -103,7 +103,9 @@ async function main(): Promise<void> {
     console.log('\n=== S416-3 — mensagem nomeia o tipo ===');
     {
         const src = fs.readFileSync(path.join(process.cwd(), 'src', 'validation', 'ValidationEngine.ts'), 'utf-8');
-        assert(/estadoDoDisjuntor\(chaveDoModelo, d\.tipo\)/.test(src), 'o motor consulta o disjuntor DO TIPO');
+        assert(/estadoDoDisjuntor\(chaveDoPerfil, d\.tipo\)/.test(src), 'o motor consulta o disjuntor DO TIPO');
+        // ADR-062: a chave ganha o nível só quando há um escolhido; sem escolha continua sendo o modelo.
+        assert(/const chaveDoPerfil = nivelEscolhido \? [^:]+ : chaveDoModelo;/.test(src), 'sem nível escolhido, a chave é o próprio modelo');
         assert((src.match(/this\.perfil\.registrar\([^)]*d\.tipo\)/g) ?? []).length === 2, 'e registra cada chamada com o tipo (sucesso e prazo)');
     }
 
