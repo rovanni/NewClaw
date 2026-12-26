@@ -403,13 +403,15 @@ export async function processVision(
             : new (await import('./ProviderFactory')).OllamaProvider(visionProfile.server, visionProfile.model);
         const prompt = customPrompt?.trim()
             || 'Descreva esta imagem em detalhes. Se houver texto, faça o OCR completo e extraia o conteúdo.';
+        // A visão fala direto com o provedor, fora do chatWithFallback: o nível escolhido para ela é aplicado aqui (ADR-062).
+        const raciocinio = await providerFactory?.raciocinioDaFuncao?.('vision', visionProfile.model, visionProfile.provider);
         const response = await visionProvider.chat([
             {
                 role: 'user',
                 content: prompt,
                 images: [base64Image]
             }
-        ]);
+        ], undefined, raciocinio ? { raciocinio } : undefined);
         const description = response.content || 'Não foi possível extrair informações da imagem.';
         visionLog.info('vision_complete', `Descrição gerada (${description.length} caracteres)`);
         return description;

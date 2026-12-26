@@ -225,13 +225,16 @@ async function main(): Promise<void> {
         const prompt = [{ role: 'user' as const, content: 'x'.repeat(40_000) }];   // ~10 mil tokens
         const semMedida = prazoDoPrimeiroPedaco(prompt, 's483-sem-medida');
         assert(semMedida.ms === 300_000, `sem medição: a base pelo tamanho (${semMedida.ms} ms, teto 300 s)`);
-        const original = medidorDoProcesso.velocidade.bind(medidorDoProcesso);
-        (medidorDoProcesso as any).velocidade = (modelo: string, modo: string) => modelo === 's483-local' ? { leitura: modo === 'livre' ? 21 : 40, amostras: 5 } : original(modelo, modo as never);
-        try {
-            const medido = prazoDoPrimeiroPedaco(prompt, 's483-local');
-            const esperado = Math.ceil(Math.ceil(40_000 / 3.55) / 21 * 1.5 * 1000);
-            assert(medido.ms === esperado && medido.ms > 300_000, `modelo local medido a 21 tok/s: ${Math.round(medido.ms / 1000)} s, acima dos 300 s da base (a mais lenta entre os modos)`, medido);
-        } finally { (medidorDoProcesso as any).velocidade = original; }
+        // Medições de verdade no medidor do processo (sem arquivo neste teste): 40 tok/s sem raciocínio, 21 tok/s com ele.
+        for (const [modo, tokensPorSegundo] of [['desligado', 40], ['livre', 21]] as const) {
+            medidorDoProcesso.registrar({
+                modelo: 's483-local', modo, tipo: 's483', entradaTokens: 2100, saidaTokens: 10, raciocinioTokens: 0, respostaTokens: 10,
+                msLeitura: 2100 / tokensPorSegundo * 1000, msGeracao: 1000, msTotal: 200_000, desfecho: 'concluiu', fonte: 'servidor', tempos: 'servidor',
+            });
+        }
+        const medido = prazoDoPrimeiroPedaco(prompt, 's483-local');
+        const esperado = Math.ceil(Math.ceil(40_000 / 3.55) / 21 * 1.5 * 1000);
+        assert(medido.ms === esperado && medido.ms > 300_000, `modelo local medido a 21 tok/s: ${Math.round(medido.ms / 1000)} s, acima dos 300 s da base (a mais lenta entre os modos)`, medido);
     }
 
     console.log('\n=== S483-11 — ADR-040: pedaço só de espaço é texto; teto ausente não vira número inventado; Gemini sem nome inventado ===');

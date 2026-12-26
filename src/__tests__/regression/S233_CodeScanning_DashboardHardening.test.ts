@@ -162,6 +162,8 @@ console.log('\n=== S233-4 — #91/#104: SSRF — endpoint de metadado de nuvem b
     const ollamaCallSites = [
         // Parâmetros livres desde a S512 (`opcoes.conferirArquivos`, que também consulta /api/show): a checagem continua sendo a
         // primeira linha do método, antes do /api/tags e do /api/show.
+        // S572 (ADR-062): a consulta ao /api/show virou um método próprio, chamado também fora do catálogo.
+        ['consultarModelo', /private async consultarModelo\([^)]*\): Promise<[^\n]*> \{\s*\n\s*assertNotSsrfTarget\(this\.baseUrl\);/],
         ['discoverModels', /async discoverModels\([^)]*\): Promise<ModelInfo\[\]> \{\s*\n\s*assertNotSsrfTarget\(this\.baseUrl\);/],
         ['fallbackNonStreaming', /try \{\s*\n\s*assertNotSsrfTarget\(this\.baseUrl\);\s*\n\s*const response = await fetch\(`\$\{this\.baseUrl\}\/api\/chat`/],
     ];
@@ -169,8 +171,8 @@ console.log('\n=== S233-4 — #91/#104: SSRF — endpoint de metadado de nuvem b
         assert((pattern as RegExp).test(OLLAMA_PROVIDER_SRC), `OllamaProvider.${name}() chama assertNotSsrfTarget() antes do fetch`);
     }
     assert(
-        (OLLAMA_PROVIDER_SRC.match(/assertNotSsrfTarget\(this\.baseUrl\);/g) || []).length === 3,
-        'OllamaProvider chama assertNotSsrfTarget() nos 3 pontos de fetch (discoverModels, stream, fallbackNonStreaming)',
+        (OLLAMA_PROVIDER_SRC.match(/assertNotSsrfTarget\(this\.baseUrl\);/g) || []).length === 4,
+        'OllamaProvider chama assertNotSsrfTarget() nos 4 pontos de fetch (consultarModelo, discoverModels, stream, fallbackNonStreaming)',
         OLLAMA_PROVIDER_SRC.match(/assertNotSsrfTarget\(this\.baseUrl\);/g),
     );
 

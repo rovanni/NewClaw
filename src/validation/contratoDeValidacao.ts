@@ -107,6 +107,8 @@ export interface DescritorDeValidacao<TAdaptado = VereditoPadrao> {
      */
     camposExtras?: Array<{ nome: string; instrucao: string }>;
     raciocinio: ModoDeRaciocinio;
+    /** ADR-062: qual dos dois níveis do juiz no painel vale para este tipo. Ausente = o das demais conferências. */
+    nivelDoPainel?: 'evidencia' | 'conferencias';
     /**
      * Política declarada para quando o motor NÃO chega a um veredito (modelo fora, prazo, saída inválida, prompt acima do
      * teto) — vale para todo consumidor do tipo, em vez de cada um decidir do seu jeito. `bloquear`: sem veredito não se

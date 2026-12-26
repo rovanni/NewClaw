@@ -190,6 +190,60 @@ export interface ILLMProvider {
 /** Heurísticas de capacidade — inferidas do nome do modelo, não garantidas pelo provider. */
 export type ModelCapability = 'chat' | 'vision' | 'tool_calling' | 'reasoning' | 'code' | 'embedding';
 
+/**
+ * ADR-062: o que uma chamada pede de raciocínio.
+ * - `livre`: o padrão do modelo, dito por quem controla o modo (os juízes). Ausente vale o mesmo;
+ * - `desligado`: sem raciocínio, num modelo que desliga;
+ * - `menor_nivel`: o mesmo pedido num modelo que NÃO desliga. O Ollama usa então o menor nível dele, e registrar isso como
+ *   "desligado" era falso;
+ * - `nivel:<valor>`: um nível que o servidor declara para o modelo, escolhido no painel.
+ */
+export type PedidoDeRaciocinio = 'livre' | 'desligado' | 'menor_nivel' | `nivel:${string}`;
+
+/** Os níveis que o servidor declara para um modelo, como texto (`false` e `true` são os de quem só liga e desliga). */
+export interface NiveisDeRaciocinio {
+    niveis: string[];
+    /** O nível usado quando a chamada não pede nenhum. Ausente = o servidor não informou. */
+    padrao?: string;
+}
+
+/**
+ * ADR-062: as funções do painel que têm nível próprio, com a variável do `.env` de cada uma. O modelo do juiz é um só, mas o nível
+ * são dois: conferir a resposta contra a evidência (`evidencia`) e as demais conferências (`conferencias`).
+ */
+export const VARIAVEL_DO_NIVEL = {
+    chat: 'RACIOCINIO_CHAT', code: 'RACIOCINIO_CODE', vision: 'RACIOCINIO_VISION', light: 'RACIOCINIO_LIGHT',
+    analysis: 'RACIOCINIO_ANALYSIS', execution: 'RACIOCINIO_EXECUTION',
+    classifierModel: 'RACIOCINIO_CLASSIFIER', plannerModel: 'RACIOCINIO_PLANNER', riskModel: 'RACIOCINIO_RISK',
+    evidencia: 'RACIOCINIO_JUIZ_EVIDENCIA', conferencias: 'RACIOCINIO_JUIZ_CONFERENCIAS',
+} as const;
+export type FuncaoComNivel = keyof typeof VARIAVEL_DO_NIVEL;
+export const FUNCOES_COM_NIVEL = Object.keys(VARIAVEL_DO_NIVEL) as FuncaoComNivel[];
+
+/** A chave do nível de uma função no `modelRouter`, ao lado da chave do modelo. */
+export function chaveDoNivel(funcao: FuncaoComNivel): `nivel_${FuncaoComNivel}` {
+    return `nivel_${funcao}`;
+}
+export type NiveisNoRoteador = Partial<Record<`nivel_${FuncaoComNivel}`, string>>;
+
+/** As escolhas guardadas no `.env` (o que o painel gravou). */
+export function niveisDoAmbiente(env: NodeJS.ProcessEnv = process.env): NiveisNoRoteador {
+    const r: NiveisNoRoteador = {};
+    for (const f of FUNCOES_COM_NIVEL) { const v = (env[VARIAVEL_DO_NIVEL[f]] ?? '').trim(); if (v) r[chaveDoNivel(f)] = v; }
+    return r;
+}
+
+/**
+ * A escolha guardada: `<nível>@<modelo>`. O modelo vai junto porque o nível só vale para ele: os nomes e o efeito mudam de um
+ * modelo para outro. Sem as duas partes não há escolha.
+ */
+export function lerNivelEscolhido(valor: unknown): { nivel: string; modelo: string } | undefined {
+    if (typeof valor !== 'string') return undefined;
+    const corte = valor.indexOf('@');
+    const nivel = valor.slice(0, Math.max(0, corte)).trim(), modelo = valor.slice(corte + 1).trim();
+    return corte > 0 && nivel && modelo ? { nivel, modelo } : undefined;
+}
+
 /** Modelo normalizado do catálogo, independente de qual provider o descobriu. */
 export interface ModelInfo {
     id: string;
@@ -200,6 +254,8 @@ export interface ModelInfo {
     /** Ollama: servidor remoto que roda o modelo (modelo de nuvem). Ausente = roda nesta máquina. */
     remoteHost?: string;
     capabilities: ModelCapability[];
+    /** ADR-062: níveis de raciocínio declarados pelo servidor. Ausente = ele não informou (não há o que escolher). */
+    raciocinio?: NiveisDeRaciocinio;
     /**
      * 'unavailable' só com evidência do próprio servidor de que o modelo não roda (ex.: o Ollama lista o modelo em /api/tags,
      * mas /api/show responde que os arquivos dele sumiram do disco). Sem essa evidência, o modelo listado é 'available'.
@@ -280,7 +336,12 @@ export interface ChatFallbackOptions {
      * responder (Ollama: `think: false`); `livre` ou ausente = o padrão do modelo (comportamento anterior). Provedor
      * que não suporta ignora — a telemetria registra o que foi pedido.
      */
-    raciocinio?: 'desligado' | 'livre';
+    raciocinio?: PedidoDeRaciocinio;
+    /**
+     * ADR-062: a função do painel que esta chamada atende. O ProviderFactory aplica o nível escolhido para ela quando o modelo da
+     * tentativa é o da escolha. Um `raciocinio` que já pede menos (`desligado`, `menor_nivel`) vence. Ausente = padrão do modelo.
+     */
+    funcao?: FuncaoComNivel;
     /**
      * Saída ESTRUTURADA: pede ao provedor que a resposta seja um único objeto JSON (Ollama: `format: 'json'`; servidor
      * OpenAI-compatível: `response_format: json_object`). Existe para o validador único (ADR-014): com `glm-5.3:cloud` e o
@@ -317,8 +378,8 @@ export interface AttemptTelemetry {
     provider: string;
     model: string;
     startedAt: string;
-    /** Modo de raciocínio pedido nesta tentativa (ADR-014); ausente = padrão do modelo. */
-    raciocinio?: 'desligado' | 'livre';
+    /** O raciocínio pedido nesta tentativa (ADR-014, ADR-062); ausente = padrão do modelo. */
+    raciocinio?: PedidoDeRaciocinio;
     status?: 'success' | 'timeout' | 'error' | 'empty' | 'cancelled';
     errorMessage?: string;
     durationMs?: number;
@@ -450,8 +511,8 @@ export interface ChatOptions {
     reasoningIntensive?: boolean;
     /** Ver `ChatFallbackOptions.telemetry` — a tentativa corrente, preenchida pelo provider. */
     telemetry?: AttemptTelemetry;
-    /** Ver `ChatFallbackOptions.raciocinio` (ADR-014). */
-    raciocinio?: 'desligado' | 'livre';
+    /** Ver `ChatFallbackOptions.raciocinio` (ADR-014). O nível chega aqui já conferido com o que o servidor declara. */
+    raciocinio?: PedidoDeRaciocinio;
     /** Ver `ChatFallbackOptions.saidaJson`. */
     saidaJson?: boolean;
     /** Ver `ChatFallbackOptions.limiteDeSaidaTokens` (ADR-024). */

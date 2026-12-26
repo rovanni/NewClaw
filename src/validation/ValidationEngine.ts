@@ -17,7 +17,7 @@
  * Princípios: "Informação Completa para Decidir" (garantido pela estrutura) e "determinismo valida / LLM interpreta".
  */
 import type { ProviderFactory } from '../core/ProviderFactory';
-import { DECISION_PROMPT_MAX_CHARS, silencioDoModeloMs, type CallTelemetry, type LLMMessage } from '../core/providerTypes';
+import { DECISION_PROMPT_MAX_CHARS, silencioDoModeloMs, type CallTelemetry, type FuncaoComNivel, type LLMMessage, type PedidoDeRaciocinio } from '../core/providerTypes';
 import { createLogger } from '../shared/AppLogger';
 import { combinarSinais, sinalDoTurno } from '../shared/turnCancellation';
 import { mascararSegredos } from '../shared/segredos';
@@ -206,6 +206,7 @@ export class ValidationEngine {
         let prompt = '';
         let saidaBruta: string | undefined;
         const modosTentados: string[] = [];
+        let nivelEscolhido: PedidoDeRaciocinio | undefined;
         let orcamentoMs: number | undefined;
         let orcamentoEscalado = false;
         // `recusados`: itens cuja citação falhou; `pedidas`: quantos voltaram ao juiz (0 = o pedido não coube na janela, nada foi chamado);
@@ -221,6 +222,7 @@ export class ValidationEngine {
                     modelo: modelo || '(padrão do provedor)', versaoPrompt: versaoDoPrompt(this.montarPrompt(d, {})), promptChars: prompt.length,
                     fatos: {
                         raciocinio: d.raciocinio,
+                        nivelEscolhido,
                         modosTentados,
                         orcamentoMs,
                         orcamentoEscaladoPeloTrabalho: orcamentoEscalado,
@@ -267,20 +269,32 @@ export class ValidationEngine {
         orcamentoMs = orcamento.timeoutMs;
         orcamentoEscalado = orcamento.escaladoPeloTrabalho === true;
         const chaveDoModelo = modelo || '(padrão do provedor)';
-        const disjuntor = this.perfil.estadoDoDisjuntor(chaveDoModelo, d.tipo);
+        const funcao: FuncaoComNivel = d.nivelDoPainel ?? 'conferencias';
+        nivelEscolhido = await this.providerFactory.raciocinioDaFuncao?.(funcao, modelo || undefined);
+        // ADR-062: com nível escolhido, o que se aprende vale para o modelo NESSE nível. Na mesma chave, as falhas de um nível baixo nas
+        // demais conferências mudariam a ordem da conferência contra a evidência, que ninguém alterou.
+        const chaveDoPerfil = nivelEscolhido ? PerfilDoJuiz.chaveComNivel(chaveDoModelo, nivelEscolhido) : chaveDoModelo;
+        const disjuntor = this.perfil.estadoDoDisjuntor(chaveDoPerfil, d.tipo);
         if (disjuntor.aberto) {
             const seg = Math.ceil(disjuntor.reabreEmMs / 1000);
             log.warn(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} vem falhando como juiz deste tipo em todos os modos — não chamado por mais ${seg} s (disjuntor do tipo)`);
             return naoAvaliavel(`o modelo vem falhando como juiz deste tipo (${d.tipo}) em todos os modos (nova sondagem em ${seg} s)`, 'juiz_indisponivel');
         }
         let modos = await this.perfil.modosParaTentar(chaveDoModelo, d.raciocinio);
+        // ADR-062: o nível escolhido no painel é sempre o primeiro, seja qual for o histórico: três falhas seguidas invertiam a ordem
+        // aprendida e a escolha deixava de valer. O outro modo continua só para quando o primeiro não dá veredito.
+        if (nivelEscolhido) modos = nivelEscolhido === 'desligado' ? ['desligado', 'livre'] : ['livre', 'desligado'];
+        const modoDoNivel = nivelEscolhido ? modos[0] : undefined;
+        // `livre` e `desligado` são as chaves do perfil; isto é o que cada um pede de fato ao modelo, e o que vai para o registro.
+        const pedidoDoDesligado = (modos.includes('desligado') && nivelEscolhido !== 'desligado' && await this.providerFactory.pedidoSemRaciocinio?.(modelo || undefined, undefined, nivelEscolhido)) || 'desligado';
+        const pedidoDoModo = (m: ModoDeRaciocinio): PedidoDeRaciocinio => (m === modoDoNivel && nivelEscolhido) || (m === 'livre' ? 'livre' : pedidoDoDesligado);
         // ADR-024 (etapa 3): o que ESTE trabalho custa a ESTE modelo em cada modo — tokens aprendidos pelo uso e a velocidade
         // MEDIDA dele. Só ESTENDE o prazo (nunca corta antes do que cortava): um modelo lento (local, ~38 tokens/s) ganha o
         // tempo que o trabalho dele precisa; um rápido segue como antes. Sem histórico (< amostra mínima): prazo de sempre.
-        const pelaMedicao = new Map<string, { modelo: string; tokens: number; prazoMs: number; amostras: number; geracao: number }>();
+        const pelaMedicao = new Map<ModoDeRaciocinio, { modelo: string; tokens: number; prazoMs: number; amostras: number; geracao: number }>();
         if (typeof this.providerFactory.orcamentoPeloTrabalho === 'function') {
             for (const m of modos) {
-                const o = this.providerFactory.orcamentoPeloTrabalho(modelo || undefined, m, `ValidationEngine:${d.tipo}`, prompt.length);
+                const o = this.providerFactory.orcamentoPeloTrabalho(modelo || undefined, pedidoDoModo(m), `ValidationEngine:${d.tipo}`, prompt.length);
                 if (o) pelaMedicao.set(m, o);
             }
         }
@@ -288,7 +302,7 @@ export class ValidationEngine {
         // trabalho. Medido em 16/10: sem raciocínio, um modelo local deu veredito com ~10× menos tokens. Mas trocar o modo pode
         // mudar a QUALIDADE (5 casos comparados é pouco) — por isso, por padrão, só registra (sombra); troca de verdade só com
         // JUIZ_MODO_PELO_CUSTO=1.
-        if (modos.length > 1 && modos.every(m => pelaMedicao.has(m) && this.perfil.confiavel(chaveDoModelo, m))) {
+        if (!nivelEscolhido && modos.length > 1 && modos.every(m => pelaMedicao.has(m) && this.perfil.confiavel(chaveDoPerfil, m))) {
             const pelosTokens = modos.toSorted((a, b) => pelaMedicao.get(a)!.tokens - pelaMedicao.get(b)!.tokens);
             if (pelosTokens[0] !== modos[0]) {
                 const ativo = process.env.JUIZ_MODO_PELO_CUSTO === '1';
@@ -301,7 +315,7 @@ export class ValidationEngine {
         const prazoTotal = Math.max(orcamento.timeoutMs, somaMedida);
         if (prazoTotal > orcamento.timeoutMs) {
             orcamentoMs = prazoTotal;
-            log.info(`[VALIDACAO] tipo=${d.tipo} prazo pelo trabalho medido: ${[...pelaMedicao].map(([m, o]) => `${m}=${o.tokens} tokens a ${o.geracao.toFixed(1)} tok/s (n=${o.amostras}) → ${Math.round(o.prazoMs / 1000)} s`).join('; ')} — prazo ${Math.round(orcamento.timeoutMs / 1000)} s → ${Math.round(prazoTotal / 1000)} s`);
+            log.info(`[VALIDACAO] tipo=${d.tipo} prazo pelo trabalho medido: ${[...pelaMedicao].map(([m, o]) => `${pedidoDoModo(m)}=${o.tokens} tokens a ${o.geracao.toFixed(1)} tok/s (n=${o.amostras}) → ${Math.round(o.prazoMs / 1000)} s`).join('; ')} — prazo ${Math.round(orcamento.timeoutMs / 1000)} s → ${Math.round(prazoTotal / 1000)} s`);
         }
         const limite = t0 + prazoTotal;
         // Uma chamada ao juiz, com o corte só por silêncio — a mesma para o veredito e para o pedido de nova citação.
@@ -327,7 +341,7 @@ export class ValidationEngine {
                 if (gerando) {
                     if (!continuouGerando) {
                         continuouGerando = true;
-                        log.info(`[VALIDACAO] tipo=${fase} modelo=${chaveDoModelo} modo=${modo} prazo da vez (${Math.round(fatia / 1000)} s) chegou com o modelo AINDA GERANDO (${t?.pedacosAteAgora ?? 0} pedaços${orcamentoEmTokens ? `; orçamento ${orcamentoEmTokens}` : ''}) — não corta; só o silêncio corta`);
+                        log.info(`[VALIDACAO] tipo=${fase} modelo=${chaveDoModelo} modo=${pedidoDoModo(modo)} prazo da vez (${Math.round(fatia / 1000)} s) chegou com o modelo AINDA GERANDO (${t?.pedacosAteAgora ?? 0} pedaços${orcamentoEmTokens ? `; orçamento ${orcamentoEmTokens}` : ''}) — não corta; só o silêncio corta`);
                     }
                     timer = setTimeout(decidirNoPrazo, 2000);
                     return;
@@ -338,7 +352,7 @@ export class ValidationEngine {
             try {
                 return await this.providerFactory.chatWithFallback(
                     mensagens, undefined, undefined, tetoDaChamada, combinarSinais(opcoes.signal, ctrl.signal), modelo || undefined,
-                    { reasoningIntensive: modo === 'livre', raciocinio: modo, saidaJson: true, prazoDaVezMs: fatia, diag: { component: 'ValidationEngine', role: 'validator', phase: fase, goalId: opcoes.goalId }, telemetry: telemetria },
+                    { reasoningIntensive: modo === 'livre' || pedidoDoDesligado === 'livre', raciocinio: modo === 'livre' ? 'livre' : pedidoDoDesligado, funcao: modo === modoDoNivel ? funcao : undefined, saidaJson: true, prazoDaVezMs: fatia, diag: { component: 'ValidationEngine', role: 'validator', phase: fase, goalId: opcoes.goalId }, telemetry: telemetria },
                 );
             } finally {
                 clearTimeout(timer!);
@@ -353,7 +367,7 @@ export class ValidationEngine {
             // do orçamento (gerando, não é cortado). A fatia dele parte do orçamento, não do que "sobrou" no relógio.
             const restante = Math.max(limite - Date.now(), orcamento.timeoutMs);
             const ultimo = i === modos.length - 1;
-            const confiavel = i === 0 && this.perfil.confiavel(chaveDoModelo, modos[0]);
+            const confiavel = i === 0 && this.perfil.confiavel(chaveDoPerfil, modos[0]);
             const medidoDoModo = pelaMedicao.get(modos[i]);
             let fatia = ultimo
                 ? restante
@@ -363,7 +377,7 @@ export class ValidationEngine {
             // O modo com custo medido recebe pelo menos o que o trabalho dele precisa (dentro do que resta).
             if (medidoDoModo && !ultimo) fatia = Math.max(fatia, Math.min(restante, medidoDoModo.prazoMs));
             const t1 = Date.now();
-            modosTentados.push(modos[i]);
+            modosTentados.push(pedidoDoModo(modos[i]));
             let resultado;
             try {
                 resultado = await chamar([{ role: 'user', content: prompt }], modos[i], fatia, d.tipo, medidoDoModo?.tokens);
@@ -377,19 +391,19 @@ export class ValidationEngine {
                 saidaBruta = resultado.content;
                 const diagnosticoLeitura: { motivo?: string } = {};
                 lido = lerSaidaDoModelo(saidaBruta || '', (d.camposExtras ?? []).map(c => c.nome), diagnosticoLeitura, { exigeItens: d.agregacao === 'itens' });
-                this.perfil.registrar(chaveDoModelo, modos[i], !!lido, ms, d.tipo);
-                log.info(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} modo=${modos[i]} ${lido ? 'veredito' : 'saída sem estrutura'} em ${ms} ms${lido || ultimo ? '' : ' — tentando o outro modo'}`);
+                this.perfil.registrar(chaveDoPerfil, modos[i], !!lido, ms, d.tipo);
+                log.info(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} modo=${pedidoDoModo(modos[i])} ${lido ? 'veredito' : 'saída sem estrutura'} em ${ms} ms${lido || ultimo ? '' : ' — tentando o outro modo'}`);
                 if (lido) { modoDoVeredito = modos[i]; break; }
                 falha = { porque: diagnosticoLeitura.motivo ?? 'saída do modelo sem a estrutura do contrato', desfecho: 'saida_invalida' };
                 continue;
             }
             if (resultado.status === 'timeout' || resultado.status === 'cancelled') {
                 // O modelo não concluiu NA FATIA deste modo (nem sinal do usuário): este modo é lento demais para este modelo.
-                this.perfil.registrar(chaveDoModelo, modos[i], false, ms, d.tipo);
+                this.perfil.registrar(chaveDoPerfil, modos[i], false, ms, d.tipo);
                 // O que o modelo escreveu até ser cortado é a pista de por que não concluiu (com o raciocínio desligado, há modelos que
                 // escrevem a análise inteira no conteúdo antes do JSON) — o fim dele vai para o log, nunca para o veredito.
                 const escritoAteOCorte = (resultado.content ?? '').trim();
-                log.info(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} modo=${modos[i]} sem veredito em ${ms} ms (fatia ${fatia} ms)${ultimo ? '' : ' — tentando o outro modo'}` +
+                log.info(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} modo=${pedidoDoModo(modos[i])} sem veredito em ${ms} ms (fatia ${fatia} ms)${ultimo ? '' : ' — tentando o outro modo'}` +
                     (escritoAteOCorte ? ` — escreveu ${escritoAteOCorte.length} chars até o corte; fim: "${escritoAteOCorte.slice(-400).replace(/\s+/g, ' ')}"` : ''));
                 falha = { porque: `modelo não concluiu (${resultado.status === 'cancelled' ? 'timeout' : resultado.status})`, desfecho: 'llm_timeout' };
                 continue;

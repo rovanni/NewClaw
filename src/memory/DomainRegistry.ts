@@ -206,7 +206,7 @@ export function createDomainClassifierLLM(
                 orcamento.timeoutMs,
                 undefined,
                 (typeof model === 'function' ? model() : model) || undefined,
-                { diag: { component: 'DomainRegistry', role: 'classifier' } },
+                { funcao: 'classifierModel', diag: { component: 'DomainRegistry', role: 'classifier' } },
             );
 
             if (result.status !== 'success') {

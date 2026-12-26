@@ -81,8 +81,8 @@ async function main(): Promise<void> {
     console.log('\n=== S440-3 — quem pede e quem não pede ===');
     {
         const src = (f: string) => fs.readFileSync(path.join(process.cwd(), 'src', ...f.split('/')), 'utf-8');
-        assert(/orcamentoPeloTrabalho\(chatProfile\?\.model, undefined, `AgentLoop:\$\{phase\}`, totalChars, \{ pontoDePartida: true \}\)/.test(src('loop/AgentLoop.ts')), 'agente pede o ponto de partida');
-        assert(/orcamentoPeloTrabalho\(this\.classifierModel, undefined, 'GoalExtractor:classifier', prompt\.length, \{ pontoDePartida: true \}\)/.test(src('loop/GoalExtractor.ts')), 'classificador de objetivos pede o ponto de partida');
+        assert(/orcamentoPeloTrabalho\(chatProfile\?\.model, await this\.providerFactory\.raciocinioDaFuncao\?\.\([^)]*\), `AgentLoop:\$\{phase\}`, totalChars, \{ pontoDePartida: true \}\)/.test(src('loop/AgentLoop.ts')), 'agente pede o ponto de partida');
+        assert(/orcamentoPeloTrabalho\(this\.classifierModel, await pf\.raciocinioDaFuncao\?\.\([^)]*\), 'GoalExtractor:classifier', prompt\.length, \{ pontoDePartida: true \}\)/.test(src('loop/GoalExtractor.ts')), 'classificador de objetivos pede o ponto de partida');
         assert(!/pontoDePartida/.test(src('validation/ValidationEngine.ts')), 'juízes não pedem (o orçamento deles vira limite de tokens no provedor)');
     }
 
