@@ -25,6 +25,7 @@ instantâneo datado; as normas são vivas.
 | `QUANDO_EXTRAIR_DUPLICACAO.md` | Diante de código duplicado, extrair ou manter duplicado — dois testes, não reflexo (Single Authoritative Knowledge; confirmado padrão recorrente, 6+ casos reais) |
 | `INVENTARIO_DUPLICACAO_2026-08-24.md` | Inventário completo, caso a caso, de todas as duplicidades de conhecimento já encontradas no repositório, classificadas com os testes de `QUANDO_EXTRAIR_DUPLICACAO.md` (EXTRAIR / MANTER INTENCIONALMENTE / INVESTIGAR / FORA DO ESCOPO) — não é norma nova, é a aplicação registrada da norma anterior |
 | `REUTILIZACAO_ANTES_DA_CRIACAO.md` | Ordem de preferência antes de criar novo componente ou abstração: reutilizar, adaptar, refatorar, ou desenvolver com justificativa e evidências (ARCH-REUSE-001) |
+| `TRATAMENTO_DE_DEFEITOS.md` | O que fazer com um defeito encontrado, de qualquer gravidade: investigar, corrigir na origem, comprovar, e quando se pode adiar |
 
 Os antepenúltimos três foram formalizados pela `docs/decisoes/RFC-005_POLITICAS_DE_SUBSTITUICAO_DE_RECURSOS.md`
 (06/08/2026); o `RESPONSABILIDADE_ANTES_DO_MECANISMO.md`, pela auditoria arquitetural de regressão

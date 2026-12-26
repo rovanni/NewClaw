@@ -9,6 +9,7 @@
  *
  * Este módulo é folha: só tipos, o registro de descritores e a leitura estrutural da saída do modelo. Não chama LLM.
  */
+import { PALAVRAS_VAZIAS, normalizarParaBusca } from '../shared/palavrasDoTexto';
 
 /** Papel de uma entrada no julgamento — define a seção do prompt e se pode ser cortada. */
 export type PapelDaEntrada =
@@ -36,13 +37,14 @@ export type ModoDeRaciocinio = 'desligado' | 'livre';
 
 /** Verificações determinísticas que o motor sabe executar sobre a saída do modelo, declaradas pelo nome. */
 export type PreVerificacao =
-    /** Todo item marcado `sim`/`nao` precisa citar um trecho que existe literalmente numa fonte de verdade. */
+    /** O item marcado precisa citar um trecho que existe literalmente na fonte. Quais vereditos exigem: `citacaoExigidaEm`. */
     | 'citacao_existe_na_fonte';
 
 export interface ItemJulgado {
     item: string;
     confere: 'sim' | 'nao' | 'sem_evidencia';
     evidencia?: string;
+    /** A citação. O modelo devolve um trecho ou uma lista deles; a lista chega aqui unida por " … " (`lerTrecho`). */
     trecho?: string;
     /** Preenchido pela pré-verificação `citacao_existe_na_fonte`. */
     citacaoConfere?: boolean;
@@ -50,6 +52,8 @@ export interface ItemJulgado {
      * O que o MODELO disse do item, quando a pré-verificação de citação o rebaixou para `sem_evidencia`. É fato do veredito, não
      * reinterpretação: "o juiz apontou contradição, mas a citação não conferiu" não é o mesmo que "a evidência não determina"
      * (A1-r, decisão da operadora em 05/11/2026 — 2 contradições reais perdidas assim em produção, 30/10 e 04/11).
+     * Na segunda chance, um "nao" dito em qualquer das duas leituras fica aqui, mesmo que o juiz tenha voltado atrás: ele ainda impede
+     * liberar a resposta só com aviso (na dúvida, o lado seguro).
      */
     confereDoModelo?: 'sim' | 'nao';
 }
@@ -91,6 +95,11 @@ export interface DescritorDeValidacao<TAdaptado = VereditoPadrao> {
      * em que o próprio objeto é fonte legítima (o pedido do usuário pode conter o dado) declara também `objeto`.
      */
     fontesDaCitacao?: PapelDaEntrada[];
+    /**
+     * Quais vereditos do item precisam de citação. Padrão: `sim` e `nao`. Um tipo em que `nao` quer dizer "não está escrito em
+     * lugar nenhum" declara só `sim`: ausência não tem trecho para copiar, e cobrar um rebaixava o item sempre.
+     */
+    citacaoExigidaEm?: ReadonlyArray<'sim' | 'nao'>;
     /**
      * ADR-015: campos de texto a mais na saída do modelo (ex.: a pergunta a fazer ao usuário). O motor os pede no
      * formato JSON com a instrução declarada e os devolve em `VereditoPadrao.extras`. Genérico — o motor não sabe o
@@ -163,6 +172,92 @@ export class RegistroDeValidacoes {
 }
 
 // ── Leitura estrutural da saída do modelo ────────────────────────────────────────────────────────
+
+/** O item precisa de citação conferida neste tipo? */
+export function exigeCitacao(d: Pick<DescritorDeValidacao<unknown>, 'citacaoExigidaEm'>, confere: ItemJulgado['confere']): boolean {
+    return confere !== 'sem_evidencia' && (d.citacaoExigidaEm ?? ['sim', 'nao']).includes(confere);
+}
+
+/**
+ * A citação como o modelo a devolveu: um trecho, ou uma lista quando a afirmação se apoia em pedaços separados da fonte ("caiu
+ * de 120 para 90" precisa de dois). A lista vira o texto com " … " que a conferência já sabe separar.
+ */
+function lerTrecho(v: unknown): string | undefined {
+    if (typeof v === 'string') return v;
+    if (!Array.isArray(v)) return undefined;
+    // Número solto (`["erros=0", 75]`) também é citação: descartá-lo deixava um valor inventado passar sem conferência.
+    // Pela mesma razão, um elemento que não é texto nem número (`{"v":75}`, `["75"]`) invalida a citação inteira.
+    const lidas = v.map(x => (typeof x === 'number' ? String(x) : x ?? ''));
+    if (!lidas.every((x): x is string => typeof x === 'string')) return undefined;
+    const partes = lidas.filter(x => x.trim() !== '');
+    return partes.length ? partes.join(' … ') : undefined;
+}
+
+/** O que o juiz respondeu, para um item, ao pedido de nova citação. */
+export interface CitacaoRefeita {
+    trecho?: string;
+    /** Só `true` quando ele disse que sim. Campo ausente, "nao", 0 ou qualquer outra forma não é confirmação. */
+    sustenta: boolean;
+    /** Veredito mandado junto, que ninguém pediu: diferente do original, é o juiz voltando atrás. */
+    confere?: string;
+}
+
+const textoDoCampo = (v: unknown): string => normalizarParaBusca(String(v).trim());
+
+/**
+ * Lê a resposta ao pedido de nova citação: `{"itens":[{"n":1,"trecho":["…"],"sustenta":true}]}`. Devolve TODAS as respostas dadas a
+ * cada item: respondido duas vezes, uma desistência vale mais que uma confirmação, e quem sabe o que é desistência é o motor.
+ */
+export function lerCitacoesRefeitas(saida: string): Map<number, CitacaoRefeita[]> {
+    const refeitas = new Map<number, CitacaoRefeita[]>();
+    const itens = extrairObjetoDoVeredito(saida)?.itens;
+    for (const x of Array.isArray(itens) ? itens : []) {
+        const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+        const n = typeof o.n === 'string' && /^\d+$/.test(o.n.trim()) ? Number(o.n) : o.n;
+        if (typeof n !== 'number' || !Number.isInteger(n)) continue;
+        refeitas.set(n, [...(refeitas.get(n) ?? []), {
+            trecho: lerTrecho(o.trecho),
+            // "sim" é o vocabulário do próprio contrato: contá-lo como desistência derrubava item certo.
+            sustenta: o.sustenta === true || ['true', 'sim'].includes(textoDoCampo(o.sustenta)),
+            confere: o.confere === undefined || o.confere === null ? undefined : textoDoCampo(o.confere),
+        }]);
+    }
+    return refeitas;
+}
+
+/** Palavras que aparecem em qualquer frase, além das da busca: "para" ou "mais" em comum não fazem dois textos falarem da mesma coisa. */
+const PALAVRAS_SEM_ASSUNTO: ReadonlySet<string> = new Set([...PALAVRAS_VAZIAS, 'este', 'esta', 'isto', 'esses', 'essas', 'aquele', 'aquela', 'ele', 'ela', 'eles', 'elas',
+    'sera', 'serao', 'seria', 'sendo', 'sido', 'estava', 'estavam', 'havia', 'houve', 'vai', 'vao', 'deve', 'devem', 'podem', 'tinha', 'nada',
+    'seu', 'sua', 'seus', 'suas', 'meu', 'minha', 'voce', 'sem', 'sob', 'sobre', 'entre', 'ate', 'desde', 'pelo', 'pela', 'pelos', 'pelas', 'num', 'numa', 'aos', 'mais', 'menos',
+    'muito', 'muita', 'muitos', 'muitas', 'todo', 'toda', 'todos', 'todas', 'cada', 'outro', 'outra', 'outros', 'outras', 'quando', 'onde', 'qual', 'quais', 'quem', 'porque', 'entao', 'tambem', 'ainda',
+    'apenas', 'nem', 'sim', 'aqui', 'ali', 'foi', 'foram', 'ser', 'sao', 'era', 'estao', 'tem', 'ter', 'esta', 'estar', 'ha',
+    'this', 'that', 'these', 'those', 'from', 'was', 'were', 'are', 'has', 'have', 'had', 'been', 'being', 'will', 'would', 'can', 'could', 'should', 'must', 'may', 'does', 'did', 'not', 'yes', 'you', 'your', 'its', 'all', 'any', 'when', 'where', 'which', 'who', 'into', 'than', 'then', 'there',
+    'los', 'las', 'una', 'del', 'por', 'con', 'sin', 'pero', 'donde', 'como', 'este', 'esto', 'son', 'fue', 'fueron', 'sera', 'puede', 'debe', 'hay', 'mas', 'muy']);
+
+/** As palavras de um texto, comparáveis. `forte`: basta uma em comum — palavra de 3 letras ou mais, sigla ("CPU", "TV") ou medida ("15h", "90"). */
+function palavras(texto: string): Array<{ chave: string; forte: boolean }> {
+    return (texto.normalize('NFC').match(/[\p{L}\p{N}]+/gu) ?? []).flatMap(crua => {
+        const chave = normalizarParaBusca(crua);
+        // "E1" é o número que o sistema deu à evidência: está em toda fonte e em todo item, então não aproxima nada.
+        if (PALAVRAS_SEM_ASSUNTO.has(chave) || /^E\d+$/.test(crua)) return [];
+        const forte = chave.length >= 3 || (chave.length === 2 && (/\d/.test(chave) || /^\p{Lu}+$/u.test(crua)));
+        // "90ms" e "90 ms" são a mesma medida.
+        return [{ chave, forte }, ...(chave.match(/\d{2,}/g) ?? []).map(numero => ({ chave: numero, forte: true }))];
+    });
+}
+
+/**
+ * A nova citação é o CONSERTO da que falhou, então tem de ter alguma palavra em comum com ela, com o item ou com o valor que ele traz.
+ * Não diz se a citação prova o item (isso é do juiz); recusa a linha qualquer que ele copia para cumprir a tarefa. Citação só de
+ * palavras fracas ("x = 5") é comparada por elas. Sem nada em comum, o item
+ * fica como ficava antes da segunda chance: sem evidência. Medições na ADR-014 (25/12/2026).
+ */
+export function citacaoDoMesmoAssunto(nova: string, item: Pick<ItemJulgado, 'item' | 'trecho' | 'evidencia'>): boolean {
+    const doItem = new Set(palavras([item.item, item.trecho, item.evidencia].filter(Boolean).join(' ')).map(p => p.chave));
+    const daNova = palavras(nova);
+    const fortes = daNova.filter(p => p.forte);
+    return (fortes.length ? fortes : daNova).some(p => doItem.has(p.chave));
+}
 
 const CONFERE: ReadonlySet<string> = new Set(['sim', 'nao', 'sem_evidencia']);
 const ESTADOS: ReadonlySet<string> = new Set(['aprovado', 'reprovado']);
@@ -245,7 +340,7 @@ export function lerSaidaDoModelo(
             item,
             confere: confere as ItemJulgado['confere'],
             evidencia: typeof o.evidencia === 'string' ? o.evidencia : undefined,
-            trecho: typeof o.trecho === 'string' ? o.trecho : undefined,
+            trecho: lerTrecho(o.trecho),
         });
     }
     const estado = typeof bruto.estado === 'string' ? bruto.estado.trim().toLowerCase() : '';
@@ -318,8 +413,67 @@ const semEscapeDoJson = (s: string): string => s.replace(/\\(u[0-9a-fA-F]{4}|["\
  * correta virou "não avaliável" para a usuária.
  */
 export function citacaoExiste(trecho: string, fontes: string[]): boolean {
+    const { partes, ausentes } = conferirCitacao(trecho, fontes);
+    return partes > 0 && ausentes.length === 0;
+}
+
+/** Os pedaços da citação que não estão nas fontes, como o modelo os escreveu — o fato que o pedido de nova citação mostra. */
+export function pedacosAusentes(trecho: string, fontes: string[]): string[] {
+    return conferirCitacao(trecho, fontes).ausentes;
+}
+
+/** Menos que isto não prova nada sozinho ("13" está em qualquer texto grande). */
+export const MINIMO_DO_TRECHO = 4;
+
+/** Um sinal de menos (não o traço de intervalo) logo antes do número, com ou sem moeda no meio. */
+const SINAL_ANTES = /(?:^|[\s([{:=,;|"']|\p{Sc})-(?:\p{L}{0,3}\p{Sc} ?)?$/u;
+
+/**
+ * Zeros que abrem um número solto: "0122". Não valem depois de sinal ("-05"), hora ("19:05"), casa decimal ("0,075") nem milhar com
+ * espaço ou apóstrofo ("1 005"), onde o que vem antes muda o valor.
+ */
+const ZERO_A_ESQUERDA = /(?:^|(?<!\d)[([{"=;|/>]|(?<!(?:^|[^\p{L}\d])\d{1,3}|\p{Sc})\s)0+$/u;
+
+/**
+ * O trecho [ini, fim) corta um número ou uma palavra ao meio? Olha só a vizinhança dele, e recusa o que é corte na leitura mais provável:
+ * - dígito colado em dígito: "75" em "1750", "erros=7" em "erros=75". Zero à esquerda não muda o valor: "122" em "0122" passa;
+ * - dígito e ponto antes: "25 ms" em "1.25 ms", "750,00" em "R$ 1.750,00". O fim de versão, data ou IP também: copie inteiro;
+ * - ponto com três dígitos depois, milhar ou decimal: "R$ 1" em "R$ 1.750,00". Fração de segundo, carimbo e versão passam quando o
+ *   número antes do ponto não tem cara de milhar: "19:15:05.123", "1766700905.123", "120.0.6099.109". Sem exatamente três dígitos
+ *   depois também passam: "Node 20" em "Node 20.11" e "1" em "1.25" têm a mesma forma;
+ * - vírgula com três dígitos depois, em valor com símbolo de moeda: "750.00" em "$1,750.00";
+ * - sinal de menos, com ou sem moeda: "5 graus" em "-5 graus", "R$ 750,00" em "-R$ 750,00" ("3-5" é intervalo). O traço colado de
+ *   uma lista ("-5 camisas") tem a mesma forma e também é recusado;
+ * - palavra, só no pedaço curto: "ok" em "token". No longo, é cópia que parou no meio.
+ * No resto, ponto e vírgula não decidem: em "2026-12-25,350" separam campos, em "7,75" não, e a forma não diz qual é.
+ */
+function cortaAoMeio(texto: string, ini: number, fim: number, curto: boolean): boolean {
+    const antes = texto.slice(Math.max(0, ini - 24), ini), depois = texto.slice(fim, fim + 5);
+    const comeco = texto.slice(ini, ini + 8), ateOFim = texto.slice(Math.max(0, fim - 24), fim);
+    if (/^\d/.test(comeco) && /\d\.?$/.test(antes) && !ZERO_A_ESQUERDA.test(antes)) return true;
+    if (/^(?:\p{L}{0,3}\p{Sc} ?)?\d/u.test(comeco) && SINAL_ANTES.test(antes)) return true;
+    if (/^\d{3}(?!\d)/.test(comeco) && /\p{Sc} ?\d{1,3}(?:,\d{3})*,$/u.test(antes)) return true;
+    if (/\d$/.test(ateOFim) && /^\d/.test(depois)) return true;
+    if (/^\.\d{3}(?!\d)/.test(depois) && /(?:^|\D)\d{1,3}$/.test(ateOFim) && !/\d[.:]\d{1,2}$/.test(ateOFim)) return true;
+    if (/^,\d{3}(?!\d)/.test(depois) && /\p{Sc} ?\d{1,3}(?:,\d{3})*$/u.test(ateOFim)) return true;
+    return curto && (/\p{L}$/u.test(antes) && /^\p{L}/u.test(comeco) || /\p{L}$/u.test(ateOFim) && /^\p{L}/u.test(depois));
+}
+
+/** O pedaço está no texto, inteiro? */
+function contem(texto: string, pedaco: string): boolean {
+    for (let i = texto.indexOf(pedaco); i >= 0; i = texto.indexOf(pedaco, i + 1)) {
+        if (!cortaAoMeio(texto, i, i + pedaco.length, pedaco.length < MINIMO_DO_TRECHO)) return true;
+    }
+    return false;
+}
+
+/**
+ * `partes`: pedaços que bastam como prova. Um pedaço curto não basta, mas também precisa existir: em `["p50=120 ms", "75"]` o "75"
+ * inventado passava de carona no trecho verdadeiro. Só pontuação (o ")" que sobra de um corte) não diz nada e fica de fora.
+ */
+function conferirCitacao(trecho: string, fontes: string[]): { partes: number; ausentes: string[] } {
     const texto = fontes.join('\n');
     const alvos = [normalizar(texto), normalizar(semEscapeDoJson(texto))];
-    const partes = trecho.split(/…|\.\.\./).map(normalizar).filter(p => p.length >= 4);
-    return partes.length > 0 && partes.every(p => alvos.some(a => a.includes(p)));
+    const partes = trecho.split(/…|\.\.\./).filter(p => /[\p{L}\p{N}]/u.test(p) || normalizar(p).length >= MINIMO_DO_TRECHO);
+    return { partes: partes.filter(p => normalizar(p).length >= MINIMO_DO_TRECHO).length, ausentes: partes.filter(p => !alvos.some(a => contem(a, normalizar(p)))).map(p => p.trim()) };
 }

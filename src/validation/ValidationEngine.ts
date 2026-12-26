@@ -8,7 +8,8 @@
  *   3. respeita o teto DECISION_PROMPT_MAX_CHARS — não cabe: não avaliável (nunca um veredito sobre um pedaço);
  *   4. chama o modelo do juiz (UMA chave para todos os tipos, `OBSERVER_MODEL`; vazia = modelo padrão do provedor), com
  *      o modo de raciocínio do tipo;
- *   5. lê a saída num formato só e roda as pré-verificações determinísticas declaradas;
+ *   5. lê a saída num formato só e roda as pré-verificações determinísticas declaradas; citação que não está na fonte volta
+ *      UMA vez ao mesmo juiz, que a copia de novo ou retira o item — nunca troca o veredito dele;
  *   6. registra tudo no gravador de voo (`validacao_<tipo>`);
  *   7. devolve o veredito padrão e, se o descritor tiver adaptador, o formato do consumidor.
  *
@@ -16,9 +17,10 @@
  * Princípios: "Informação Completa para Decidir" (garantido pela estrutura) e "determinismo valida / LLM interpreta".
  */
 import type { ProviderFactory } from '../core/ProviderFactory';
-import { DECISION_PROMPT_MAX_CHARS, silencioDoModeloMs, type CallTelemetry } from '../core/providerTypes';
+import { DECISION_PROMPT_MAX_CHARS, silencioDoModeloMs, type CallTelemetry, type LLMMessage } from '../core/providerTypes';
 import { createLogger } from '../shared/AppLogger';
 import { combinarSinais, sinalDoTurno } from '../shared/turnCancellation';
+import { mascararSegredos } from '../shared/segredos';
 import { tetoDoPerfilAuxiliar } from '../shared/auxTimeout';
 
 // ADR-027: no prazo da vez, o modelo conta como "ainda gerando" se chegou um pedaço dentro da MESMA janela de silêncio que
@@ -29,8 +31,8 @@ import { descreverAgora } from '../shared/dataEHora';
 import { descreverAmbienteDeExecucao } from '../shared/ambienteDeExecucao';
 import { gravarAvaliacao, novaAvaliacaoId, versaoDoPrompt, INSTRUCAO_FALTOU, INSTRUCAO_DIFICULDADE, type ContextoAvaliacao } from '../shared/evaluatorFlightRecorder';
 import {
-    RegistroDeValidacoes, lerSaidaDoModelo, agregarPorItens, citacaoExiste,
-    type DescritorDeValidacao, type VereditoPadrao, type PapelDaEntrada,
+    RegistroDeValidacoes, lerSaidaDoModelo, agregarPorItens, citacaoExiste, pedacosAusentes, lerCitacoesRefeitas, citacaoDoMesmoAssunto, exigeCitacao, MINIMO_DO_TRECHO,
+    type DescritorDeValidacao, type VereditoPadrao, type PapelDaEntrada, type ItemJulgado, type ModoDeRaciocinio,
 } from './contratoDeValidacao';
 
 const log = createLogger('ValidationEngine');
@@ -48,6 +50,15 @@ const TITULO_DA_SECAO: Record<PapelDaEntrada, string> = {
     fonte_de_verdade: 'FONTES DE VERDADE (contra o que se julga)',
     contexto_da_execucao: 'CONTEXTO DA EXECUÇÃO',
 };
+
+/**
+ * A regra completa de citação, SÓ no pedido de nova citação. Medido em 24/12/2026 (75 vereditos em casos certos, modelo de nuvem): 13
+ * das 17 falhas eram só de citação — dois pedaços unidos por " / " ou " | ", ou a cópia seguida de um comentário do juiz. Por que não no
+ * primeiro pedido: em 25/12/2026, com qualquer menção a lista ali, o juiz passou a JUNTAR afirmações num item só (10 de 42 execuções
+ * da lista de músicas, contra 2 de 42 sem ela) e aprovou uma resposta errada — 24 músicas "provadas" por uma linha qualquer.
+ * Ausência, contagem e soma: sem dizer o que citar nesses casos, a lista voltava vazia.
+ */
+const COMO_CITAR = '"trecho" é uma lista de cópias, em geral com UM elemento e no máximo três: o bastante para localizar na fonte o que decide o item, não a prova inteira. Cada elemento é um pedaço CONTÍNUO do original, sem palavra sua (nem conta, nem explicação); pedaços separados são elementos separados, nunca juntados num só. Contagem e soma não têm um trecho único que as prove: copie UMA linha da lista ou tabela que você percorreu. Ausência também não: copie a linha MAIS PARECIDA com o que você deu como ausente.';
 
 export interface ResultadoDaValidacao<T> {
     veredito: VereditoPadrao;
@@ -79,6 +90,34 @@ function trechoDeclarado(texto: string, limite: number): string {
     if (texto.length <= limite) return texto;
     return `${texto.slice(0, limite)}\n[… trecho: primeiros ${limite} de ${texto.length} caracteres — o corte é do sistema, não do dado]`;
 }
+
+/**
+ * O pedido de nova citação: os itens, o que não foi achado e a regra. O juiz pode retirar o que marcou (`sustenta: false`), nunca trocar.
+ * Medido em 25/12/2026 com 18 afirmações falsas marcadas como certas e mal citadas: sem a pergunta "sustenta", o juiz copiava uma linha
+ * qualquer da fonte e 15 das 18 passavam; com ela, 2. Reduz, não elimina: a que cita uma linha parecida ainda passa (números na ADR-014).
+ * O número é o da posição do item na resposta do próprio juiz, que está na conversa: uma numeração nova deixava a citação de um item cair
+ * em outro.
+ */
+function pedidoDeNovaCitacao(recusados: ReadonlyArray<{ n: number; it: ItemJulgado }>, fontes: string[]): string {
+    const linhas = recusados.map(({ n, it }) => {
+        const ausentes = pedacosAusentes(it.trecho ?? '', fontes);
+        const fato = ausentes.length ? `não existe nas fontes: ${ausentes.map(a => JSON.stringify(a)).join(', ')}`
+            : it.trecho?.trim() ? `${JSON.stringify(it.trecho)} é curta demais para conferir (menos de ${MINIMO_DO_TRECHO} caracteres): copie com o texto em volta`
+            : 'veio vazia ou num formato que o sistema não lê (use texto)';
+        return `${n}. ${it.item} — você marcou "${it.confere}"; a citação ${fato}`;
+    });
+    return `O sistema procurou as suas citações nas fontes e estas não foram encontradas como você as escreveu (o número é a posição do item na sua resposta):\n${linhas.join('\n')}\n\n` +
+        `Para cada item: procure nas fontes o que ele afirma, copie de novo a citação e diga em "sustenta" se, relendo, as fontes confirmam o que você marcou. ${COMO_CITAR} ` +
+        `A citação tem de falar do assunto do item. Não encurte uma citação só para tirar a parte que não existe: se era essa parte que decidia o item, "sustenta" é false. "sustenta": false retira o item (fica sem evidência); não o troca por outro veredito. ` +
+        `Se nada nas fontes sustenta o que você marcou, devolva a lista vazia — não ponha outro trecho no lugar.\n` +
+        `Responda APENAS com JSON:\n{"itens":[{"n":${recusados[0]?.n ?? 1},"trecho":["..."],"sustenta":true|false}]}`;
+}
+
+/**
+ * Muda quando o texto do segundo pedido muda, em qualquer dos três motivos de recusa: sem isso, medições de versões diferentes se
+ * misturariam no registro.
+ */
+const VERSAO_DO_SEGUNDO_PEDIDO = versaoDoPrompt(pedidoDeNovaCitacao(['', '1', 'fora da fonte'].map((trecho, i) => ({ n: i + 1, it: { item: '', confere: 'sim', trecho } })), ['1']));
 
 export class ValidationEngine {
     constructor(
@@ -125,7 +164,8 @@ export class ValidationEngine {
         if (d.preVerificacoes?.includes('citacao_existe_na_fonte')) {
             // ADR-015: de onde a citação pode vir é declarado pelo tipo (padrão: só as fontes de verdade).
             const deOnde = (d.fontesDaCitacao ?? ['fonte_de_verdade']).map(p => TITULO_DA_SECAO[p].split(' (')[0]).join(' ou ');
-            secoes.push(`Para cada item marcado "sim" ou "nao", copie em "trecho" um trecho CURTO (até uns 80 caracteres) que o decide, de: ${deOnde}, como está escrito lá. O sistema confere se o trecho existe; diferenças de espaço, aspas, traço e formatação são toleradas — não perca tempo conferindo letra por letra.`);
+            const marcados = (d.citacaoExigidaEm ?? ['sim', 'nao']).map(c => `"${c}"`).join(' ou ');
+            secoes.push(`Para cada item marcado ${marcados}, copie em "trecho" um trecho CURTO (até uns 80 caracteres) que o decide, de: ${deOnde}, como está escrito lá. O sistema confere se o trecho existe; diferenças de espaço, aspas, traço e formatação são toleradas — não perca tempo conferindo letra por letra.`);
         }
         secoes.push(`${INSTRUCAO_FALTOU}\n${INSTRUCAO_DIFICULDADE}`);
         // ADR-015: campos extras declarados pelo tipo — pedidos com a instrução do descritor, no mesmo JSON.
@@ -168,6 +208,9 @@ export class ValidationEngine {
         const modosTentados: string[] = [];
         let orcamentoMs: number | undefined;
         let orcamentoEscalado = false;
+        // `recusados`: itens cuja citação falhou; `pedidas`: quantos voltaram ao juiz (0 = o pedido não coube na janela, nada foi chamado);
+        // `semRelacao`: a nova citação existe, mas não tem nada em comum com o item.
+        let novaCitacao: { recusados: number; pedidas: number; aceitas: number; retiradas: number; semRelacao: number; status: string; versao: string; saida?: string } | undefined;
 
         const concluir = (veredito: VereditoPadrao, desfecho: string): ResultadoDaValidacao<T> => {
             const v = { ...veredito, avaliacaoId };
@@ -188,8 +231,8 @@ export class ValidationEngine {
                 telemetria,
                 depois: {
                     desfecho, estado: v.estado, duracaoMs: Date.now() - t0,
-                    fatos: { itens: v.itens.length, confianca: v.confianca, faltouInformado: !!v.faltou, dificuldadeInformada: !!v.dificuldade, naoAvaliavelPorque: v.naoAvaliavelPorque, faltou: v.faltou, dificuldade: v.dificuldade },
-                    conteudo: { saidaBruta, itens: v.itens, motivo: v.motivo, faltou: v.faltou, dificuldade: v.dificuldade, extras: v.extras },
+                    fatos: { itens: v.itens.length, ...(novaCitacao ? { novaCitacao: { ...novaCitacao, saida: undefined } } : {}), confianca: v.confianca, faltouInformado: !!v.faltou, dificuldadeInformada: !!v.dificuldade, naoAvaliavelPorque: v.naoAvaliavelPorque, faltou: v.faltou, dificuldade: v.dificuldade },
+                    conteudo: { saidaBruta, ...(novaCitacao?.saida ? { saidaDaNovaCitacao: novaCitacao.saida } : {}), itens: v.itens, motivo: v.motivo, faltou: v.faltou, dificuldade: v.dificuldade, extras: v.extras },
                 },
             });
             const semVeredito = v.estado === 'nao_avaliavel' && !!v.naoAvaliavelPorque;
@@ -261,25 +304,9 @@ export class ValidationEngine {
             log.info(`[VALIDACAO] tipo=${d.tipo} prazo pelo trabalho medido: ${[...pelaMedicao].map(([m, o]) => `${m}=${o.tokens} tokens a ${o.geracao.toFixed(1)} tok/s (n=${o.amostras}) → ${Math.round(o.prazoMs / 1000)} s`).join('; ')} — prazo ${Math.round(orcamento.timeoutMs / 1000)} s → ${Math.round(prazoTotal / 1000)} s`);
         }
         const limite = t0 + prazoTotal;
-        let lido: ReturnType<typeof lerSaidaDoModelo> = null;
-        // ADR-027: o laço não desiste mais por tempo — este valor só vale se não houver modo nenhum para tentar.
-        let falha: { porque: string; desfecho: string } = { porque: 'nenhum modo de chamada para tentar', desfecho: 'juiz_indisponivel' };
-        for (let i = 0; i < modos.length; i++) {
-            // ADR-027: o modo seguinte é tentado sempre que o anterior não deu veredito — o anterior pode ter trabalhado além
-            // do orçamento (gerando, não é cortado). A fatia dele parte do orçamento, não do que "sobrou" no relógio.
-            const restante = Math.max(limite - Date.now(), orcamento.timeoutMs);
-            const ultimo = i === modos.length - 1;
-            const confiavel = i === 0 && this.perfil.confiavel(chaveDoModelo, modos[0]);
-            const medidoDoModo = pelaMedicao.get(modos[i]);
-            let fatia = ultimo
-                ? restante
-                : (confiavel
-                    ? (orcamento.timeoutMs >= 15000 ? Math.max(1, Math.round(restante * 0.75)) : restante)
-                    : Math.max(1, Math.round(restante * FATIA_DO_PRIMEIRO_MODO)));
-            // O modo com custo medido recebe pelo menos o que o trabalho dele precisa (dentro do que resta).
-            if (medidoDoModo && !ultimo) fatia = Math.max(fatia, Math.min(restante, medidoDoModo.prazoMs));
+        // Uma chamada ao juiz, com o corte só por silêncio — a mesma para o veredito e para o pedido de nova citação.
+        const chamar = async (mensagens: LLMMessage[], modo: ModoDeRaciocinio, fatia: number, fase: string, orcamentoEmTokens?: number) => {
             const ctrl = new AbortController();
-            const t1 = Date.now();
             // ADR-024/027: o prazo da vez (fatia) NÃO corta um modelo que AINDA ESTÁ GERANDO — reteste do GenOffice (16/10/2026):
             // juiz cortado aos 59 s com 2,3 mil tokens porque a nuvem estava lenta (~40 tok/s, contra 238 medidos). No prazo, olha
             // a telemetria AO VIVO: chegou pedaço dentro da janela de silêncio (silencioDoModeloMs) → confere de novo a cada 2 s, sem teto de duração
@@ -300,7 +327,7 @@ export class ValidationEngine {
                 if (gerando) {
                     if (!continuouGerando) {
                         continuouGerando = true;
-                        log.info(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} modo=${modos[i]} prazo da vez (${Math.round(fatia / 1000)} s) chegou com o modelo AINDA GERANDO (${t?.pedacosAteAgora ?? 0} pedaços${medidoDoModo ? `; orçamento ${medidoDoModo.tokens}` : ''}) — não corta; só o silêncio corta`);
+                        log.info(`[VALIDACAO] tipo=${fase} modelo=${chaveDoModelo} modo=${modo} prazo da vez (${Math.round(fatia / 1000)} s) chegou com o modelo AINDA GERANDO (${t?.pedacosAteAgora ?? 0} pedaços${orcamentoEmTokens ? `; orçamento ${orcamentoEmTokens}` : ''}) — não corta; só o silêncio corta`);
                     }
                     timer = setTimeout(decidirNoPrazo, 2000);
                     return;
@@ -308,18 +335,41 @@ export class ValidationEngine {
                 ctrl.abort();
             };
             timer = setTimeout(decidirNoPrazo, fatia);
+            try {
+                return await this.providerFactory.chatWithFallback(
+                    mensagens, undefined, undefined, tetoDaChamada, combinarSinais(opcoes.signal, ctrl.signal), modelo || undefined,
+                    { reasoningIntensive: modo === 'livre', raciocinio: modo, saidaJson: true, prazoDaVezMs: fatia, diag: { component: 'ValidationEngine', role: 'validator', phase: fase, goalId: opcoes.goalId }, telemetry: telemetria },
+                );
+            } finally {
+                clearTimeout(timer!);
+            }
+        };
+        let modoDoVeredito: ModoDeRaciocinio = d.raciocinio;
+        let lido: ReturnType<typeof lerSaidaDoModelo> = null;
+        // ADR-027: o laço não desiste mais por tempo — este valor só vale se não houver modo nenhum para tentar.
+        let falha: { porque: string; desfecho: string } = { porque: 'nenhum modo de chamada para tentar', desfecho: 'juiz_indisponivel' };
+        for (let i = 0; i < modos.length; i++) {
+            // ADR-027: o modo seguinte é tentado sempre que o anterior não deu veredito — o anterior pode ter trabalhado além
+            // do orçamento (gerando, não é cortado). A fatia dele parte do orçamento, não do que "sobrou" no relógio.
+            const restante = Math.max(limite - Date.now(), orcamento.timeoutMs);
+            const ultimo = i === modos.length - 1;
+            const confiavel = i === 0 && this.perfil.confiavel(chaveDoModelo, modos[0]);
+            const medidoDoModo = pelaMedicao.get(modos[i]);
+            let fatia = ultimo
+                ? restante
+                : (confiavel
+                    ? (orcamento.timeoutMs >= 15000 ? Math.max(1, Math.round(restante * 0.75)) : restante)
+                    : Math.max(1, Math.round(restante * FATIA_DO_PRIMEIRO_MODO)));
+            // O modo com custo medido recebe pelo menos o que o trabalho dele precisa (dentro do que resta).
+            if (medidoDoModo && !ultimo) fatia = Math.max(fatia, Math.min(restante, medidoDoModo.prazoMs));
+            const t1 = Date.now();
             modosTentados.push(modos[i]);
             let resultado;
             try {
-                resultado = await this.providerFactory.chatWithFallback(
-                    [{ role: 'user', content: prompt }], undefined, undefined, tetoDaChamada, combinarSinais(opcoes.signal, ctrl.signal), modelo || undefined,
-                    { reasoningIntensive: modos[i] === 'livre', raciocinio: modos[i], saidaJson: true, prazoDaVezMs: fatia, diag: { component: 'ValidationEngine', role: 'validator', phase: d.tipo, goalId: opcoes.goalId }, telemetry: telemetria },
-                );
+                resultado = await chamar([{ role: 'user', content: prompt }], modos[i], fatia, d.tipo, medidoDoModo?.tokens);
             } catch (err) {
                 // Falha de infraestrutura (rede, provedor): não diz nada sobre o modo — não pune o perfil nem tenta o outro.
                 return naoAvaliavel(`erro na chamada: ${String(err).slice(0, 120)}`, 'erro');
-            } finally {
-                clearTimeout(timer!);
             }
             const ms = Date.now() - t1;
             if (opcoes.signal?.aborted || sinalDoTurno()?.aborted) return naoAvaliavel('cancelado pelo usuário', 'llm_cancelled');
@@ -329,7 +379,7 @@ export class ValidationEngine {
                 lido = lerSaidaDoModelo(saidaBruta || '', (d.camposExtras ?? []).map(c => c.nome), diagnosticoLeitura, { exigeItens: d.agregacao === 'itens' });
                 this.perfil.registrar(chaveDoModelo, modos[i], !!lido, ms, d.tipo);
                 log.info(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} modo=${modos[i]} ${lido ? 'veredito' : 'saída sem estrutura'} em ${ms} ms${lido || ultimo ? '' : ' — tentando o outro modo'}`);
-                if (lido) break;
+                if (lido) { modoDoVeredito = modos[i]; break; }
                 falha = { porque: diagnosticoLeitura.motivo ?? 'saída do modelo sem a estrutura do contrato', desfecho: 'saida_invalida' };
                 continue;
             }
@@ -353,12 +403,54 @@ export class ValidationEngine {
         if (d.preVerificacoes?.includes('citacao_existe_na_fonte')) {
             const papeisDaCitacao = d.fontesDaCitacao ?? ['fonte_de_verdade'];
             const fontes = d.entradas.filter(e => papeisDaCitacao.includes(e.papel)).map(e => entradas[e.nome] ?? '');
-            for (const it of lido.itens) {
-                if (it.confere === 'sim' || it.confere === 'nao') {
-                    it.citacaoConfere = citacaoExiste(it.trecho ?? '', fontes);
-                    // Citação que não está na fonte não decide nada — mas o que o modelo disse fica registrado no item (A1-r).
-                    if (!it.citacaoConfere) { it.confereDoModelo = it.confere; it.confere = 'sem_evidencia'; }
+            // O juiz lê as fontes com os segredos trocados por um marcador (o provedor mascara toda chamada, ADR-019): a linha que ele
+            // copia traz o marcador, que não existe no texto original.
+            const vistas = fontes.map(f => mascararSegredos(f));
+            fontes.push(...vistas.filter((f, i) => f !== fontes[i]));
+            const citados = lido.itens.filter(it => exigeCitacao(d, it.confere));
+            for (const it of citados) it.citacaoConfere = citacaoExiste(it.trecho ?? '', fontes);
+            // Citação que ninguém exigiu não decide nada, mas é conferida: quem a mostra ("na fonte: …") precisa saber se ela existe.
+            for (const it of lido.itens) if (it.trecho && !citados.includes(it)) it.citacaoConfere = citacaoExiste(it.trecho, fontes);
+            const recusados = lido.itens.map((it, i) => ({ n: i + 1, it })).filter(({ it }) => citados.includes(it) && !it.citacaoConfere);
+            if (recusados.length) {
+                // A cópia errada é um erro de FORMA do juiz: quem a conserta é ele, com a conversa inteira à vista. Descartar o item
+                // aqui transformava resposta certa em "não avaliável" (aviso indevido, etapa refeita, replanejamento).
+                const mensagens: LLMMessage[] = [
+                    { role: 'user', content: prompt }, { role: 'assistant', content: saidaBruta ?? '' },
+                    { role: 'user', content: pedidoDeNovaCitacao(recusados, fontes) },
+                ];
+                const tamanho = mensagens.reduce((n, m) => n + m.content.length, 0);
+                const registro = novaCitacao = { recusados: recusados.length, pedidas: 0, aceitas: 0, retiradas: 0, semRelacao: 0, status: 'acima_do_teto', versao: VERSAO_DO_SEGUNDO_PEDIDO, saida: undefined as string | undefined };
+                if (tamanho <= teto.chars) {
+                    registro.pedidas = recusados.length;
+                    try {
+                        const r = await chamar(mensagens, modoDoVeredito, Math.max(orcamento.timeoutMs, pelaMedicao.get(modoDoVeredito)?.prazoMs ?? 0), `${d.tipo}_nova_citacao`);
+                        // `cancelled` sem o sinal do usuário é o corte por silêncio do próprio motor, como no laço do veredito.
+                        const doUsuario = opcoes.signal?.aborted || sinalDoTurno()?.aborted;
+                        registro.status = r.status === 'cancelled' && !doUsuario ? 'timeout' : r.status;
+                        if (r.status === 'success') registro.saida = r.content;
+                    } catch (err) {
+                        // O veredito já existe: a falha daqui só deixa os itens como estavam, e fica registrada.
+                        registro.status = `erro: ${String(err).slice(0, 120)}`;
+                    }
+                    if (opcoes.signal?.aborted || sinalDoTurno()?.aborted) return naoAvaliavel('cancelado pelo usuário', 'llm_cancelled');
                 }
+                const refeitas = lerCitacoesRefeitas(registro.saida ?? '');
+                for (const { n, it } of recusados) {
+                    const respostas = refeitas.get(n) ?? [];
+                    if (respostas.some(r => r.confere === 'nao')) it.confereDoModelo = 'nao';
+                    // O item só se mantém com a confirmação dele E a citação conferida. Outro veredito no lugar é desistência, nunca troca.
+                    if (respostas.some(r => !r.sustenta || (r.confere && r.confere !== it.confere))) { registro.retiradas++; continue; }
+                    const existentes = respostas.filter(r => r.trecho && citacaoExiste(r.trecho, fontes));
+                    const nova = existentes.find(r => citacaoDoMesmoAssunto(r.trecho!, it));
+                    if (nova) { it.trecho = nova.trecho; it.citacaoConfere = true; registro.aceitas++; } else if (existentes.length) registro.semRelacao++;
+                }
+                log.info(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} ${recusados.length} citação(ões) fora da fonte — ` +
+                    (registro.pedidas ? `nova citação pedida ao juiz: ${registro.aceitas} aceita(s), ${registro.retiradas} retirada(s), ${registro.semRelacao} sem relação com o item (${registro.status})` : 'nova citação NÃO pedida: a conversa não cabe na janela do juiz'));
+            }
+            for (const { it } of recusados) {
+                // Citação que não está na fonte não decide nada — mas o que o modelo disse fica registrado no item (A1-r). O "nao" da releitura já está lá.
+                if (!it.citacaoConfere && it.confere !== 'sem_evidencia') { it.confereDoModelo ??= it.confere; it.confere = 'sem_evidencia'; }
             }
         }
         const estado = d.agregacao === 'itens' ? agregarPorItens(lido.itens) : (lido.estadoDoModelo ?? 'nao_avaliavel');

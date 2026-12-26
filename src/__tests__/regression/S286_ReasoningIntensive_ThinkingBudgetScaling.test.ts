@@ -165,7 +165,9 @@ console.log('\n=== S286.4 — AUDITORIA DE CÓDIGO: só os call sites com evidê
     // 'desligado', então não há raciocínio a orçar). O opt-in continua explícito e por tipo, nunca herdado por acidente.
     const engineSrc = readSrc('validation/ValidationEngine.ts');
     // ADR-016: o motor liga reasoningIntensive só no modo de raciocínio 'livre' (o que o descritor/perfil escolheu para a tentativa).
-    assert(/reasoningIntensive:\s*modos\[i\] === 'livre'/.test(engineSrc), 'o motor liga reasoningIntensive só na tentativa em modo de raciocínio livre');
+    // S569: a chamada é uma função só, usada pelo veredito (modo da tentativa) e pela nova citação (o modo que deu o veredito).
+    assert(/reasoningIntensive:\s*modo === 'livre'/.test(engineSrc) && (engineSrc.match(/reasoningIntensive:/g) || []).length === 1, 'o motor liga reasoningIntensive só na chamada em modo de raciocínio livre');
+    assert(/await chamar\(\[[^\]]*\], modos\[i\],/.test(engineSrc) && /await chamar\(mensagens, modoDoVeredito,/.test(engineSrc) && (engineSrc.match(/await chamar\(/g) || []).length === 2, 'as duas chamadas dizem o modo: o da tentativa e o que deu o veredito');
     const observerOccurrences = (observerSrc.match(/reasoningIntensive:\s*true/g) || []).length;
     assert(observerOccurrences === 0, `ObserverValidator.ts não tem mais call sites próprios com reasoningIntensive — obtido: ${observerOccurrences}`, observerOccurrences);
 
