@@ -94,7 +94,7 @@ function trechoDeclarado(texto: string, limite: number): string {
 /**
  * O pedido de nova citação: os itens, o que não foi achado e a regra. O juiz pode retirar o que marcou (`sustenta: false`), nunca trocar.
  * Medido em 25/12/2026 com 18 afirmações falsas marcadas como certas e mal citadas: sem a pergunta "sustenta", o juiz copiava uma linha
- * qualquer da fonte e 15 das 18 passavam; com ela, 2 — e estas param em `citacaoDoMesmoAssunto`.
+ * qualquer da fonte e 15 das 18 passavam; com ela, 2. Reduz, não elimina: a que cita uma linha parecida ainda passa (números na ADR-014).
  * O número é o da posição do item na resposta do próprio juiz, que está na conversa: uma numeração nova deixava a citação de um item cair
  * em outro.
  */

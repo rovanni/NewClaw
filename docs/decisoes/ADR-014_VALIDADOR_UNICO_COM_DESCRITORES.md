@@ -262,8 +262,8 @@ observações `faltou` não apontam entrada obrigatória ausente.
     atual; em medição posterior, com o pedido atual, 2 de 24), a copiar pedaços demais e, na terceira, **aprovou uma resposta errada**.
   - **`sustenta` e a barreira de assunto também saíram de medição.** Com 18 afirmações falsas marcadas como certas e mal citadas de
     propósito, sem essa pergunta o juiz copiava uma linha qualquer e 15 passavam; com ela, 2. A nova citação precisa ainda ter uma palavra
-    ou um número em comum com o item, com o valor que ele traz ou com a citação que falhou (`citacaoDoMesmoAssunto`): aplicada às respostas já gravadas, a barreira
-    derruba as 6 citações falsas que ainda eram aceitas e nenhuma das 104 recuperadas das falhas reais. Preposições e afins não contam como
+    ou um número em comum com o item, com o valor que ele traz ou com a citação que falhou (`citacaoDoMesmoAssunto`): aplicada às respostas gravadas da última rodada antes dela, a
+    barreira derruba as 6 citações falsas que ainda eram aceitas e nenhuma das 104 recuperadas das falhas reais; na rodada anterior, 5 de 7 e 1 de 109. A falsa que cita uma linha parecida, com o mesmo nome, passa por ela. Preposições e afins não contam como
     palavra em comum (`src/shared/palavrasDoTexto.ts`, a lista da busca na conversa, mais as que só este uso precisa). Ela não decide se a citação
     prova o item, só recusa a que não conserta nada; o item recusado fica como ficava antes da segunda chance.
   - **Número cortado ao meio não é citação.** "erros=7" era achado dentro de "erros=75", e "75" dentro de "1750", em qualquer tamanho de
@@ -278,27 +278,33 @@ observações `faltou` não apontam entrada obrigatória ausente.
     desistência; um "nao" dito em qualquer das duas leituras continua registrado como contradição apontada, e a resposta não sai só com
     aviso; o número do item é o da resposta do próprio juiz; o registro separa o que não foi pedido, o que ele retirou e o que não tinha
     relação com o item, e guarda a versão do segundo pedido.
-  - **Medição final** (26/12, Qwen4 local, motor real, com o texto atual do segundo pedido). As regras de número mudaram depois dela e
+  - **Medição final** (25 e 26/12, Qwen4 local, motor real, com o texto atual do segundo pedido). As regras de número mudaram depois dela e
     foram conferidas sobre as respostas gravadas, sem chamar o modelo de novo.
     - Vereditos completos, níveis baixo e alto: 84 de 86 certos, e nenhuma resposta errada aprovada. Os 2 errados saíram "não avaliável".
-    - Só a citação das 15 falhas reais da nuvem, refeita: 11 certas, 3 "não avaliável", 1 "reprovado".
+    - Só a citação das 15 falhas reais da nuvem, refeita: 11 certas, 3 "não avaliável", 1 "reprovado". As 2 falhas do próprio Qwen4
+      continuaram "não avaliável".
     - Vereditos certos com a citação estragada de propósito, contradições e ausências verdadeiras: 54 de 56 mantidos no nível baixo, 27 de 28 no alto.
       Os 3 perdidos viraram "não avaliável". Nenhuma contradição se perdeu.
-    - Afirmações falsas dadas como certas e mal citadas de propósito: **7 de 126 passaram no nível baixo e 1 de 54 no alto**.
-    - App inteiro: 7 citações estragadas no caminho foram refeitas e aceitas, e a resposta saiu certa.
+    - Afirmações falsas dadas como certas e mal citadas de propósito: **7 de 126 passaram no nível baixo e 1 de 54 no alto**. São
+      execuções de um caso só, a lista de músicas em que um item está presente; a diferença entre os níveis pode ser acaso (p = 0,44).
+    - App inteiro, 9 cenários em três rodadas: 8 certos. O outro parou no pedido de confirmação do modo SAFE para rodar um script, que é o
+      comportamento esperado, e não foi até o fim. A segunda chance só foi acionada numa das rodadas: 7 citações estragadas, 7 refeitas e
+      aceitas, resposta certa.
   - **Tentativa descartada.** Nas que passaram, a resposta dizia que algo não estava numa lista de mais de mil linhas; o juiz achava só um
     parecido e afirmava ter procurado. Mandar, no segundo pedido, procurar o que contradiz a marca não mudou o resultado (5 de 108 com a
     frase, 6 de 108 sem ela), e a primeira redação levava a retirar um "nao" certo. A frase saiu. O erro é de leitura do modelo, e o mesmo
-    juízo passaria se a primeira citação viesse bem copiada; o que mudou o número foi o nível de raciocínio, assunto da decisão sobre
-    nível por função, que recebe esta medição.
+    juízo passaria se a primeira citação viesse bem copiada; se o nível de raciocínio muda isso, fica para medir na
+    decisão sobre nível por função.
   - **Limites.** A conferência prova que o trecho existe, não que ele basta: uma linha real sobre o mesmo assunto, mas
     incompleta, passa, como já passaria se fosse a primeira citação. Quando o juiz não citou nada na primeira vez, só resta comparar com o
     item, e uma linha certa pode não ter palavra em comum com ele: fonte em outra língua, ou contagem que cita uma linha da lista (1 das 5 citações
     recuperadas do Qwen4). O item fica sem evidência, como antes: aceitar qualquer linha nesse caso deixaria passar dado inventado. Um
     pedaço de número separado por vírgula ainda é achado ("75" em "7,75"; "750.00" em "1,750.00" sem símbolo de moeda), e com quatro
     caracteres ou mais prova sozinho, porque a vírgula também separa campos. Também passam as casas decimais cortadas à direita ("1" em
-    "1.25", mesma forma de "Node 20" em "Node 20.11"), o milhar com espaço ("750 000" em "1 750 000") e o negativo escrito de outro jeito
+    "1.25", mesma forma de "Node 20" em "Node 20.11"), o milhar com espaço ("750 000" em "1 750 000", "5,00" em
+    "USD1 005,00") e o negativo escrito de outro jeito
     ("(R$ 750,00)", "- R$ 750,00", "-BRL 750,00"). No sentido contrário, são recusados, e custam a segunda chamada, o fim de data, versão ou IP
-    ("11.1" em "Node 20.11.1") e o item de lista com traço colado ("5 camisas" em "-5 camisas"). O
+    ("11.1" em "Node 20.11.1") o item de lista com traço colado ("5 camisas" em "-5 camisas") e o
+    zero à esquerda logo depois de um número curto ("122 Nina" em "Faixa 12", nova linha, "0122 Nina"). O
     mesmo número escrito de outra forma ("12.5" e "12.50") não casa e custa a segunda chamada. O "reprovado" acima é erro de julgamento que antes ficava
     escondido como "não avaliável". As 15 falhas foram refeitas por outro modelo (Qwen4), não pelo modelo de nuvem que as produziu.

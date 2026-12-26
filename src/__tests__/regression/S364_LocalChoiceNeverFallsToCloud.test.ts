@@ -97,13 +97,19 @@ async function main(): Promise<void> {
     const modelosJuiz: Array<string | undefined> = [];
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { getBudgetAuxiliar } = require('../../shared/auxTimeout');
+    let trechoDoJuiz = ',"trecho":"18 °C"';
     const fJuiz = {
-        chatWithFallback: async (_m: unknown, _t: unknown, _p: unknown, _ms: unknown, _s: unknown, modelo?: string) => { modelosJuiz.push(modelo); return { status: 'success', content: '{"estado":"aprovado","itens":[{"item":"x","confere":"sim"}]}', attempts: [] }; },
+        chatWithFallback: async (_m: unknown, _t: unknown, _p: unknown, _ms: unknown, _s: unknown, modelo?: string) => { modelosJuiz.push(modelo); return { status: 'success', content: `{"estado":"aprovado","itens":[{"item":"x","confere":"sim"${trechoDoJuiz}}]}`, attempts: [] }; },
         getBudgetAuxiliar: (p: 'classificacao' | 'validacao') => getBudgetAuxiliar(p, null, null),
         modeloPermitidoPelaSoberania: (m: string) => pf.modeloPermitidoPelaSoberania(m),
     } as any;
-    await quiet(async () => { await new ObserverValidator(fJuiz, MODELO_LOCAL_DO_JUIZ).validateGrounding('Faz 18 °C.', [{ id: 'E1', tool: 'weather', output: '18 °C' }], undefined, { phase: 'initial' }); await new Promise(r => setTimeout(r, 50)); });
+    const julgar = () => quiet(async () => { await new ObserverValidator(fJuiz, MODELO_LOCAL_DO_JUIZ).validateGrounding('Faz 18 °C.', [{ id: 'E1', tool: 'weather', output: '18 °C' }], undefined, { phase: 'initial' }); await new Promise(r => setTimeout(r, 50)); });
+    await julgar();
     assert(modelosJuiz.length === 1 && modelosJuiz[0] === MODELO_LOCAL_DO_JUIZ, `uma única chamada de juiz, com o modelo local escolhido (${JSON.stringify(modelosJuiz)})`);
+    // S569: sem citação, o juiz é perguntado mais uma vez — pelo mesmo modelo local.
+    modelosJuiz.length = 0; trechoDoJuiz = '';
+    await julgar();
+    assert(modelosJuiz.length === 2 && modelosJuiz.every(m => m === MODELO_LOCAL_DO_JUIZ), `a nova citação é pedida uma vez, ao mesmo modelo local (${JSON.stringify(modelosJuiz)})`);
 
     console.log('\n=== S364-6 — o classificador de domínio lê o modelo a cada chamada ===');
     let modeloAtual = 'glm-5.3:cloud';
