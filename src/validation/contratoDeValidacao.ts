@@ -426,20 +426,25 @@ export function pedacosAusentes(trecho: string, fontes: string[]): string[] {
 export const MINIMO_DO_TRECHO = 4;
 
 /**
- * O trecho [ini, fim) corta um número ou uma palavra ao meio? Olha só a vizinhança dele, e só recusa o que é corte em qualquer leitura:
+ * O trecho [ini, fim) corta um número ou uma palavra ao meio? Olha só a vizinhança dele, e recusa o que é corte na leitura mais provável:
  * - dígito colado em dígito: "75" em "1750", "erros=7" em "erros=75";
- * - ponto com três dígitos depois, milhar ou decimal: "R$ 750,00" e "R$ 1" em "R$ 1.750,00". Fração de segundo e versão não são:
- *   "19:15:05.123", "120.0.6099.109";
+ * - dígito e ponto antes: "25 ms" em "1.25 ms", "750,00" em "R$ 1.750,00";
+ * - ponto com três dígitos depois, milhar ou decimal: "R$ 1" em "R$ 1.750,00". Fração de segundo, carimbo e versão passam quando o
+ *   número antes do ponto não tem cara de milhar: "19:15:05.123", "1766700905.123", "120.0.6099.109". Com menos de três dígitos
+ *   depois também passam: "Node 20" em "Node 20.11" e "1" em "1.25" têm a mesma forma;
  * - vírgula com três dígitos depois, em valor com símbolo de moeda: "750.00" em "$1,750.00";
- * - sinal de menos: "5 graus" em "-5 graus" ("3-5" é intervalo);
+ * - sinal de menos, com ou sem moeda: "5 graus" em "-5 graus", "R$ 750,00" em "-R$ 750,00" ("3-5" é intervalo). O traço colado de
+ *   uma lista ("-5 camisas") tem a mesma forma e também é recusado;
  * - palavra, só no pedaço curto: "ok" em "token". No longo, é cópia que parou no meio.
  * No resto, ponto e vírgula não decidem: em "2026-12-25,350" separam campos, em "7,75" não, e a forma não diz qual é.
  */
+const SINAL_ANTES = /(?:^|[\s([{:=,;|"']|\p{Sc})-(?:\p{L}{0,3}\p{Sc} ?)?$/u;
 function cortaAoMeio(texto: string, ini: number, fim: number, curto: boolean): boolean {
     const antes = texto.slice(Math.max(0, ini - 24), ini), depois = texto.slice(fim, fim + 5);
-    const comeco = texto.slice(ini, ini + 4), ateOFim = texto.slice(Math.max(0, fim - 24), fim);
-    if (/^\d/.test(comeco) && (/(?:^|[\s([:=])-$/.test(antes) || /\d$/.test(antes))) return true;
-    if (/^\d{3}(?!\d)/.test(comeco) && (/\d\.$/.test(antes) || /\p{Sc} ?\d{1,3}(?:,\d{3})*,$/u.test(antes))) return true;
+    const comeco = texto.slice(ini, ini + 8), ateOFim = texto.slice(Math.max(0, fim - 24), fim);
+    if (/^\d/.test(comeco) && /\d\.?$/.test(antes)) return true;
+    if (/^(?:\p{L}{0,3}\p{Sc} ?)?\d/u.test(comeco) && SINAL_ANTES.test(antes)) return true;
+    if (/^\d{3}(?!\d)/.test(comeco) && /\p{Sc} ?\d{1,3}(?:,\d{3})*,$/u.test(antes)) return true;
     if (/\d$/.test(ateOFim) && /^\d/.test(depois)) return true;
     if (/^\.\d{3}(?!\d)/.test(depois) && /(?:^|\D)\d{1,3}$/.test(ateOFim) && !/\d[.:]\d{1,2}$/.test(ateOFim)) return true;
     if (/^,\d{3}(?!\d)/.test(depois) && /\p{Sc} ?\d{1,3}(?:,\d{3})*$/u.test(ateOFim)) return true;

@@ -98,6 +98,7 @@ async function main(): Promise<void> {
     assert(m3.content.includes(`\n2. ${MEDIANA}`) && /"n":2,/.test(m3.content), 'com o número que o item tem na resposta do próprio juiz: numerar de novo trocava a citação de item', m3.content);
     assert(/"sustenta":true\|false/.test(m3.content) && /as fontes confirmam o que você marcou/.test(m3.content), 'e pergunta se, relendo, a fonte confirma: sem isso o juiz copiava uma linha qualquer e a afirmação falsa passava', m3.content);
     assert(/tem de falar do assunto do item/.test(m3.content) && /Não encurte uma citação só para tirar a parte que não existe/.test(m3.content), 'citação do assunto do item, sem esconder a parte inventada');
+    assert(/procure nas fontes o que CONTRADIZ o item/.test(m3.content) && /achar só parecidos não prova a ausência/.test(m3.content), 'antes de confirmar, o juiz procura o que contradiz o item: numa ausência, a própria coisa dita ausente');
     assert(c2[1].opts.raciocinio === c2[0].opts.raciocinio && c2[1].opts.saidaJson === true, 'no modo de raciocínio que deu o veredito, com saída JSON');
     assert(c2[1].opts.diag.phase !== c2[0].opts.diag.phase, 'com fase própria: não entra na medição de custo do veredito', c2[1].opts.diag);
 
@@ -166,8 +167,11 @@ async function main(): Promise<void> {
     for (const [trecho, fonte] of [['750,00', 'total: R$ 1.750,00'], ['R$ 1', 'R$ 1.750,00'], ['234.567', '1.234.567 itens'], ['R$ 1.234', 'R$ 1.234.567,00'], ['R$ 90', 'R$ 90.000'], ['taxa 2', 'taxa 2.345'], ['750.00', 'Total: $1,750.00'], ['US$ 1', 'US$ 1,750.00'], ['234,567', '€ 1,234,567'], ['$1,234', '$1,234,567.00']]) {
         assert(!citacaoExiste(trecho, [fonte]), `valor com milhar cortado não existe na fonte: ${trecho} em ${fonte}`);
     }
-    for (const fonte of ['mínima: -5 graus', '-5 graus', 'mínima=-5 graus', 'de (-5 graus)', 'de [-5 graus]', 'mínima:-5 graus']) assert(!citacaoExiste('5 graus', [fonte]), `sinal de menos cortado muda o valor: ${fonte}`);
-    for (const [trecho, fonte] of [['5 graus', 'de 3-5 graus'], ['12-25', '2026-12-25'], ['-5 graus', 'mínima: -5 graus'], ['5 itens', '- 5 itens'], ['Chrome 120.0.6099', 'Chrome 120.0.6099.109'], ['1766700905', 'ts=1766700905.123'], ['750.00', 'a,1,750.00'], ['custa $1', 'custa $1, 750 vezes']]) {
+    for (const fonte of ['mínima: -5 graus', '-5 graus', 'mínima=-5 graus', 'de (-5 graus)', 'de [-5 graus]', 'mínima:-5 graus', '{"t":"-5 graus"}', '10.1,-5 graus', '10;-5 graus', '|-5 graus|', '{-5 graus}', "'-5 graus'"]) assert(!citacaoExiste('5 graus', [fonte]), `sinal de menos cortado muda o valor: ${fonte}`);
+    for (const [trecho, fonte] of [['R$ 750,00', 'saldo: -R$ 750,00'], ['750,00', 'saldo: -R$ 750,00'], ['750,00', 'R$-750,00'], ['US$ 1200', 'saldo -US$ 1200'], ['25 ms', 'p50=1.25 ms'], ['5 GB', 'usa 1.5 GB'], ['2345', '0.2345'], ['5 camisas', 'comprar: -5 camisas']]) {
+        assert(!citacaoExiste(trecho, [fonte]), `sinal ou casa inteira cortada muda o valor: ${trecho} em ${fonte}`);
+    }
+    for (const [trecho, fonte] of [['R$ 10', 'de R$ 5-R$ 10'], ['R$ 750,00', 'saldo - R$ 750,00'], ['-R$ 750,00', 'saldo: -R$ 750,00'], ['1.25 ms', 'p50=1.25 ms'], ['Node 20', 'Node 20.11.1'], ['5 itens', 'Passo 1. 5 itens'], ['5 graus', 'de 3-5 graus'], ['12-25', '2026-12-25'], ['-5 graus', 'mínima: -5 graus'], ['5 itens', '- 5 itens'], ['Chrome 120.0.6099', 'Chrome 120.0.6099.109'], ['1766700905', 'ts=1766700905.123'], ['750.00', 'a,1,750.00'], ['custa $1', 'custa $1, 750 vezes']]) {
         assert(citacaoExiste(trecho, [fonte]), `intervalo, data, versão, carimbo e campo de lista não são corte: ${trecho} em ${fonte}`);
     }
     assert(citacaoExiste('versão 3.12', ['versão 3.12.400']) && citacaoExiste('R$ 1.750', ['R$ 1.750,00']) && citacaoExiste('são 1750', ['são 1750.']) && citacaoExiste('arquivo', ['arquivo.123']), 'versão, nome, centavos e ponto final não são corte de milhar');

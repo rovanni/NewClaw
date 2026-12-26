@@ -108,6 +108,7 @@ function pedidoDeNovaCitacao(recusados: ReadonlyArray<{ n: number; it: ItemJulga
     });
     return `O sistema procurou as suas citações nas fontes e estas não foram encontradas como você as escreveu (o número é a posição do item na sua resposta):\n${linhas.join('\n')}\n\n` +
         `Para cada item: procure nas fontes o que ele afirma, copie de novo a citação e diga em "sustenta" se, relendo, as fontes confirmam o que você marcou. ${COMO_CITAR} ` +
+        `Antes de confirmar, procure nas fontes o que CONTRADIZ o item. Se ele afirma que algo não está nelas, procure exatamente esse algo, com tudo o que o item diz dele: achar só parecidos não prova a ausência, e se ele estiver lá, "sustenta" é false. ` +
         `A citação tem de falar do assunto do item. Não encurte uma citação só para tirar a parte que não existe: se era essa parte que decidia o item, "sustenta" é false. "sustenta": false retira o item (fica sem evidência); não o troca por outro veredito. ` +
         `Se nada nas fontes sustenta o que você marcou, devolva a lista vazia — não ponha outro trecho no lugar.\n` +
         `Responda APENAS com JSON:\n{"itens":[{"n":${recusados[0]?.n ?? 1},"trecho":["..."],"sustenta":true|false}]}`;
