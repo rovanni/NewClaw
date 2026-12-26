@@ -47,6 +47,8 @@ export interface ContinuationContext {
      * turno: sem isto, um dado pedido junto (o tempo de uma cidade, antes do comando) nunca chegava ao usuário.
      */
     resultadosAntes?: Array<{ ferramenta: string; argumentos?: string; resultado: string; falhou?: true }>;
+    /** ADR-061: o que os argumentos desta ação têm de diferente do texto original (`GoalAttempt.entradaAlterada`). */
+    entradaAlterada?: string;
 }
 
 /**
@@ -104,6 +106,8 @@ export interface AcaoAprovada {
     /** ADR-061: onde ficou guardado o resultado inteiro da chamada. */
     resultado?: ReferenciaDoResultado;
     exitCode?: number;
+    /** Do pedido (`ContinuationContext.entradaAlterada`), para a tentativa registrar como no passo sem aprovação. */
+    entradaAlterada?: string;
 }
 
 /**

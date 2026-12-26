@@ -34,6 +34,7 @@ import { createLogger } from '../shared/AppLogger';
 import PQueue from 'p-queue';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { errorMessage } from '../shared/errors';
+import { partesDaMensagem } from '../shared/orcamentoDeTexto';
 import type { WorkflowCallbackFn, AuthDecision } from '../loop/WorkflowTypes';
 
 const log = createLogger('WhatsAppAdapter');
@@ -237,13 +238,16 @@ export class WhatsAppAdapter implements ChannelAdapter {
                     && response.options[0].value.startsWith('auth:');
 
                 if (hasStructuredOptions && response.options) {
+                    // O pedido inteiro, em partes de 1024 (limite da mensagem com botões); os botões vão na última.
+                    const partes = partesDaMensagem(text, 1024);
+                    for (const parte of partes.slice(0, -1)) await this.sock!.sendMessage(jid, { text: parte });
                     await this.sock!.sendMessage(jid, {
                         buttons: response.options.map(opt => ({
                             buttonId: opt.value,
                             buttonText: { displayText: opt.label },
                             type: 1 as const,
                         })),
-                        contentText: text.slice(0, 1024),
+                        contentText: partes[partes.length - 1],
                         headerType: 1 as const,
                     } as unknown as Parameters<WASocket['sendMessage']>[1]);
                     return;

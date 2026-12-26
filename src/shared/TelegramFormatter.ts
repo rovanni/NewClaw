@@ -12,13 +12,16 @@
 export function mdToTelegramHTML(md: string): string {
     let html = md;
 
+    // Código é literal: sai do texto aqui e volta no fim, para nenhuma regra abaixo mexer nele. Antes, `python __init__.py`
+    // aparecia como "python init.py" em negrito, inclusive no pedido de aprovação (ADR-005 §13).
+    const codigos: string[] = [];
+    const guardar = (trecho: string): string => `\u0000${codigos.push(trecho) - 1}\u0000`;
+
     // 1. Code blocks (``` ... ```) → <pre>
-    html = html.replace(/```(\w*)\n?([\s\S]*?)```/g, (_match, _lang, code) => {
-        return `<pre>${escapeHtml(code.trim())}</pre>`;
-    });
+    html = html.replace(/```(\w*)\n?([\s\S]*?)```/g, (_match, _lang, code) => guardar(`<pre>${escapeHtml(code.trim())}</pre>`));
 
     // 2. Inline code (`code`) → <code>  (content must be HTML-escaped to avoid parser rejection)
-    html = html.replace(/`([^`]+)`/g, (_m, code) => `<code>${escapeHtml(code)}</code>`);
+    html = html.replace(/`([^`]+)`/g, (_m, code) => guardar(`<code>${escapeHtml(code)}</code>`));
 
     // 3. Bold (**text** or __text__) → <b>
     html = html.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
@@ -51,19 +54,14 @@ export function mdToTelegramHTML(md: string): string {
     html = html.replace(/^[-]{3,}|^[*]{3,}$/gm, '━━━━━━━━━━');
 
     // 12. Clean up escaped newlines from LLM output — só quando o texto inteiro veio escapado (nenhuma quebra de linha real)
-    // e fora de <pre>/<code>. Code-review (18/12/2026): sempre trocado, "D:\IA\newclaw" num recibo virava "D:\IA" + quebra +
+    // e fora de código. Code-review (18/12/2026): sempre trocado, "D:\IA\newclaw" num recibo virava "D:\IA" + quebra +
     // "ewclaw", também entre crases. Texto com quebra real não veio escapado: `\n` nele é texto (caminho, regex, comando).
-    if (!md.includes('\n')) html = foraDeCodigo(html, t => t.replace(/\\n/g, '\n'));
+    if (!md.includes('\n')) html = html.replace(/\\n/g, '\n');
 
     // 13. Collapse excessive blank lines
     html = html.replace(/\n{3,}/g, '\n\n');
 
-    return html.trim();
-}
-
-/** Aplica `f` só nos trechos fora de <pre>…</pre> e <code>…</code> (o conteúdo de código é literal). */
-function foraDeCodigo(html: string, f: (trecho: string) => string): string {
-    return html.split(/(<pre>[\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>)/).map((p, i) => (i % 2 === 1 ? p : f(p))).join('');
+    return html.trim().replace(/\u0000(\d+)\u0000/g, (_m, i) => codigos[Number(i)] ?? '');
 }
 
 function escapeHtml(text: string): string {

@@ -22,6 +22,7 @@ import {
 } from './ChannelAdapter';
 import { MessageBus } from './MessageBus';
 import { mdToTelegramHTML } from '../shared/TelegramFormatter';
+import { partesDaMensagem } from '../shared/orcamentoDeTexto';
 import { createLogger } from '../shared/AppLogger';
 import { TelegramPollingSupervisor, SupervisorStatus } from './TelegramPollingSupervisor';
 import type { WorkflowCallbackFn, AuthDecision } from '../loop/WorkflowTypes';
@@ -327,7 +328,14 @@ export class TelegramAdapter implements ChannelAdapter {
                     });
                 }
 
-                if (html.length <= maxLen) {
+                if (html.length > maxLen && response.options) {
+                    // Um pedido de aprovação que passa do limite (cada `<` e `&` do comando cresce no HTML) sai como texto puro,
+                    // com os botões na última parte: `splitIntoChunks` mantém um bloco de código inteiro até 1,5 vez o limite, o
+                    // Telegram recusaria a parte e a pessoa nunca receberia o pedido.
+                    const partes = partesDaMensagem(response.text, maxLen);
+                    for (const parte of partes.slice(0, -1)) await ctx.reply(parte);
+                    await ctx.reply(partes[partes.length - 1], { reply_markup: keyboard });
+                } else if (html.length <= maxLen) {
                     try {
                         await ctx.reply(html, { parse_mode: 'HTML', reply_markup: keyboard });
                     } catch {
