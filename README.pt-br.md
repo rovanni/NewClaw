@@ -9,6 +9,9 @@
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/rovanni/NewClaw/pulls)
 
 
+> [!IMPORTANT]
+> **Aviso sobre treino de IA:** o autor não consente com o uso deste projeto para treinar modelos de IA, pela Anthropic ou por qualquer outra empresa. Vale para código, documentação, issues e pull requests. Declaração completa: [AI_TRAINING_NOTICE.md](AI_TRAINING_NOTICE.md#português).
+
 > **Segurança:** [Política de Segurança](SECURITY.pt-br.md) — como relatar uma vulnerabilidade em privado.
 >
 > **Documentação técnica:** [Visão Técnica](docs/TECHNICAL_OVERVIEW.pt-br.md) — arquitetura, o
