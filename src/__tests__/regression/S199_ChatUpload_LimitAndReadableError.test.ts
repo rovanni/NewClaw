@@ -69,7 +69,8 @@ async function main() {
     // ── 2 e 3. Comportamento real do middleware, via HTTP ──────────────────────
     const app = express();
     app.post('/api/chat', uploadFiles, (req, res) => {
-        res.json({ ok: true, files: ((req.files as unknown[]) || []).length });
+        const files = (req.files as Array<{ originalname: string }>) || [];
+        res.json({ ok: true, files: files.length, nomes: files.map((f) => f.originalname) });
     });
     const server = app.listen(0);
     await new Promise<void>(resolve => server.once('listening', () => resolve()));
@@ -110,6 +111,15 @@ async function main() {
         const parsed = JSON.parse(dentro.text) as { ok?: boolean; files?: number };
         check(dentro.status === 200 && parsed.ok === true, 'requisição dentro do limite passa normalmente', `status=${dentro.status}`);
         check(parsed.files === 2, 'os arquivos chegam ao handler', `files=${parsed.files}`);
+    }
+
+    {
+        // O navegador manda o nome em UTF-8; lido como latin1, "Canção" virava "CanÃ§Ã£o" (visto no painel em 26/12/2026).
+        const form = new FormData();
+        form.append('files', new Blob(['x'], { type: 'audio/mpeg' }), 'Canção do Mar.mp3');
+        const res = await fetch(`http://127.0.0.1:${port}/api/chat`, { method: 'POST', body: form });
+        const { nomes } = await res.json() as { nomes: string[] };
+        check(nomes[0] === 'Canção do Mar.mp3', 'o nome com acento chega inteiro', JSON.stringify(nomes));
     }
 
     // O fetch do Node (undici) mantém conexões keep-alive no pool. Sem derrubá-las antes de

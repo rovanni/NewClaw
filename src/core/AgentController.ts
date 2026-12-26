@@ -90,6 +90,7 @@ import { registerCommands } from './agentControllerCommands';
 import { horaLocalComFuso } from '../shared/horaLocal';
 import {
     transcribeAttachment,
+    handleAudioFileAttachment,
     handleDocumentAttachment,
     handlePhotoAttachment,
     refreshWorkspaceIndex,
@@ -500,7 +501,7 @@ export class AgentController {
         this.messageBus.registerMediaHandler('voice', async (msg, attachment) =>
             transcribeAttachment(msg, attachment, this.messageBus, tmpDir));
         this.messageBus.registerMediaHandler('audio', async (msg, attachment) =>
-            transcribeAttachment(msg, attachment, this.messageBus, tmpDir));
+            handleAudioFileAttachment(msg, attachment, this.messageBus, tmpDir, this.memory));
         this.messageBus.registerMediaHandler('document', async (msg, attachment) => {
             const profile = this.agentLoop.getProfileRegistry().getProfileByCategory('vision');
             return handleDocumentAttachment(msg, attachment, this.messageBus, this.memory, profile ?? null, this.providerFactory);

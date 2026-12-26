@@ -47,6 +47,8 @@ export const MAX_UPLOAD_BYTES = MessageBus.MAX_ATTACHMENT_BYTES;
 const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: MAX_UPLOAD_BYTES, files: MAX_UPLOAD_FILES },
+    // O navegador manda o nome do arquivo em UTF-8; o padrão do multer é latin1, e "Canção.mp3" chegava como "CanÃ§Ã£o.mp3".
+    defParamCharset: 'utf8',
 });
 
 /**

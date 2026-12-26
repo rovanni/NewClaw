@@ -121,7 +121,7 @@ async function main(): Promise<void> {
             'voice: texto transcrito, modalidade "fala" e o metadata anterior preservado', voz);
         const arquivo = msg('audio');
         appendTranscription(arquivo, 'trecho de um podcast', 'audio');
-        assert(arquivo.text === 'trecho de um podcast' && arquivo.metadata?.modalidade === undefined, 'audio (arquivo): transcrito, sem modalidade', arquivo);
+        assert(arquivo.text === '[TRANSCRIÇÃO DO ÁUDIO]: trecho de um podcast' && arquivo.metadata?.modalidade === undefined, 'audio (arquivo): transcrito, sem modalidade', arquivo);
     }
 
     console.log('\n=== S509-4 — MessageBus real: a nota de voz chega ao núcleo com a modalidade; o texto, sem ===');
