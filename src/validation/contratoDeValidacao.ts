@@ -429,6 +429,12 @@ export const MINIMO_DO_TRECHO = 4;
 const SINAL_ANTES = /(?:^|[\s([{:=,;|"']|\p{Sc})-(?:\p{L}{0,3}\p{Sc} ?)?$/u;
 
 /**
+ * Zeros que abrem um número solto: "0122". Não valem depois de sinal ("-05"), hora ("19:05"), casa decimal ("0,075") nem milhar com
+ * espaço ou apóstrofo ("1 005"), onde o que vem antes muda o valor.
+ */
+const ZERO_A_ESQUERDA = /(?:^|(?<!\d)[([{"=;|/>]|(?<!(?:^|[^\p{L}\d])\d{1,3}|\p{Sc})\s)0+$/u;
+
+/**
  * O trecho [ini, fim) corta um número ou uma palavra ao meio? Olha só a vizinhança dele, e recusa o que é corte na leitura mais provável:
  * - dígito colado em dígito: "75" em "1750", "erros=7" em "erros=75". Zero à esquerda não muda o valor: "122" em "0122" passa;
  * - dígito e ponto antes: "25 ms" em "1.25 ms", "750,00" em "R$ 1.750,00". O fim de versão, data ou IP também: copie inteiro;
@@ -444,7 +450,7 @@ const SINAL_ANTES = /(?:^|[\s([{:=,;|"']|\p{Sc})-(?:\p{L}{0,3}\p{Sc} ?)?$/u;
 function cortaAoMeio(texto: string, ini: number, fim: number, curto: boolean): boolean {
     const antes = texto.slice(Math.max(0, ini - 24), ini), depois = texto.slice(fim, fim + 5);
     const comeco = texto.slice(ini, ini + 8), ateOFim = texto.slice(Math.max(0, fim - 24), fim);
-    if (/^\d/.test(comeco) && /\d\.?$/.test(antes) && !/(?:^|[^\d.,])0+$/.test(antes)) return true;
+    if (/^\d/.test(comeco) && /\d\.?$/.test(antes) && !ZERO_A_ESQUERDA.test(antes)) return true;
     if (/^(?:\p{L}{0,3}\p{Sc} ?)?\d/u.test(comeco) && SINAL_ANTES.test(antes)) return true;
     if (/^\d{3}(?!\d)/.test(comeco) && /\p{Sc} ?\d{1,3}(?:,\d{3})*,$/u.test(antes)) return true;
     if (/\d$/.test(ateOFim) && /^\d/.test(depois)) return true;
