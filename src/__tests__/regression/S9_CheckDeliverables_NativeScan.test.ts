@@ -110,7 +110,7 @@ function checkDeliverablesScan(
     extensions: string[],
     goalCreatedAt: number
 ): string[] {
-    const cutoff = goalCreatedAt - 60_000;
+    const cutoff = goalCreatedAt - 2_000;
     const found: string[] = [];
 
     const scan = (dir: string, depth: number) => {

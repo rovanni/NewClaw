@@ -112,6 +112,8 @@ const ATTEMPT_OUTPUT_EVIDENCE_LIMIT = 300;
 const ATTEMPT_OUTPUT_DELIVERABLE_LIMIT = 8000;
 /** Orçamento (caracteres) dos resultados de ferramentas que o juiz de conclusão recebe: deixa folga para o resto do prompt (teto do motor: 60 mil). */
 const ORCAMENTO_RESULTADOS_PARA_O_JUIZ = 30_000;
+/** Um arquivo alterado até este tanto antes do objetivo ainda conta como feito por ele: o relógio do disco arredonda. */
+const TOLERANCIA_DO_RELOGIO_DO_DISCO_MS = 2_000;
 /** Orçamento (caracteres) do que outras etapas obtiveram, para o juiz de uma etapa que respondeu sem chamar nada. */
 const ORCAMENTO_OBTIDO_ANTES = 6_000;
 /** Orçamento (caracteres) do conteúdo dos artefatos em disco que o juiz de conclusão recebe, divididos entre eles. */
@@ -5225,7 +5227,7 @@ export class GoalExecutionLoop {
                             if (
                                 hasProducerAttempt &&
                                 typeof goal.createdAt === 'number' &&
-                                st.mtimeMs < goal.createdAt - 2000
+                                st.mtimeMs < goal.createdAt - TOLERANCIA_DO_RELOGIO_DO_DISCO_MS
                             ) {
                                 staleAfterProducer = true;
                                 return false;
@@ -6079,8 +6081,9 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         // relativos ao CWD do shell (diferente do CWD do Node.js) — fs.statSync falha com ENOENT
         // e todos os arquivos aparecem como < 200B mesmo tendo 8KB+ de conteúdo real.
         const workspaceDir = process.env.WORKSPACE_DIR || path.join(process.cwd(), 'workspace');
-        // 1 min de buffer para clock skew / arquivos iniciados antes do timestamp do goal
-        const cutoff = goalCreatedAt - 60_000;
+        // A tolerância da outra conferência de arquivo do laço (`hasProducerAttempt`): cobre a precisão do relógio do disco. Era
+        // 1 min, e alcançava o vídeo mandado sem legenda numa mensagem e pedido na seguinte ("corte os 10 primeiros segundos").
+        const cutoff = goalCreatedAt - TOLERANCIA_DO_RELOGIO_DO_DISCO_MS;
         const found: string[] = [];
 
         const scan = (dir: string, depth: number) => {
@@ -6094,7 +6097,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                     } else if (extensions.some(ext => entry.name.endsWith(ext))) {
                         try {
                             const alteradoEm = fs.statSync(fullPath).mtimeMs;
-                            // O arquivo que a pessoa enviou chega segundos antes do objetivo, dentro do buffer acima: sem isto,
+                            // O arquivo que a pessoa enviou chega logo antes do objetivo, às vezes dentro da tolerância acima: sem isto,
                             // o vídeo a cortar era "achado" como resultado e devolvido a ela. Editado depois, volta a contar.
                             if (recebidos.has(entry.name) && alteradoEm <= goalCreatedAt) continue;
                             if (alteradoEm >= cutoff) {

@@ -263,6 +263,10 @@ async function main(): Promise<void> {
         const recebido = noDisco().find((f) => f.startsWith('mar'))!;
         fs.utimesSync(path.join(WS, recebido), new Date(), new Date(criadoEm + 5000));
         assert((await achar()).includes(recebido), 'o recebido, editado no lugar, volta a contar', await achar());
+        // O vídeo veio numa mensagem e o pedido na seguinte: o texto do objetivo não cita o arquivo.
+        const semNome = async () => (await (GoalExecutionLoop.prototype as any).checkDeliverables.call({}, ['.mp4'], criadoEm, new Set()) as string[]).filter((f) => f.startsWith(WS)).map((f) => path.basename(f));
+        fs.utimesSync(path.join(WS, recebido), new Date(), new Date(criadoEm - 5000));
+        assert((await semNome()).join() === 'corte.mp4', 'recebido na mensagem anterior: também não é resultado', await semNome());
     }
 
     console.log('\n=== S574-8 — ligações ===');
