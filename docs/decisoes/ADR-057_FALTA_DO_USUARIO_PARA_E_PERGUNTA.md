@@ -206,3 +206,109 @@ endpoint do painel (`/api/chat/auth-decision`), só para chamadas ao servidor fa
 - Ao fim do caso, o `SkillLearner` aprendeu e **ativou** a skill "acessar-navidrome-listar-musicas" a partir de uma
   trajetória que não listou as músicas.
 - O último ciclo foi aprovado (`success=true`) entregando um "veredito final" sem a lista pedida.
+
+## Emenda de 24/12/2026 — retomar o objetivo que venceu à espera
+
+Status: **aceita** (24/12/2026) e implementada (25/12/2026, `S567`), validada com modelo real. A operadora escolheu a opção (a) nas seis decisões, D5 a D10. Revê a D4: o prazo continua encerrando a espera, mas o trabalho feito deixa de se perder.
+
+Relacionadas: ADR-005 (§8, §9 e §11), ADR-027, ADR-050, ADR-060 (B2), ADR-061.
+
+### O que acontecia (medido em banco em memória, com o orquestrador, o laço e o planejador reais)
+
+Objetivo de três etapas: consultar, registrar e publicar. As duas primeiras ficam prontas e a terceira espera aprovação, em modo SAFE.
+O modelo é falso e devolve sempre o mesmo plano.
+
+| Caso | Resultado |
+|---|---|
+| 40 minutos depois, "pode continuar de onde parou" | Nasce outro objetivo. Consultar e registrar rodam de novo. O pedido de plano não traz o pedido original, o resultado da consulta nem o registro já criado |
+| O objetivo esperava uma resposta, que chega 40 minutos depois | O mesmo. A pergunta foi apagada do objetivo, e o planejador recebe só "no mural da biblioteca" |
+| Aprovado aos 29 minutos, a ação passa dos 30 e chega mensagem de qualquer conversa | O objetivo é encerrado com a ação rodando. Ela termina, mas o objetivo não registra nada, e a pessoa lê "Autorização processada." |
+| Aprovado, e o processo cai no meio da ação | O objetivo não registra que a ação começou |
+| O processo reinicia enquanto o objetivo espera | O objetivo é encerrado na partida, mesmo dentro do prazo |
+
+- O modelo falso prova que o planejador não recebe o que já foi feito. Não prova que um modelo real sempre refaria tudo: na conversa
+  real, ele também vê as mensagens recentes.
+- O último caso corrige a D1-a, que dizia que a espera "sobrevive a reinício". A partida encerra todo objetivo aberto (issue 045).
+- O terceiro e o quarto são os perigosos: a etapa aparece como "não feita" e pode ter sido feita. Uma retomada ingênua a repetiria.
+
+**Frequência.** Na instalação Windows, de 25/10 a 29/11/2026, 2 de 43 objetivos venceram, os dois com etapa pronta e etapa por fazer. A
+amostra é pequena, e a VPS não foi medida.
+
+### Questionário
+
+```text
+PERGUNTA:     A mensagem pede para continuar o objetivo que parou de esperar?
+RESPONSÁVEL:  O classificador (GoalExtractor), que já responde "isto responde ao esclarecimento?".
+EVIDÊNCIA:    A mensagem inteira; o pedido original, o que ficou pronto, o que faltava, a pergunta feita e há quanto tempo parou.
+AUTORIDADE:   LLM para o significado. Se o objetivo PODE ser retomado é fato gravado, e o modelo não decide isso.
+ESTADO:       A hora em que a espera venceu, gravada só por quem a encerra por silêncio.
+CONSUMIDOR:   GoalOrchestrator: retoma o mesmo objetivo ou segue com a mensagem como pedido novo.
+```
+
+### Alternativas
+
+| | O quê | A favor | Contra |
+|---|---|---|---|
+| **A** | **Reabrir o mesmo objetivo, com o plano e as tentativas gravados** | Etapa concluída não roda de novo por construção; estende o caminho da ADR-057 | Precisa de uma saída controlada do estado encerrado |
+| B | O objetivo novo recebe um relato do antigo (ADR-060, B2) | Serve também para objetivos concluídos ou com falha | Quem decide o que refazer é o modelo: não há garantia |
+| C | O objetivo não vence; só a aprovação vence | Não há o que reabrir | Contraria a decisão de que os dois vencem juntos; o objetivo fica aberto e disputa cada mensagem |
+
+**Fora do projeto (24/12/2026, resumos de busca; as páginas não foram lidas inteiras).** O
+[LangGraph](https://docs.langchain.com/oss/python/langgraph/interrupts) guarda o estado e, na retomada, roda de novo o nó interrompido
+desde o começo; por isso o que vem antes da pausa precisa poder ser repetido. O
+[OpenAI Agents SDK](https://openai.github.io/openai-agents-python/human_in_the_loop/) grava a execução pausada e continua dela. Não
+encontrei um padrão publicado para a aprovação que vence e precisa ser pedida de novo.
+
+### Decisões para a operadora
+
+- **D5 — como retomar.** (a, recomendada) reabrir o mesmo objetivo; (b) objetivo novo com relato do antigo; (c) o objetivo não vence.
+- **D6 — quais podem ser retomados.** (a, recomendada) os que venceram por silêncio e os que esperavam a pessoa quando o processo
+  reiniciou; (b) só os que venceram por silêncio. Nos dois casos ficam fora o cancelado, o recusado, o substituído por outro pedido, o
+  que falhou e o que estava executando na queda, que a ADR-050 já retoma.
+- **D7 — por quanto tempo.** (a, recomendada) 7 dias de uso, a mesma regra e a mesma configuração dos resultados (ADR-061); (b) 24 horas;
+  (c) sem prazo.
+- **D8 — avisar que venceu.** (a, recomendada) um aviso, uma vez, na hora em que vence, dizendo que basta pedir para continuar;
+  (b) só contar quando a pessoa voltar; (c) não avisar.
+- **D9 — separar o prazo da aprovação do prazo do objetivo.** (a, recomendada) não: um prazo só, porque vencer deixa de custar o
+  trabalho; (b) sim, duas configurações.
+- **D10 — quem reconhece o pedido de continuar.** (a, recomendada) o classificador, na chamada que ele já faz; (b) um botão "Continuar" no
+  aviso, além do classificador.
+
+### Como fica
+
+1. **Marca.** `expireStale` grava a hora do vencimento quando o objetivo esperava aprovação ou resposta, e a pergunta deixa de ser
+   apagada. A partida faz o mesmo com quem esperava. `setStatus` e `update` nunca gravam a marca, então cancelar, recusar ou substituir
+   continua definitivo.
+2. **Reconhecimento.** Havendo objetivo retomável na conversa (só o mais recente), o classificador recebe os fatos dele e devolve um campo
+   a mais: `continuar`, `continuar_com_mudanca` ou `nao`. Sem veredito vale `nao`: um objetivo parado nunca captura mensagem na dúvida.
+3. **Retomada.**
+   - `continuar`, quando esperava aprovação: o laço segue com o plano gravado, sem planejador. A etapa que falta faz um pedido novo.
+   - `continuar_com_mudanca`, ou a resposta à pergunta: `retomarComResposta`, que replaneja no mesmo objetivo.
+   - `continuar` sem responder à pergunta: a pergunta é feita de novo.
+4. **Ação aprovada.** Quando a pessoa aprova, o objetivo registra que a ação começou e deixa de contar como parado, então não vence com ela
+   rodando. Se o resultado não chegou, a etapa recebe o fato: "começou às …, sem resultado; confira antes de repetir". O pedido de
+   aprovação novo traz o mesmo aviso. Num modo que não pede aprovação, a etapa de ferramenta pergunta à pessoa antes de repetir.
+5. **Valor sigiloso.** Se a etapa por fazer traz a marca de valor não guardado, o objetivo pergunta o valor antes de rodar.
+6. **Resultado vencido.** É informado como vencido (ADR-061), e a etapa recebe há quanto tempo o objetivo parou.
+
+**Riscos e limites.**
+
+- Enquanto houver objetivo retomável, a mensagem que hoje usa um atalho passa a gastar uma chamada do classificador.
+- No caminho com replano, o planejador pode repetir uma etapa pronta, como já pode hoje na ADR-057. A garantia vale para o plano gravado.
+- O aviso da D8 usa um temporizador do processo: um reinício o perde, mas não perde a retomada.
+- O estado do mundo pode ter mudado durante a pausa. O agente recebe o tempo parado como fato e decide o que conferir.
+
+**Validação.** `S567`: reprova o código anterior em cada caso da tabela e prova que cancelado, recusado e substituído não
+voltam, que a aprovação antiga não vale e que uma mensagem sobre outro assunto segue como nova.
+
+Rodada com modelo local (Qwen4-35B-A3B, app real em instância isolada, 25/12/2026):
+
+- **Classificador.** A primeira medida acertou só 8 de 18 pedidos de continuar sem mudança: a regra escrita para quem esperava uma
+  *resposta* também era lida por quem esperava *aprovação*, e "pode continuar" virava mudança, com replano. A regra passou a sair do
+  que o objetivo esperava, que o programa sabe. Depois: 72 de 72 nas mesmas frases e 57 de 57 em frases que não guiaram o ajuste,
+  nenhuma retomada indevida.
+- **Fluxo.** Vencimento, "sim" atrasado, mudança, reinício e queda no meio da ação terminaram certos, com uma publicação só e sempre
+  com aprovação nova. A queda mostrou que o pedido feito de dentro da etapa do agente não avisava que a ação podia já ter
+  acontecido; o aviso passou para o ponto por onde todo pedido passa (`handleNeedsAuthOutcome`).
+- **Fora desta emenda.** Numa das rodadas, o juiz final respondeu fora do formato, o objetivo replanejou e pediu de novo a aprovação
+  de uma ação que já tinha dado certo. Nada rodou sem aprovação, mas quem aprovasse publicaria duas vezes. Vale para qualquer objetivo.

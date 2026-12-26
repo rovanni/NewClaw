@@ -218,7 +218,7 @@ async function main(): Promise<void> {
     let daAprovacao: ToolResult | undefined;
     const controlador = {
         sessionManager: { withMutex: (_: string, f: () => Promise<void>) => f(), recordAssistantMessage: async () => {} },
-        workflowEngine: { resume: async () => { daAprovacao = await ToolRegistry.get('falsa562')!.execute({}) as ToolResult; return { success: true, output: daAprovacao.output, decision: 'approved' }; } },
+        workflowEngine: { getTransaction: () => undefined, resume: async () => { daAprovacao = await ToolRegistry.get('falsa562')!.execute({}) as ToolResult; return { success: true, output: daAprovacao.output, decision: 'approved' }; } },
         agentLoop: { esquecerAutorizacao: () => {}, resumeFromWorkflow: async () => 'feito' }, goalOrchestrator: { getGoalStore: () => ({ getByTxnId: () => null }) },
     };
     const retomar = (AgentController.prototype as unknown as { createWorkflowCallback: (...a: unknown[]) => (...a: unknown[]) => Promise<void> }).createWorkflowCallback.call(controlador, { send: async () => ({}) }, 'telegram');
@@ -232,7 +232,7 @@ async function main(): Promise<void> {
     await retomar('ana', 'txn-g', 'approved', {});
     assert(objetivoDe(daAprovacao) === 'g-do-botao', 'aprovada pelo botão: é do objetivo que a pediu, e a limpeza o protege', objetivoDe(daAprovacao));
     const porTexto = Object.assign(Object.create(GoalOrchestrator.prototype), {
-        goalStore: { expireStale: () => 0, getActiveBySession: () => ({ id: 'g-do-texto', status: 'blocked', pendingTxnId: 'txn-t', attempts: [] }) },
+        goalStore: { expireStale: () => 0, getActiveBySession: () => ({ id: 'g-do-texto', status: 'blocked', pendingTxnId: 'txn-t', attempts: [] }), getByTxnId: () => ({ id: 'g-do-texto' }) },
         executionLoop: { estaExecutando: () => false }, pendingClarifications: new Map(), goalAguardandoResposta: () => undefined,
         workflowEngine: controlador.workflowEngine, resumeFromAuth: async () => 'feito',
     });

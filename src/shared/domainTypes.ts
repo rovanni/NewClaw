@@ -388,6 +388,11 @@ export interface GoalAttempt {
      */
     acaoAprovada?: true;
     /**
+     * A ação aprovada começou e o resultado nunca chegou (o processo parou no meio). `result` é 'failure' porque não há
+     * sucesso a mostrar, mas ela pode ter acontecido: ninguém deve lê-la como "não teve efeito" (ADR-057, emenda).
+     */
+    semResultado?: true;
+    /**
      * ADR-005 §9: o pedido de aprovação que autorizou esta tentativa (`AuthTransaction.id`). A transação é apagada depois da
      * execução; o vínculo entre o pedido e o que rodou fica aqui. Ausente = tentativa comum ou anterior a 23/12/2026.
      */
@@ -482,9 +487,17 @@ export interface Goal {
     /**
      * ADR-057: o goal parou porque o que falta só o usuário pode dar (senha recusada, autorização, uma escolha) — esta é a
      * pergunta que ele recebeu, escrita pelo juiz de conclusão. Presente só com status 'blocked'; a resposta retoma este
-     * mesmo goal (GoalOrchestrator). Some ao entrar em estado terminal.
+     * mesmo goal (GoalOrchestrator). Some ao entrar em estado terminal, menos quando o goal venceu à espera dela (`parada`).
      */
     perguntaPendente?: string;
+    /**
+     * ADR-057, emenda de 24/12/2026: a última vez que o goal parou de esperar a pessoa (prazo vencido ou reinício). Só o
+     * `GoalStore` grava. Com status 'abandoned' e sem `retomadoEm`, o goal pode ser retomado; cancelado, recusado ou
+     * substituído nunca tem esta marca aberta.
+     */
+    parada?: { desde: number; venceuEm: number; retomadoEm?: number };
+    /** A ação que a pessoa aprovou e que começou: some com o pedido, quando o resultado é registrado (ADR-057, emenda). */
+    acaoEmCurso?: { ferramenta: string; args: Record<string, unknown>; iniciadaEm: number; pedidoId: string };
 
     createdAt: number;
     updatedAt: number;

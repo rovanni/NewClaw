@@ -62,6 +62,14 @@ function replanoPorRecusa(goal: Goal): boolean {
     return ultima !== undefined && !rodou(ultima);
 }
 
+/**
+ * O que levou a este replano foi a pessoa: um complemento, a resposta a uma pergunta ou o pedido para continuar o objetivo que
+ * parou à espera dela (ADR-057). O plano vigente não falhou, foi interrompido: retomá-lo com a mesma sequência é o caminho certo.
+ */
+function replanoDaPessoa(goal: Goal): boolean {
+    return goal.blockers?.at(-1)?.kind === 'user_supplement';
+}
+
 /** `write`/`edit` pelo nome: registros anteriores à marca também dizem que o arquivo mudou. */
 const subchamadaMudouOAmbiente = (s: SubToolExecution): boolean =>
     s.status === 'ok' && (s.podeTerMudadoOAmbiente === true || s.tool === 'write' || s.tool === 'edit');
@@ -127,6 +135,7 @@ export class StrategyDiversityGuard {
      */
     static extractUsedFingerprints(goal: Goal): string[] {
         const fingerprints = new Set<string>();
+        if (replanoDaPessoa(goal)) return [];
 
         // ADR-047: replano disparado por recusa de argumento — a sequência vigente não foi testada até o fim; repeti-la com
         // os argumentos corrigidos é o caminho certo, não uma repetição.
@@ -388,7 +397,7 @@ export class StrategyDiversityGuard {
         const exhaustedTools = StrategyDiversityGuard.extractExhaustedTools(goal);
         // ADR-047 (D2-a): sem sequência testada nem ferramenta esgotada — o goal só teve recusas de argumento —, não há
         // restrição de diversidade a dar. Mandar "mude de estratégia" ali empurrava o plano para longe da ferramenta certa.
-        if (forbiddenFingerprints.length === 0 && exhaustedTools.length === 0 && goal.attempts.some(a => !rodou(a))) {
+        if (forbiddenFingerprints.length === 0 && exhaustedTools.length === 0 && (replanoDaPessoa(goal) || goal.attempts.some(a => !rodou(a)))) {
             return { forbiddenFingerprints, exhaustedTools, promptBlock: '' };
         }
 
