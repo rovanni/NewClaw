@@ -430,7 +430,7 @@ const SINAL_ANTES = /(?:^|[\s([{:=,;|"']|\p{Sc})-(?:\p{L}{0,3}\p{Sc} ?)?$/u;
 
 /**
  * O trecho [ini, fim) corta um número ou uma palavra ao meio? Olha só a vizinhança dele, e recusa o que é corte na leitura mais provável:
- * - dígito colado em dígito: "75" em "1750", "erros=7" em "erros=75";
+ * - dígito colado em dígito: "75" em "1750", "erros=7" em "erros=75". Zero à esquerda não muda o valor: "122" em "0122" passa;
  * - dígito e ponto antes: "25 ms" em "1.25 ms", "750,00" em "R$ 1.750,00". O fim de versão, data ou IP também: copie inteiro;
  * - ponto com três dígitos depois, milhar ou decimal: "R$ 1" em "R$ 1.750,00". Fração de segundo, carimbo e versão passam quando o
  *   número antes do ponto não tem cara de milhar: "19:15:05.123", "1766700905.123", "120.0.6099.109". Sem exatamente três dígitos
@@ -444,7 +444,7 @@ const SINAL_ANTES = /(?:^|[\s([{:=,;|"']|\p{Sc})-(?:\p{L}{0,3}\p{Sc} ?)?$/u;
 function cortaAoMeio(texto: string, ini: number, fim: number, curto: boolean): boolean {
     const antes = texto.slice(Math.max(0, ini - 24), ini), depois = texto.slice(fim, fim + 5);
     const comeco = texto.slice(ini, ini + 8), ateOFim = texto.slice(Math.max(0, fim - 24), fim);
-    if (/^\d/.test(comeco) && /\d\.?$/.test(antes)) return true;
+    if (/^\d/.test(comeco) && /\d\.?$/.test(antes) && !/(?:^|[^\d.,])0+$/.test(antes)) return true;
     if (/^(?:\p{L}{0,3}\p{Sc} ?)?\d/u.test(comeco) && SINAL_ANTES.test(antes)) return true;
     if (/^\d{3}(?!\d)/.test(comeco) && /\p{Sc} ?\d{1,3}(?:,\d{3})*,$/u.test(antes)) return true;
     if (/\d$/.test(ateOFim) && /^\d/.test(depois)) return true;
