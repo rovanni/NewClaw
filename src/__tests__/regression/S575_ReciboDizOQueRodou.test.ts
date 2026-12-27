@@ -31,6 +31,7 @@ const { ApiRequestTool } = require('../../tools/api_request') as typeof import('
 const { BrowserTool } = require('../../tools/browser') as typeof import('../../tools/browser');
 const { WriteTool } = require('../../tools/write_tool') as typeof import('../../tools/write_tool');
 const { EditTool } = require('../../tools/edit_tool') as typeof import('../../tools/edit_tool');
+const { MENSAGEM_TAREFA_CANCELADA, MENSAGEM_ACAO_APROVADA_RODANDO } = require('../../loop/WorkflowTypes') as typeof import('../../loop/WorkflowTypes');
 const { OrganizeWorkspaceTool } = require('../../tools/organize_workspace') as typeof import('../../tools/organize_workspace');
 const { ToolRegistry } = require('../../core/ToolRegistry') as typeof import('../../core/ToolRegistry');
 const { traceManager } = require('../../core/ExecutionTrace') as typeof import('../../core/ExecutionTrace');
@@ -154,6 +155,13 @@ async function arquivosEPagina(): Promise<void> {
     const org = await new OrganizeWorkspaceTool(new (require('better-sqlite3'))(':memory:')).execute({});
     const movidos = 4 - fs.readdirSync(vazia, { withFileTypes: true }).filter(d => d.isFile()).length;
     assert(movidos > 0 && org.execucao === `Pasta de trabalho: ${movidos} arquivo(s) movido(s) para subpastas`, 'organizar: declara quantos arquivos moveu', { org, movidos });
+    for (const f of ['aula_fisica_1.md', 'aula_fisica_2.md', 'aula_fisica_3.html']) fs.writeFileSync(path.join(vazia, f), 'conteúdo de exemplo');
+    const doModulo = require('fs');   // o `import * as fs` é só leitura
+    const mover = doModulo.renameSync;
+    doModulo.renameSync = () => { throw new Error('arquivo em uso'); };
+    const presos = await new OrganizeWorkspaceTool(new (require('better-sqlite3'))(':memory:')).execute({});
+    doModulo.renameSync = mover;
+    assert(/0 arquivo\(s\) movido/.test(presos.output) && presos.execucao === undefined, 'organizar sem conseguir mover nenhum: nada a declarar', presos);
     process.env.WORKSPACE_DIR = WS;
 
     let lerFalha = false;
@@ -236,6 +244,17 @@ async function doPassoAoRecibo(): Promise<void> {
         assert(JSON.stringify(execucoes(g.id)) === ESPERADO, `${nome}: o que rodou fica na tentativa`, goalStore.getById(g.id)!.attempts);
     }
 
+    {
+        const semRastro = makeGoal(goalStore, [passo('a1')]);
+        const velho = traceManager.startTrace(semRastro.conversationId, 'passo anterior');
+        traceManager.addStep(velho, 'tool_result', resultadoNoRastro('exec_command', { success: true, output: 'ok', execucao: 'Comando: do passo anterior' } as any) as any);
+        traceManager.completeTrace(velho, 'completed');
+        velho.startTime -= 60_000;
+        l.agentLoop.process = async () => { throw new Error('caiu antes de começar'); };
+        await l.executeStep(semRastro, semRastro.currentPlan![0], channelContext, 1, emptyState(semRastro.id));
+        assert(execucoes(semRastro.id).flat().filter(Boolean).length === 0, 'etapa que caiu antes de rodar algo: não herda o que o passo anterior rodou', goalStore.getById(semRastro.id)!.attempts);
+    }
+
     console.log('\n=== S575-7 — quando a segunda lista aparece ===');
     const recibo = (id: string, success: boolean, texto?: string): string => l.buildResult(goalStore.getById(id), success, 1, 0, texto).finalOutput;
     const g = makeGoal(goalStore, []);
@@ -315,6 +334,19 @@ async function doPassoAoRecibo(): Promise<void> {
     }
     const rodando = await responder(parar({ status: 'executing' }, true).o);
     assert(rodando === '⏹ Operação cancelada.', 'objetivo rodando: o recibo vem na mensagem final do laço, não duas vezes', rodando);
+
+    // Achado no teste real (26/12): a ação aprovada pelo botão ainda rodava, e o "/cancelar" não dizia.
+    for (const comObjetivo of [true, false]) {
+        const motor = new WorkflowEngine();
+        const txn = motor.createTransaction(comObjetivo ? 'canal-575' : 'u575', 'exec_command', { command: 'troca --lista 12' }, { workflow: 'teste' } as any);
+        const { o } = parar(comObjetivo ? { status: 'blocked', pendingTxnId: txn.id } : { status: 'completed' });
+        o.workflowEngine = motor;
+        let durante = '';
+        await motor.resume(txn.id, 'approved', () => ({ name: 'exec_command', description: '', parameters: { type: 'object', properties: { command: { type: 'string' } } },
+            execute: async () => { durante = await responder(o); return { success: true, output: 'ok' }; } }) as any);
+        assert(comObjetivo ? durante === `${MENSAGEM_TAREFA_CANCELADA}${LISTAS}` : durante === MENSAGEM_ACAO_APROVADA_RODANDO, `ação aprovada rodando, ${comObjetivo ? 'de um' : 'fora de um'} objetivo: a resposta diz`, durante);
+        assert(await responder(o) === '⏹ Nada em andamento para cancelar.', 'depois que ela termina: nada em andamento');
+    }
 
     const aviso = (over: Record<string, unknown>): string => (GoalOrchestrator as any).avisoDoObjetivoEncerrado({ status: 'blocked', attempts: [], ...over });
     const FEITO = [{ alteracoes: ['Atualizou: "Playlist favorita"'], execucoes: ['Comando: troca --lista 12'] }];

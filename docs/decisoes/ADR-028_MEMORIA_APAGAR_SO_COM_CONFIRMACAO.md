@@ -130,6 +130,8 @@ recusadas: listar sempre (ruído na maioria dos objetivos) e um aviso genérico 
 - Cancelar um objetivo que está parado respondia sem recibo nenhum, nem o da memória: o recibo é escrito pelo laço do objetivo, e
   parado não há laço rodando. Agora ele sai na resposta do `/cancelar` e da recusa escrita. Um pedido novo que encerra o objetivo
   parado também conta o que ele já tinha rodado, em qualquer desfecho do pedido novo (o aviso só aparecia quando dava certo).
+- A ação que a pessoa aprovou pelo botão roda fora do turno, e o `/cancelar` não a interrompe. Se ela está rodando naquele momento,
+  a resposta diz isso; antes dizia "Operação cancelada" ou "Nada em andamento" (achado no teste real de 26/12/2026).
 - A etapa do agente que para com erro passa a registrar o que já tinha feito, inclusive as alterações de memória, que se perdiam.
 
 **Limites conhecidos.** `exec_command` com `ssh://` não separa a falha de conexão do comando que falhou lá: aparece com "terminou com

@@ -34,8 +34,7 @@ export function registerCommands(
             // cancelarTurno cobre também a fase ANTES de existir goal (extração, roteador, suficiência, planejamento): o
             // clique em "Parar" logo depois do pedido caía num vazio (10/10/2026) e o pedido seguia.
             agentLoop.cancel(msg.userId);
-            const cancelado = goalOrchestrator.cancelarTurno(msg.channel, msg.userId);
-            return cancelado.turno || cancelado.goal || cancelado.pedidos ? cancelado.mensagem : '⏹ Nada em andamento para cancelar.';
+            return goalOrchestrator.cancelarTurno(msg.channel, msg.userId).mensagem;
         });
     }
 

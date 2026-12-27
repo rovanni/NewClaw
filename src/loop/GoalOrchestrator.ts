@@ -44,7 +44,7 @@ import { MODALIDADE_FALA, pedidoFalado } from '../channels/ChannelAdapter';
 import type { SessionManager } from '../session/SessionManager';
 import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory';
 import type { WorkflowEngine } from './WorkflowEngine';
-import { falhaDaAcaoAprovada, MENSAGEM_PEDIDO_FECHADO, MENSAGEM_TAREFA_CANCELADA, soRespondeAoPedido, type AcaoAprovada } from './WorkflowTypes';
+import { falhaDaAcaoAprovada, MENSAGEM_ACAO_APROVADA_RODANDO, MENSAGEM_PEDIDO_FECHADO, MENSAGEM_TAREFA_CANCELADA, soRespondeAoPedido, type AcaoAprovada } from './WorkflowTypes';
 
 const log = createLogger('GoalOrchestrator');
 
@@ -220,7 +220,8 @@ export class GoalOrchestrator {
      * a chamada em curso do agente, o goal ativo e o pedido de aprovação feito fora de um goal. `turno` = havia um turno
      * rodando; `goal` = o goal abandonado, se existia; `pedidos` = quantos pedidos fora de goal foram cancelados;
      * `mensagem` = a resposta do cancelamento. Com o goal parado à espera da pessoa, nenhum laço vai escrever a mensagem final
-     * dele, então o que ele fez sai aqui (ADR-028). Rodando, quem conta é a mensagem final do laço.
+     * dele, então o que ele fez sai aqui (ADR-028). Rodando, quem conta é a mensagem final do laço. A ação que a pessoa aprovou
+     * pelo botão roda fora do turno e não é interrompida: se ela está rodando agora, a resposta diz isso.
      */
     cancelarTurno(channel: string, userId: string): { turno: boolean; goal: Goal | null; pedidos: number; mensagem: string } {
         const chave = composeSessionKey({ channel, userId });
@@ -235,8 +236,12 @@ export class GoalOrchestrator {
         // O do goal já saiu com ele. Fora de goal, a conversa do pedido é a do usuário (a mesma chave de `agentLoop.cancel`).
         const pedidos = this.workflowEngine?.getPendingByConversation(userId) ?? [];
         for (const { id } of pedidos) this.encerrarPedido(id);
+        const acaoRodando = !!this.workflowEngine?.acaoRodando(userId, goal?.pendingTxnId);
+        const fato = ctrl || goal || pedidos.length
+            ? (acaoRodando ? MENSAGEM_TAREFA_CANCELADA : '⏹ Operação cancelada.')
+            : (acaoRodando ? MENSAGEM_ACAO_APROVADA_RODANDO : '⏹ Nada em andamento para cancelar.');
         const doGoalParado = goal && !this.executionLoop.estaExecutando(goal.id) ? goal.attempts : [];
-        return { turno: !!ctrl, goal, pedidos: pedidos.length, mensagem: AgentLoop.reciboDoObjetivo('⏹ Operação cancelada.', doGoalParado, true) };
+        return { turno: !!ctrl, goal, pedidos: pedidos.length, mensagem: AgentLoop.reciboDoObjetivo(fato, doGoalParado, true) };
     }
 
     /** Aprovação ou recusa curta escrita no lugar do botão; `undefined` = a mensagem é outra coisa. */

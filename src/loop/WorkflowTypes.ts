@@ -127,6 +127,9 @@ export const MENSAGEM_PEDIDO_FECHADO = '⚠️ Este pedido de aprovação não e
 /** Recusa escrita com o pedido já fechado e o objetivo ainda aberto: a ação aprovada pode estar rodando, e não há como desfazê-la. */
 export const MENSAGEM_TAREFA_CANCELADA = '⏹ Tarefa cancelada. Se a ação aprovada já tinha começado, ela pode ir até o fim, mas nada mais será feito depois dela.';
 
+/** `/cancelar` com uma ação aprovada rodando fora de um objetivo: não há o que cancelar, e dizer "nada em andamento" seria falso. */
+export const MENSAGEM_ACAO_APROVADA_RODANDO = '⏹ A ação que você aprovou já começou e vai até o fim: o /cancelar não a interrompe. O resultado chega nesta conversa.';
+
 /**
  * Com o pedido já fechado, só uma resposta de até duas palavras ("sim", "pode fazer") é tratada como resposta a ele. "Faz um
  * resumo do arquivo" também começa como um "sim", mas é uma mensagem nova e segue o caminho dela.
