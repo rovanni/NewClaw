@@ -314,8 +314,11 @@ export function lerSaidaDoModelo(
      * `exigeItens`: o tipo agrega o veredito pelos itens (`agregacao: 'itens'`). Sem a lista, "nenhuma afirmação" e "o modelo
      * não devolveu a lista" ficavam iguais — e lista vazia agrega como aprovado (falha aberta; medição de 05/11/2026: o
      * Bonsai devolveu um veredito sem itens cujo motivo citava três afirmações sem evidência). Aqui a falta é saída inválida.
+     *
+     * `exigeEstado`: o tipo usa o veredito que o modelo declara. Sem ele não há o que usar: é saída inválida, e o motor pede de novo
+     * no outro modo. Modelo local, 27/12/2026: `"state":"reprovado"` no lugar de `"estado"` em 2 de 12 respostas, e o veredito se perdia.
      */
-    opcoes: { exigeItens?: boolean } = {},
+    opcoes: { exigeItens?: boolean; exigeEstado?: boolean } = {},
 ): Omit<VereditoPadrao, 'estado'> & { estadoDoModelo?: 'aprovado' | 'reprovado' } | null {
     const bruto = extrairObjetoDoVeredito(saida);
     if (!bruto) return null;
@@ -349,6 +352,10 @@ export function lerSaidaDoModelo(
         });
     }
     const estado = typeof bruto.estado === 'string' ? bruto.estado.trim().toLowerCase() : '';
+    if (opcoes.exigeEstado && !ESTADOS.has(estado)) {
+        diagnostico && (diagnostico.motivo = 'campo "estado" ausente ou fora de aprovado | reprovado');
+        return null;
+    }
     const texto = (v: unknown, max = 500): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
     const conf = typeof bruto.confianca === 'number' && bruto.confianca >= 0 && bruto.confianca <= 1 ? bruto.confianca : undefined;
     return {

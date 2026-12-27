@@ -8,8 +8,11 @@
  * nas quatro saídas examinadas o juiz tinha reprovado certo, com o motivo exato. O pedido era repetido no outro modo e o objetivo
  * terminava como "validação técnica indisponível".
  *
+ * S581-5, mesma data: o juiz escreveu `"state":"reprovado"` no lugar de `"estado"` (2 de 12 respostas), e o motor dava o veredito por
+ * perdido sem pedir de novo, embora já pedisse quando faltava a lista de itens.
+ *
  * REGRESSÃO SE: um relato vazio, nulo ou de outro tipo voltar a descartar o veredito ou o plano do revisor de risco; se "não" voltar
- * a ser forma inválida; ou se um item sem texto, ou com um veredito fora do contrato, passar a ser aceito.
+ * a ser forma inválida; se o veredito ausente deixar de ser pedido de novo no outro modo; ou se um item sem texto, ou com um veredito fora do contrato, passar a ser aceito.
  *
  * Execução: npx ts-node src/__tests__/regression/S581_RelatoVazioNaoDescartaVeredito.test.ts
  */
@@ -33,10 +36,10 @@ process.env.LOG_FILE = path.join(base, 'newclaw-audit.log');
 process.on('exit', () => fs.rmSync(base, { recursive: true, force: true }));
 
 /** Um juiz que sempre responde o mesmo; devolve o motor e a conta de chamadas. */
-function motorQueResponde(saida: string): { motor: ValidationEngine; chamadas: () => number } {
+function motorQueResponde(...saidas: string[]): { motor: ValidationEngine; chamadas: () => number } {
     let n = 0;
     const fabrica = {
-        chatWithFallback: async () => { n++; return { status: 'success', content: saida, attempts: [] }; },
+        chatWithFallback: async () => { n++; return { status: 'success', content: saidas[Math.min(n, saidas.length) - 1], attempts: [] }; },
         getBudgetAuxiliar: (p: 'classificacao' | 'validacao') => getBudgetAuxiliar(p, null, null),
     } as any;
     return { motor: new ValidationEngine(fabrica, criarRegistroPadrao(), () => 'juiz-de-teste', new PerfilDoJuiz(path.join(base, `perfil-${Math.random()}.json`))), chamadas: () => n };
@@ -94,6 +97,19 @@ async function main(): Promise<void> {
     const c = motorQueResponde(JSON.stringify({ ...REPROVADO, itens: [{ item: 'x', confere: 'talvez' }] }));
     const ruim = await c.motor.validar<Conclusao>('conclusao_do_objetivo', ENTRADAS);
     assert(ruim.desfecho === 'saida_invalida' && /"confere"/.test(ruim.veredito.naoAvaliavelPorque ?? ''), 'veredito fora do contrato continua não avaliável, com o motivo', ruim);
+
+    console.log('\n=== S581-5 — motor: veredito ausente é pedido de novo; se não vier, o motivo é dito ===');
+    const { estado: _fora, ...semEstado } = REPROVADO;
+    for (const [nome, saida] of [['chave em inglês', { state: 'reprovado', ...semEstado }], ['ausente', semEstado], ['fora do contrato', { ...REPROVADO, estado: 'talvez' }]] as const) {
+        const m = motorQueResponde(JSON.stringify(saida), JSON.stringify(REPROVADO));
+        const v = await m.motor.validar<Conclusao>('conclusao_do_objetivo', ENTRADAS);
+        assert(v.veredito.estado === 'reprovado' && v.adaptado.reason === REPROVADO.motivo && m.chamadas() === 2, `${nome}: a segunda resposta dá o veredito`, { v, n: m.chamadas() });
+        const nunca = motorQueResponde(JSON.stringify(saida));
+        const s = await nunca.motor.validar<Conclusao>('conclusao_do_objetivo', ENTRADAS);
+        assert(s.desfecho === 'saida_invalida' && s.semVeredito && s.adaptado.achieved === false && /"estado"/.test(s.veredito.naoAvaliavelPorque ?? ''), `${nome} nas duas: sem veredito, nunca aprovado, com o motivo`, s);
+    }
+    const porItens = lerSaidaDoModelo(JSON.stringify(semEstado), [], {}, { exigeItens: true });
+    assert(porItens?.itens.length === 1, 'tipo que decide pelos itens não exige o estado', porItens);
 }
 
 main().then(() => {
