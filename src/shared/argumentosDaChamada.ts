@@ -56,6 +56,18 @@ export function argumentosParaMostrar(ferramenta: string, args: Record<string, u
 }
 
 /**
+ * A mesma linha para uma chamada da qual só se têm a ferramenta e os argumentos. Cada texto é limpo antes de virar JSON: lá a aspa
+ * vira `\"`, e `--password="x"` deixa de ser reconhecido. O JSON é limpo de novo, porque o nome do campo também conta (`"senha":"x"`).
+ */
+export function linhaDaChamada(ferramenta: string, args: Record<string, unknown> | undefined, fim = ''): string {
+    const limpar = (v: unknown): unknown => typeof v === 'string' ? ocultarCredenciais(mascararSegredos(v)).texto
+        : Array.isArray(v) ? v.map(limpar)
+        : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, limpar(x)]))
+        : v;
+    return linhaDaExecucao(ferramenta, argumentosParaMostrar(ferramenta, limpar(args) as Record<string, unknown> | undefined), fim);
+}
+
+/**
  * O argumento que pode ser uma senha (`ToolExecutor.argumentosSigilosos`: o que se digita numa página) fora da execução.
  *
  * Só quem executa a chamada, o plano ainda não cumprido e o pedido de aprovação à espera têm o valor. Em todo registro

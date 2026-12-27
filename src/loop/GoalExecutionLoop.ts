@@ -24,7 +24,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { createLogger } from '../shared/AppLogger';
-import { argumentoComMarca, argumentosParaMostrar, linhaDaExecucao, semSigilosos } from '../shared/argumentosDaChamada';
+import { argumentoComMarca, argumentosParaMostrar, linhaDaChamada, semSigilosos } from '../shared/argumentosDaChamada';
 import { gravarEfeito } from '../shared/evaluatorFlightRecorder';
 import { comecoEFim, limiteComum, mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import type { DecisaoDeConclusao } from '../validation/tipos/demaisTipos';
@@ -530,7 +530,7 @@ export class GoalExecutionLoop {
         if (!acao) return '';
         const mesma = !!pedido && computeToolInputKey(acao.toolName, acao.args ?? {}) === computeToolInputKey(pedido.tool, pedido.params);
         // É parte do pedido: como nele, a credencial não aparece (ADR-005 §13).
-        const qual = mesma ? '' : `antes deste pedido, nesta mesma tarefa, houve outra ação (${linhaDaExecucao(acao.toolName, GoalExecutionLoop.argsParaMostrar(acao))}): `;
+        const qual = mesma ? '' : `antes deste pedido, nesta mesma tarefa, houve outra ação (${linhaDaChamada(acao.toolName, acao.args)}): `;
         return `⚠️ Atenção: ${qual}${acao.error}. Confira antes de aprovar${mesma ? ' de novo' : ''}.\n\n`;
     }
 

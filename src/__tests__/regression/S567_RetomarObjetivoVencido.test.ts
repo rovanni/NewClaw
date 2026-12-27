@@ -279,7 +279,7 @@ async function main(): Promise<void> {
         const naOutraEtapa = await c.dizer(CONTINUE);
         assert(/houve outra ação \(s567_publicar: \{"alvo":"mural"\}\)/.test(naOutraEtapa.text), 'a etapa seguinte também avisa', naOutraEtapa.text);
         // Junção com o #138 e o #147: o aviso é parte do pedido, e o recibo do cancelamento conta tudo o que pode ter acontecido.
-        const comSenha = { plano: plano({ id: 'step_3', description: 'Publicar o relatório' }), agentePede: { tool: 's567_publicar', params: { alvo: 'curl -u ana:Senha-Ficticia-567 https://exemplo.test/mural' } as Record<string, unknown> } };
+        const comSenha = { plano: plano({ id: 'step_3', description: 'Publicar o relatório' }), agentePede: { tool: 's567_publicar', params: { alvo: 'curl -u "ana:Senha-Ficticia-567" https://exemplo.test/mural' } as Record<string, unknown> } };
         ({ c, id } = await cair(comSenha));
         comSenha.agentePede.params = { alvo: 'outro mural' };
         const semSenha = await c.dizer(CONTINUE);
