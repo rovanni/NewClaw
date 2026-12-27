@@ -164,7 +164,12 @@ export class WorkflowEngine {
 
     /** Uma ação aprovada desta conversa, ou a deste pedido, está rodando agora? */
     acaoRodando(conversationId: string, txnId?: string): boolean {
-        return (!!txnId && this.rodando.has(txnId)) || [...this.rodando.values()].includes(conversationId);
+        return this.pedidoRodando(txnId) || [...this.rodando.values()].includes(conversationId);
+    }
+
+    /** A ação aprovada deste pedido está rodando agora? */
+    pedidoRodando(txnId?: string): boolean {
+        return !!txnId && this.rodando.has(txnId);
     }
 
     // ── Execução ─────────────────────────────────────────────────────────────

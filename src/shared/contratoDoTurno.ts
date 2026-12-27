@@ -47,11 +47,14 @@ const ESTADO_DA_ETAPA: Record<PlanStep['status'], EstadoDaEtapa> = {
     pending: 'pendente', executing: 'executando', completed: 'concluida', skipped: 'pulada', failed: 'falhou',
 };
 
-/** As etapas do plano vigente: só o texto que o planejador escreveu para a etapa (inteiro) e o estado. */
-export function projetarTrabalho(goal: Pick<Goal, 'status' | 'currentPlan' | 'planGeneration' | 'pendingTxnId' | 'requiresAuth' | 'perguntaPendente'>): TrabalhoPublico {
+/**
+ * As etapas do plano vigente: só o texto que o planejador escreveu para a etapa (inteiro) e o estado. `acaoRodando`: a aprovação
+ * já foi dada e a ação está rodando, com o objetivo ainda gravado como `blocked`.
+ */
+export function projetarTrabalho(goal: Pick<Goal, 'status' | 'currentPlan' | 'planGeneration' | 'pendingTxnId' | 'requiresAuth' | 'perguntaPendente'>, acaoRodando = false): TrabalhoPublico {
     return {
         tipo: 'objetivo',
-        estado: estadoDoTrabalho(goal.status, !!goal.pendingTxnId || goal.requiresAuth, !!goal.perguntaPendente),
+        estado: acaoRodando ? 'executando' : estadoDoTrabalho(goal.status, !!goal.pendingTxnId || goal.requiresAuth, !!goal.perguntaPendente),
         plano: goal.planGeneration ?? 0,
         etapas: (goal.currentPlan ?? []).map(s => ({ id: s.id, descricao: s.description, estado: ESTADO_DA_ETAPA[s.status] ?? 'pendente' })),
     };

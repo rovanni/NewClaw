@@ -133,14 +133,13 @@ recusadas: listar sempre (ruído na maioria dos objetivos) e um aviso genérico 
 - Cancelar um objetivo que está parado respondia sem recibo nenhum, nem o da memória: o recibo é escrito pelo laço do objetivo, e
   parado não há laço rodando. Agora ele sai na resposta do `/cancelar` e da recusa escrita. Um pedido novo que encerra o objetivo
   parado também conta o que ele já tinha rodado, em qualquer desfecho do pedido novo (o aviso só aparecia quando dava certo).
-- A ação que a pessoa aprovou pelo botão roda fora do turno, e o `/cancelar` não a interrompe. Se ela está rodando naquele momento,
-  a resposta diz isso; antes dizia "Operação cancelada" ou "Nada em andamento" (achado no teste real de 26/12/2026). O aviso do pedido
-  novo também não diz mais que essa ação foi cancelada.
-- A ação aprovada por texto roda no turno, e o `/cancelar` a interrompe. O recibo do cancelamento sai antes de ela parar; quando ela
-  para, a resposta diz o que rodou (antes: "Autorização processada.").
+- O `/cancelar` interrompe a ação aprovada que está rodando, pelo botão ou por texto (ADR-005 §11). A resposta diz que ela recebeu a
+  ordem de parar; antes dizia "Operação cancelada" ou "Nada em andamento" (achado no teste real de 26/12/2026). O recibo do
+  cancelamento sai antes de ela parar; quando ela para, outra mensagem diz o que rodou (antes: "Autorização processada.").
+- Um pedido novo não interrompe essa ação, e o aviso dele não diz mais que ela foi cancelada.
 - A etapa do agente que para com erro passa a registrar o que já tinha feito, inclusive as alterações de memória, que se perdiam.
 
 **Limites conhecidos.** `exec_command` com `ssh://` não separa a falha de conexão do comando que falhou lá: aparece com "terminou com
 código 255". Um clique que só muda de página também aparece, porque a ferramenta não sabe o que o botão faz.
 
-Cobertura: `S575`.
+Cobertura: `S575`, `S577`.

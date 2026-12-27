@@ -83,7 +83,7 @@ async function main() {
                     return { output: 'comando executado' };
                 },
             },
-            goalOrchestrator: { getGoalStore: () => ({ getByTxnId: () => null }) },
+            goalOrchestrator: { executarAprovacao: (_c: string, fn: () => unknown) => fn(), getGoalStore: () => ({ getByTxnId: () => null }) },
             agentLoop: { esquecerAutorizacao: () => {}, resumeFromWorkflow: async () => 'Ação concluída após autorização.' }, // S456
         };
 
