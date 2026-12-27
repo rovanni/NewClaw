@@ -281,7 +281,7 @@ São comportamentos reais da versão 1, cobertos pelo `S457`. Não são erros do
 
 | Consumidor | Como acompanha hoje | Diferenças para este contrato |
 |---|---|---|
-| Painel (`index.html`: `startTurnPolling`, `fetchAndRenderOutbox`) | `/active` a cada 1,5 s; depois a outbox, com 5 tentativas a cada 500 ms; avisa perda de conexão após 3 falhas seguidas | Na falta da própria conversa em `active`, usa a primeira conversa ativa que houver |
+| Painel (`index.html`: `startTurnPolling`, `fetchAndRenderOutbox`) | `/active` a cada 1,5 s; depois a outbox, com 5 tentativas a cada 500 ms; avisa perda de conexão após 3 falhas seguidas | Acompanha só a própria conversa (até 26/12/2026, na falta dela usava a primeira que houvesse) |
 | Suplemento do PowerPoint (`turnPolling.ts`, repositório newclaw-powerpoint desde 04/11/2026) | Só a outbox, a cada 3 s, até 45 min | Não lê `active`, então não vê aprovação pendente nem progresso |
 | Cliente público (`turn-client.js`) | `/active` a cada 1,5 s; depois a outbox, com 3 novas tentativas; até 45 min | Implementa este documento |
 

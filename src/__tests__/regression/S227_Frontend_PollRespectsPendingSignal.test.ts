@@ -80,12 +80,12 @@ function buildPollHarness(mockResponse: { success: boolean; active: unknown[]; p
 
     const pollFn = new AsyncFunction(
         'newclawFetch', 'renderPendingAuth', 'formatSemanticStatus', 'showStatus', 'stopTurnPolling', 't', 'fetchAndRenderOutbox',
-        'renderProgress', 'sessionId', 'turnId',
+        'renderProgress', 'naTela', 'sessionId', 'turnId',
         body,
     );
 
     return {
-        call: () => pollFn(newclawFetch, renderPendingAuth, formatSemanticStatus, showStatus, stopTurnPolling, t, fetchAndRenderOutbox, renderProgress, sessionId, turnId) as Promise<void>,
+        call: () => pollFn(newclawFetch, renderPendingAuth, formatSemanticStatus, showStatus, stopTurnPolling, t, fetchAndRenderOutbox, renderProgress, (id: string) => id === sessionId, sessionId, turnId) as Promise<void>,
         calls,
     };
 }

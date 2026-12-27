@@ -237,32 +237,148 @@ async function consultarPainel(c: ReturnType<typeof montar>): Promise<{ active: 
     }
 }
 
-/** Executa a `decideAuth` real do index.html, com a rede e a tela falsas. */
-async function decidirNoPainel(rede: 'responde' | 'cai' | 'recusa', trocarDeConversa = false): Promise<{ durante: unknown[]; passos: string[]; alvo: unknown }> {
+type Rede = (url: string, corpo: string) => Promise<unknown>;
+/** As funções reais do index.html que acompanham o trabalho de uma conversa, com a rede, o DOM e o relógio da consulta falsos. */
+function abrirPainel(rede: Rede) {
     const html = fs.readFileSync(path.join(__dirname, '../../dashboard/public/index.html'), 'utf-8').replace(/\r\n/g, '\n');
-    const inicio = html.indexOf('async function decideAuth(');
-    const fonte = html.slice(inicio, html.indexOf('\n    }\n', inicio) + 6);
-    const passos: string[] = [];
-    const durante: unknown[] = [];
-    const montarPainel = new Function('passos', 'durante', 'rede', 'trocar', `
-        let currentConvId = 'conversa-a', currentChatSessionId = null, turnPollingTimer = null, parar = false;
-        const document = { getElementById: () => null }, t = c => c, mapServerAttachments = a => a;
-        const showStatus = (tipo, texto) => passos.push('status ' + texto), hideStatus = () => passos.push('sem status');
-        const setSendBtnBusy = b => { parar = b; passos.push(b ? 'botão Parar' : 'botão enviar'); };
-        const renderPendingAuth = () => passos.push('cartão limpo'), stopTurnPolling = () => {};
-        const addMsg = (_q, texto) => passos.push('mensagem em ' + currentConvId + ': ' + texto);
-        const syncServerState = () => passos.push('consulta aprovações'), restoreActiveTurn = () => passos.push('volta a acompanhar');
-        const syncFromServer = async () => passos.push('busca o histórico');
-        const newclawFetch = async (_u, o) => {
-            durante.push(parar, currentChatSessionId, JSON.parse(o.body).sessionId);
-            if (trocar) currentConvId = 'conversa-b';
-            if (rede === 'cai') throw new Error('rede');
-            return { json: async () => rede === 'recusa' ? { success: false, error: 'pedido vencido' } : { success: true, response: 'pronto' } };
+    const funcao = (nome: string): string => {
+        // `loadConversation` tem duas declarações no arquivo: vale a última, como no navegador.
+        const inicio = Math.max(html.lastIndexOf(`\n    function ${nome}(`), html.lastIndexOf(`\n    async function ${nome}(`));
+        if (inicio < 0) throw new Error(`função ${nome} não encontrada no index.html`);
+        const linha = html.indexOf('\n', inicio + 1);
+        return /\}\s*$/.test(html.slice(inicio, linha)) ? html.slice(inicio, linha) : html.slice(inicio, html.indexOf('\n    }\n', inicio) + 6);
+    };
+    const reais = ['getConv', 'newConversation', 'loadConversation', 'deleteConversation', 'addMsg', 'naTela', 'liberarTela', 'sairDaConversa', 'stopTurnPolling', 'setPendingTurn',
+        'getPendingTurn', 'clearPendingTurn', 'fetchAndRenderOutbox', 'nextPollHealth', 'startTurnPolling', 'decideAuth', 'restoreActiveTurn', 'syncServerState', 'cancelMessage'].map(funcao).join('\n');
+    return new Function('rede', `
+        const conversa = id => ({ id, title: id, messages: [] });
+        let conversations = [conversa('a'), conversa('b')], currentConvId = 'a', currentChatSessionId = null, turnPollingTimer = null;
+        const tela = { parar: false, status: '', cartoes: 1, sincronizou: 0, falou: 0 };
+        const sendBtn = {}, SKEY = '', SKEY_VERSION = '', localStorage = { setItem() {} }, POLL_FAILURES_BEFORE_WARNING = 3, decisoesEmAndamento = new Set();
+        const t = c => c, mapServerAttachments = a => a, save = () => {}, renderChat = save, renderSidebar = save, renderProgress = save;
+        const showStatus = (_tipo, texto) => { tela.status = texto; }, hideStatus = () => { tela.status = ''; };
+        const setSendBtnBusy = b => { tela.parar = b; }, renderPendingAuth = p => { tela.cartoes = p.length; };
+        const formatSemanticStatus = () => ({ type: 'x', text: 'trabalhando' }), speakText = () => { tela.falou++; };
+        const syncFromServer = async () => { tela.sincronizou++; };
+        class FormData { constructor() { this.v = {}; } append(k, v) { this.v[k] = v; } }
+        const newclawFetch = async (u, o) => {
+            const r = await rede(u, o ? (typeof o.body === 'string' ? o.body : JSON.stringify(o.body.v)) : '');
+            return { status: r === undefined ? 404 : 200, json: async () => r };
         };
-        ${fonte}
-        return async () => { await decideAuth('txn_1', 'approved'); return currentChatSessionId; };`) as (...a: unknown[]) => () => Promise<unknown>;
-    const alvo = await montarPainel(passos, durante, rede, trocarDeConversa)();
-    return { durante, passos, alvo };
+        ${reais}
+        return {
+            tela, decideAuth, loadConversation, newConversation, deleteConversation, startTurnPolling, setPendingTurn, fetchAndRenderOutbox, cancelMessage,
+            aberta: () => currentConvId, alvo: () => currentChatSessionId, textos: id => getConv(id).messages.map(m => m.content), fechar: stopTurnPolling,
+        };`)(rede) as {
+        tela: { parar: boolean; status: string; cartoes: number; sincronizou: number; falou: number };
+        decideAuth: (t: string, d: string) => Promise<void>; loadConversation: (id: string) => void; newConversation: () => void; deleteConversation: (id: string) => void;
+        startTurnPolling: (t: string, s: string) => void; setPendingTurn: (t: string, s: string) => void; cancelMessage: () => Promise<void>;
+        fetchAndRenderOutbox: (t: string, s: string, n?: number, ms?: number) => Promise<boolean>;
+        aberta: () => string; alvo: () => string | null; textos: (id: string) => string[]; fechar: () => void;
+    };
+}
+
+/** Um servidor falso: a decisão só responde quando o teste manda; `ativos` = conversas trabalhando. */
+function servidor() {
+    const pedidos: string[] = [];
+    const estado = { ativos: [] as string[], caixa: {} as Record<string, unknown>, pendentes: 0 };
+    let responder: (v: unknown) => void = () => {}, cair: () => void = () => {};
+    const decisao = new Promise<unknown>((ok, erro) => { responder = ok; cair = () => erro(new Error('rede')); });
+    const rede: Rede = async (url, corpo) => {
+        pedidos.push(`${url} ${corpo}`);
+        if (url.includes('auth-decision')) return decisao;
+        if (url.includes('/outbox')) return estado.caixa[url.split('turnId=')[1]];
+        return { active: estado.ativos.map(conversationId => ({ conversationId, kind: 'goal', status: 'executing', elapsedMs: 1 })), pendingAuth: Array(estado.pendentes).fill({}), pending: false };
+    };
+    return { estado, pedidos, rede, responder, cair };
+}
+const PRONTO = { success: true, response: 'pronto' };
+
+async function telaDoPainel(): Promise<void> {
+    console.log('\n=== S577-7 — a tela do painel enquanto a ação aprovada roda ===');
+    let s = servidor(), p = abrirPainel(s.rede);
+    let fim = p.decideAuth('txn_1', 'approved');
+    assert(p.tela.parar && p.alvo() === 'a' && p.tela.status === 'status_goal_executing' && p.tela.cartoes === 0, 'na hora: botão "Parar", trabalho em andamento e sem o cartão', p.tela);
+    await p.cancelMessage();
+    assert(s.pedidos.some(x => x.includes('"message":"/cancelar"') && x.includes('"sessionId":"a"')), '"Parar" manda o /cancelar desta conversa', s.pedidos);
+    s.responder(PRONTO); await fim;
+    assert(!p.tela.parar && p.tela.status === '' && p.alvo() === null && p.textos('a').join() === 'pronto', 'no fim: o botão volta e a resposta aparece', { tela: p.tela, a: p.textos('a') });
+
+    s = servidor(); p = abrirPainel(s.rede);
+    fim = p.decideAuth('txn_1', 'approved');
+    s.responder({ success: false, error: 'pedido vencido' }); await fim;
+    assert(!p.tela.parar && p.textos('a').join() === '⚠️ pedido vencido', 'decisão que o servidor não aceita: o motivo aparece e o botão volta', p.textos('a'));
+
+    s = servidor(); p = abrirPainel(s.rede);
+    fim = p.decideAuth('txn_1', 'approved');
+    s.estado.ativos = ['a']; s.cair(); await fim; await espera(30);
+    assert(p.tela.parar && p.tela.status === 'trabalhando' && p.alvo() === 'a', 'a conexão cai e a ação segue: a tela volta a acompanhá-la', p.tela);
+    p.fechar();
+    s = servidor(); p = abrirPainel(s.rede);
+    fim = p.decideAuth('txn_1', 'approved');
+    s.cair(); await fim; await espera(30);
+    assert(!p.tela.parar && p.tela.status === 'auth_decide_failed', 'a conexão cai e nada roda: avisa e libera o botão', p.tela);
+
+    console.log('\n=== S577-8 — clique antes de a resposta do turno chegar ===');
+    s = servidor(); p = abrirPainel(s.rede);
+    const caixa = p.fetchAndRenderOutbox('turno-1', 'a', 5, 20);
+    fim = p.decideAuth('txn_1', 'approved');
+    s.estado.caixa['turno-1'] = { success: true, response: 'peço sua autorização' };
+    await caixa;
+    assert(p.tela.parar && p.tela.status !== '' && p.alvo() === 'a' && p.textos('a').length === 1, 'a chegada dela não tira o "Parar" da ação que roda', p.tela);
+    s.responder(PRONTO); await fim;
+    assert(!p.tela.parar && p.textos('a').length === 2, 'e o fim da ação libera a tela');
+
+    console.log('\n=== S577-9 — outra conversa aberta durante o trabalho ===');
+    for (const [como, abrir] of [['conversa existente', () => p.loadConversation('b')], ['conversa nova', () => p.newConversation()], ['conversa apagada', () => p.deleteConversation('a')]] as Array<[string, () => void]>) {
+        for (const cai of [false, true]) {
+            s = servidor(); p = abrirPainel(s.rede);
+            s.estado.ativos = ['a'];
+            fim = p.decideAuth('txn_1', 'approved');
+            abrir(); await espera(30);
+            const nova = p.aberta();
+            const livre = !p.tela.parar && p.tela.status === '' && p.alvo() === null;
+            if (cai) s.cair(); else s.responder(PRONTO);
+            await fim; await espera(30);
+            assert(livre && !p.tela.parar && p.tela.status === '' && p.textos(nova).length === 0, `${como}${cai ? ', e a conexão cai' : ''}: fica livre e não recebe nada da outra`, { livre, tela: p.tela, nova: p.textos(nova) });
+            if (!cai && como !== 'conversa apagada') assert(p.textos('a').join() === 'pronto', 'a resposta fica na conversa que aprovou', p.textos('a'));
+            p.fechar();
+        }
+    }
+    s = servidor(); p = abrirPainel(s.rede);
+    s.estado.ativos = ['a'];
+    fim = p.decideAuth('txn_1', 'approved');
+    p.loadConversation('b'); await espera(20); p.loadConversation('a'); await espera(30);
+    assert(p.tela.parar && p.alvo() === 'a', 'voltar à conversa mostra de novo o trabalho e o "Parar"', p.tela);
+    s.responder(PRONTO); await fim;
+    assert(!p.tela.parar && p.textos('a').join() === 'pronto', 'e o fim chega uma vez só', p.textos('a'));
+    p.fechar();
+
+    s = servidor(); p = abrirPainel(s.rede);
+    s.estado.ativos = ['a', 'b'];
+    fim = p.decideAuth('txn_1', 'approved');
+    p.loadConversation('b'); await espera(30);
+    s.responder(PRONTO); await fim;
+    assert(p.tela.parar && p.alvo() === 'b' && p.tela.status === 'trabalhando', 'a outra conversa também trabalha: o fim da primeira não mexe na tela dela', p.tela);
+    p.fechar();
+
+    s = servidor(); p = abrirPainel(s.rede);
+    s.estado.ativos = ['de-outro-canal']; s.estado.caixa['turno-2'] = { success: true, response: 'resposta de a' };
+    p.setPendingTurn('turno-2', 'a'); p.startTurnPolling('turno-2', 'a'); await espera(30);
+    assert(p.textos('a').join() === 'resposta de a' && !p.tela.parar, 'o trabalho de outra conversa não segura a resposta desta', { a: p.textos('a'), tela: p.tela });
+    p.fechar();
+
+    s = servidor(); p = abrirPainel(s.rede);
+    s.estado.pendentes = 1;
+    p.startTurnPolling('turno-3', 'a'); p.newConversation(); await espera(30);
+    assert(p.tela.cartoes === 0 && p.tela.status === '' && p.textos(p.aberta()).length === 0, 'consulta que volta depois da troca não desenha nada na outra conversa', p.tela);
+    s = servidor(); p = abrirPainel(s.rede);
+    const atrasada = p.fetchAndRenderOutbox('turno-4', 'a', 5, 20);
+    p.setPendingTurn('turno-4', 'a'); p.loadConversation('b');
+    s.estado.caixa['turno-4'] = { success: true, response: 'tardia' };
+    await atrasada; await espera(30);
+    assert(p.textos('b').length === 0 && p.textos('a').join() === 'tardia' && p.tela.falou === 0, 'resposta que chega depois da troca vai para a dona dela, sem ser lida em voz alta', { a: p.textos('a'), b: p.textos('b') });
+    p.fechar();
 }
 
 async function painel(): Promise<void> {
@@ -286,26 +402,18 @@ async function painel(): Promise<void> {
         const depois = await consultarPainel(c);
         assert(depois.active.length === 0 && depois.trabalho === undefined, 'depois: nada em andamento', depois);
     }
-
-    console.log('\n=== S577-7 — a tela do painel enquanto a decisão é aplicada ===');
-    let r = await decidirNoPainel('responde');
-    assert(JSON.stringify(r.durante) === JSON.stringify([true, 'conversa-a', 'conversa-a']), 'o botão é "Parar" e aponta para a conversa certa', r.durante);
-    assert(r.passos.join('|') === 'cartão limpo|status status_goal_executing|botão Parar|sem status|botão enviar|mensagem em conversa-a: pronto' && r.alvo === null, 'o cartão sai na hora, a tela diz que o trabalho está rodando e, no fim, o botão volta e a resposta aparece', r);
-    r = await decidirNoPainel('recusa');
-    assert(r.passos.slice(-2).join('|') === 'botão enviar|mensagem em conversa-a: ⚠️ pedido vencido', 'decisão recusada pelo servidor: o motivo aparece e o botão volta', r);
-    r = await decidirNoPainel('cai');
-    assert(r.passos.slice(-3).join('|') === 'botão enviar|status auth_decide_failed|volta a acompanhar', 'a conexão cai: avisa e volta a acompanhar o que estiver rodando', r);
-    r = await decidirNoPainel('responde', true);
-    assert(!r.passos.some(p => p.startsWith('mensagem')) && r.passos[r.passos.length - 1] === 'busca o histórico' && r.passos.includes('botão enviar'), 'outra conversa aberta na espera: a resposta não cai nela', r);
 }
 
 async function main(): Promise<void> {
     ToolRegistry.register(new ExecCommandTool(), { dangerous: true });
     ToolRegistry.register({ name: FALSA, description: 'x', parameters: {}, execute: () => executarFalsa() } as any, { dangerous: true });
-    await processoReal();
-    await instantes();
-    await remoto();
-    await painel();
+    if (process.argv[2] !== 'tela') {   // `tela`: só a parte rápida, para as mutações do index.html
+        await processoReal();
+        await instantes();
+        await remoto();
+        await painel();
+    }
+    await telaDoPainel();
     console.log(`\nS577: ${passed} passaram, ${failed} falharam`);
     process.exit(failed > 0 ? 1 : 0);
 }
