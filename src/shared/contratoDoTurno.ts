@@ -8,6 +8,7 @@
  * de marcadores e confere que nenhum aparece.
  */
 import type { Goal, GoalStatus, PlanStep } from './domainTypes';
+import { etapaDaVez, etapaDeEntrega } from './etapaDaVez';
 
 export const VERSAO_DO_CONTRATO = 2;
 
@@ -50,13 +51,18 @@ const ESTADO_DA_ETAPA: Record<PlanStep['status'], EstadoDaEtapa> = {
 /**
  * As etapas do plano vigente: só o texto que o planejador escreveu para a etapa (inteiro) e o estado. `acaoRodando`: a aprovação
  * já foi dada e a ação está rodando, com o objetivo ainda gravado como `blocked`.
+ *
+ * `executando` é derivado (S580): o loop nunca grava esse estado na etapa. Uma entrega que espera a conferência do objetivo não
+ * está em andamento, e fica `pendente`.
  */
 export function projetarTrabalho(goal: Pick<Goal, 'status' | 'currentPlan' | 'planGeneration' | 'pendingTxnId' | 'requiresAuth' | 'perguntaPendente'>, acaoRodando = false): TrabalhoPublico {
+    const daVez = acaoRodando || goal.status === 'executing' ? etapaDaVez(goal.currentPlan) : undefined;
+    const emAndamento = daVez && (acaoRodando || !etapaDeEntrega(daVez)) ? daVez.id : undefined;
     return {
         tipo: 'objetivo',
         estado: acaoRodando ? 'executando' : estadoDoTrabalho(goal.status, !!goal.pendingTxnId || goal.requiresAuth, !!goal.perguntaPendente),
         plano: goal.planGeneration ?? 0,
-        etapas: (goal.currentPlan ?? []).map(s => ({ id: s.id, descricao: s.description, estado: ESTADO_DA_ETAPA[s.status] ?? 'pendente' })),
+        etapas: (goal.currentPlan ?? []).map(s => ({ id: s.id, descricao: s.description, estado: s.id === emAndamento ? 'executando' : ESTADO_DA_ETAPA[s.status] ?? 'pendente' })),
     };
 }
 

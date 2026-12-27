@@ -9,19 +9,12 @@ import { ehNomeGeradoPeloCofre, resolverMarcadores, mascararProfundo } from '../
 import { guardarResultado } from '../memory/ResultadosDeFerramenta';
 import { permissionRegistry } from './PermissionRegistry';
 import { isReadOnlyExecCommand } from '../tools/exec_command';
+import { TERMINAL_DELIVERY_TOOLS } from '../shared/etapaDaVez';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 const log = createLogger('Toolregistry');
 
-/**
- * Ferramentas de entrega cujo sucesso encerra o turno. Fonte única — ver `isTerminalDelivery()`.
- *
- * Contém apenas ferramentas que EXISTEM. Até 07/08/2026 as listas duplicadas traziam também
- * `send_image` e `send_video`, que não têm arquivo em `src/tools/` nem registro: entradas mortas,
- * herdadas por cópia. Se alguma delas passar a existir, acrescentar aqui — em um lugar só.
- * `S209` falha se um nome desta lista não tiver a tool correspondente.
- */
-export const TERMINAL_DELIVERY_TOOLS: readonly string[] = ['send_audio', 'send_document'];
+export { TERMINAL_DELIVERY_TOOLS };
 
 /**
  * Ferramentas cujo `output` já é texto pronto para o usuário — não uma leitura/dump operacional

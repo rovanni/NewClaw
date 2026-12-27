@@ -40,7 +40,7 @@ async function main(): Promise<void> {
         const goal: any = {
             currentPlan: [
                 { id: 'step_1', description: DESC_HEALTH, resumoParaOUsuario: 'Conferir se o Navidrome está no ar', status: 'completed', executedAt: agora - 60_000 },
-                { id: 'step_2', description: DESC_AGORA, resumoParaOUsuario: 'Comparar os nomes no disco com os do aplicativo', status: 'executing' },
+                { id: 'step_2', description: DESC_AGORA, resumoParaOUsuario: 'Comparar os nomes no disco com os do aplicativo', status: 'pending' },
             ],
             attempts: [{ planStepId: 'step_1', result: 'success', executedAt: agora - 60_000 }],
         };
@@ -94,7 +94,7 @@ async function main(): Promise<void> {
     console.log('\n=== S531.3 — a novidade do relato segue o resumo: mesmo passo, mesmo rótulo, sem repetir aviso ===');
     {
         const agora = Date.now();
-        const goal: any = { currentPlan: [{ id: 's1', description: DESC_AGORA, resumoParaOUsuario: 'Montar a playlist', status: 'executing' }], attempts: [] };
+        const goal: any = { currentPlan: [{ id: 's1', description: DESC_AGORA, resumoParaOUsuario: 'Montar a playlist', status: 'pending' }], attempts: [] };
         const r1 = avaliarRelatoDeProgresso(goal, agora - 5 * 60_000, agora - 5 * 60_000, agora, undefined);
         const r2 = avaliarRelatoDeProgresso(goal, agora - 10 * 60_000, agora - 5 * 60_000, agora, r1.passoAtual);
         assert(r1.passoAtual === 's1:Montar a playlist' && r2.houveNovidade === false, 'o mesmo passo não gera aviso repetido', r1.passoAtual);
