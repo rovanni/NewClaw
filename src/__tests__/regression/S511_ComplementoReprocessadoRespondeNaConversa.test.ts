@@ -176,7 +176,7 @@ async function main() {
     console.log('\n=== S511-4 — painel: requisição síncrona já respondida ===');
     {
         const web = new WebChannelAdapter();
-        const espera = web.waitForResponse('R1', 's4', 5000);
+        const espera = web.waitForResponse('R1', 's4');
         await web.send({ text: 'resposta síncrona', format: 'markdown' }, 'R1');
         assert((await espera).text === 'resposta síncrona', 'a requisição recebe a resposta');
         await web.send({ text: 'tardia', format: 'markdown' }, 'R1');

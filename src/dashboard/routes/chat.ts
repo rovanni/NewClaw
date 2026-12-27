@@ -28,8 +28,9 @@ const chatRateLimit = new Map<string, number[]>();
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 10;
 
-// Timeout de espera pela resposta do agente (pode envolver várias chamadas de ferramenta/LLM).
-const AGENT_RESPONSE_TIMEOUT_MS = 10 * 60_000;
+// A decisão de aprovação responde na própria requisição e espera o trabalho aprovado acabar, dure o que durar (ADR-027). Uma
+// conexão muda por minutos é derrubada por navegador ou proxy: enquanto espera, sai um espaço em branco, que o JSON aceita.
+const SINAL_DE_VIDA_MS = 30_000;
 
 // Middleware multipart isolado desta rota — não substitui nem afeta o express.json() global
 // usado pelas demais rotas do dashboard.
@@ -226,7 +227,7 @@ export function createChatRouter(ctx: DashboardContext): Router {
      * rota é o equivalente dele, e chama exatamente a mesma closure. Nenhuma regra de
      * autorização, de goal ou de sessão é reimplementada aqui: a rota só traduz "o usuário
      * clicou" para a chamada que já existe, e devolve à tela o texto que o callback produziu
-     * (mesmo caminho `waitForResponse` do POST /api/chat).
+     * (`waitForResponse`, encerrada quando o callback termina).
      */
     router.post('/auth-decision', async (req: Request, res: Response) => {
         const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
@@ -242,6 +243,12 @@ export function createChatRouter(ctx: DashboardContext): Router {
             return res.status(503).json({ success: false, error: 'Agente não inicializado' });
         }
 
+        let sinalDeVida: NodeJS.Timeout | undefined;
+        // Depois do primeiro sinal de vida o status 200 já saiu: a falha chega só no corpo (`success: false`).
+        const responder = (status: number, corpo: Record<string, unknown>) => {
+            clearInterval(sinalDeVida);
+            if (res.headersSent) res.end(JSON.stringify(corpo)); else res.status(status).json(corpo);
+        };
         try {
             const webAdapter = ctx.controller.getWebAdapter();
             if (!webAdapter.workflowCallback) {
@@ -249,17 +256,26 @@ export function createChatRouter(ctx: DashboardContext): Router {
             }
 
             const requestId = crypto.randomUUID();
-            const responsePromise = webAdapter.waitForResponse(requestId, sessionId, AGENT_RESPONSE_TIMEOUT_MS);
-            await webAdapter.workflowCallback(sessionId, txnId, decision, requestId);
-            const response = await responsePromise;
+            const resposta = webAdapter.waitForResponse(requestId, sessionId);
+            sinalDeVida = setInterval(() => {
+                if (res.destroyed) return;   // quem pediu já saiu; a resposta fica no histórico
+                if (!res.headersSent) res.status(200).type('json');
+                res.write(' ');
+            }, SINAL_DE_VIDA_MS);
+            try {
+                await webAdapter.workflowCallback(sessionId, txnId, decision, requestId);
+            } finally {
+                webAdapter.encerrarEspera(requestId);
+            }
+            const response = await resposta;
 
-            res.json({
+            responder(200, {
                 success: true,
                 response: response.text,
                 attachments: (response.attachments ?? []).map(serializeAttachment),
             });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responder(500, { success: false, error: errorMessage(err) });
         }
     });
 
