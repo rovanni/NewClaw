@@ -1400,26 +1400,39 @@
     }
 
     async function decideAuth(txnId, decision) {
-      const slot = document.getElementById('authPendingSlot');
-      if (slot) slot.querySelectorAll('button').forEach(b => b.disabled = true);
-      showStatus('processing', t('auth_deciding'));
+      const convId = currentConvId || 'web-session';
+      // A resposta só volta quando o trabalho termina, minutos depois: a tela já mostra o que está acontecendo. Se a decisão
+      // não chegar ao servidor, `restoreActiveTurn` traz o cartão de volta.
+      renderPendingAuth([]);
+      showStatus('processing', t(decision === 'approved' ? 'status_goal_executing' : 'auth_deciding'));
+      // A ação aprovada pode demorar: enquanto ela roda, o botão de enviar é o "Parar", e o /cancelar a interrompe.
+      currentChatSessionId = convId;
+      setSendBtnBusy(true);
+      const encerrar = () => { hideStatus(); setSendBtnBusy(false); currentChatSessionId = null; };
       try {
         const res = await newclawFetch('/api/chat/auth-decision', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionId: currentConvId || 'web-session', txnId, decision }),
+          body: JSON.stringify({ sessionId: convId, txnId, decision }),
         });
         const data = await res.json();
-        hideStatus();
-        renderPendingAuth([]);
+        // Outra conversa foi aberta durante a espera: a resposta é da conversa que aprovou, e vem do histórico dela.
+        if ((currentConvId || 'web-session') !== convId) {
+          if (!turnPollingTimer) encerrar();
+          await syncFromServer();
+          return;
+        }
+        stopTurnPolling();
+        encerrar();
         const authText = data.error
           ? `⚠️ ${data.error}`
           : (data.response && data.response.trim() ? data.response : t('auth_done_no_output'));
         addMsg('bot', authText, mapServerAttachments(data.attachments));
       } catch (err) {
-        hideStatus();
+        if ((currentConvId || 'web-session') !== convId) return;
+        encerrar();
         showStatus('error', t('auth_decide_failed'));
-        syncServerState();
+        restoreActiveTurn();   // se a ação continua rodando, a tela volta a acompanhá-la
       }
     }
 

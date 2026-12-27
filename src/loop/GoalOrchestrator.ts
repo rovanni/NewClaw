@@ -77,10 +77,10 @@ export class GoalOrchestrator {
      */
     private readonly turnosAtivos = new Map<string, AbortController>();
     /**
-     * O que roda por um clique de aprovação (a ação e o que vem depois dela), por sessão. Fica fora de `turnosAtivos` porque só o
+     * O que roda por um clique de aprovação (a ação e o que vem depois dela), por sessão, e desde quando. Fica fora de `turnosAtivos` porque só o
      * cancelamento interessa: uma mensagem que chega nessa hora não é complemento de um turno, e o MessageBus não a buscaria de volta.
      */
-    private readonly aprovacoesEmAndamento = new Map<string, Set<AbortController>>();
+    private readonly aprovacoesEmAndamento = new Map<string, Map<AbortController, number>>();
     /**
      * Complementos chegados enquanto o turno da sessão ainda NÃO tem goal (extração/roteador/suficiência). Achado real
      * (24/11/2026, log de produção): o link do TikTok chegou sozinho e, 17 s depois, "Baixe e me envie esse vídeo". A
@@ -253,8 +253,8 @@ export class GoalOrchestrator {
     /** Roda o que um clique de aprovação dispara com um sinal que o cancelamento da sessão alcança (ADR-005 §11). */
     async executarAprovacao<T>(chave: string, fn: () => Promise<T>): Promise<T> {
         const ctrl = new AbortController();
-        const daSessao = this.aprovacoesEmAndamento.get(chave) ?? new Set<AbortController>();
-        this.aprovacoesEmAndamento.set(chave, daSessao.add(ctrl));
+        const daSessao = this.aprovacoesEmAndamento.get(chave) ?? new Map<AbortController, number>();
+        this.aprovacoesEmAndamento.set(chave, daSessao.set(ctrl, Date.now()));
         try {
             return await executarNoTurno(ctrl.signal, fn, chave);
         } finally {
@@ -263,9 +263,17 @@ export class GoalOrchestrator {
         }
     }
 
+    /** O que roda agora por um clique de aprovação, por conversa: trabalho em andamento, que a interface mostra e deixa parar. */
+    getAprovacoesEmAndamento(): Array<{ conversationId: string; elapsedMs: number }> {
+        return [...this.aprovacoesEmAndamento].map(([chave, inicios]) => ({
+            conversationId: parseSessionKey(chave).userId,
+            elapsedMs: Date.now() - Math.min(...inicios.values()),
+        }));
+    }
+
     /** Manda parar o que roda por um clique de aprovação nesta sessão; `true` = havia algo ainda não cancelado. */
     private interromperAprovacao(chave: string): boolean {
-        const vivas = [...(this.aprovacoesEmAndamento.get(chave) ?? [])].filter(c => !c.signal.aborted);
+        const vivas = [...(this.aprovacoesEmAndamento.get(chave)?.keys() ?? [])].filter(c => !c.signal.aborted);
         for (const c of vivas) c.abort();
         if (vivas.length > 0) log.info(`[GoalOrchestrator] aprovação em andamento da sessão ${chave} cancelada pelo usuário (trigger=user_cancel)`);
         return vivas.length > 0;
@@ -1113,13 +1121,18 @@ export class GoalOrchestrator {
             return _exhaustiveCheck;
         };
 
-        return this.goalStore.getAllActive().map(g => ({
-            id: g.id,
-            sessionKey: g.sessionKey,
-            status: g.status,
-            createdAt: g.createdAt,
-            statusEvent: { status: mapGoalStatusToSemanticStatus(g.status as import('./GoalTypes').GoalStatus) }
-        }));
+        // Com a ação aprovada rodando, o objetivo continua gravado como `blocked` até ela acabar. Ele não espera mais ninguém:
+        // dizer "parado" escondia o trabalho e o botão "Parar" (teste real, 26/12/2026: ação de 11 min).
+        return this.goalStore.getAllActive().map(g => {
+            const status = g.status === 'blocked' && this.workflowEngine?.pedidoRodando(g.pendingTxnId) ? 'executing' : g.status;
+            return {
+                id: g.id,
+                sessionKey: g.sessionKey,
+                status,
+                createdAt: g.createdAt,
+                statusEvent: { status: mapGoalStatusToSemanticStatus(status as import('./GoalTypes').GoalStatus) }
+            };
+        });
     }
 
     /**

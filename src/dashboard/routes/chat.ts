@@ -104,7 +104,10 @@ export function createChatRouter(ctx: DashboardContext): Router {
     router.get('/active', (_req: Request, res: Response) => {
         const controller = ctx.controller as unknown as {
             agentLoop?: { getActiveTurns?: () => Array<{ conversationId: string; elapsedMs: number }> };
-            goalOrchestrator?: { getActiveGoals?: () => Array<{ id: string; sessionKey: string; status: string; createdAt: number }> };
+            goalOrchestrator?: {
+                getActiveGoals?: () => Array<{ id: string; sessionKey: string; status: string; createdAt: number }>;
+                getAprovacoesEmAndamento?: () => Array<{ conversationId: string; elapsedMs: number }>;
+            };
         };
 
         const active: Array<{ conversationId: string; elapsedMs: number; kind: 'turn' | 'goal'; status?: string }> = [];
@@ -148,6 +151,10 @@ export function createChatRouter(ctx: DashboardContext): Router {
                 status: g.status,
             });
         }
+        // Ação aprovada fora de um objetivo: não há turno nem goal, só o clique que a pôs para rodar.
+        for (const a of controller?.goalOrchestrator?.getAprovacoesEmAndamento?.() ?? []) {
+            if (!active.some(x => x.conversationId === a.conversationId)) active.push({ ...a, kind: 'turn' });
+        }
 
         // Ações perigosas esperando decisão do usuário NESTA conversa. Vive aqui, e não num
         // endpoint próprio, porque é a mesma pergunta que a tela já faz ("o que está acontecendo
@@ -155,7 +162,7 @@ export function createChatRouter(ctx: DashboardContext): Router {
         // PARADO, então nunca apareceria na lista `active` acima.
         const conversationId = typeof _req.query.sessionId === 'string' ? _req.query.sessionId : undefined;
         const workflowEngine = (ctx.controller as unknown as {
-            getWorkflowEngine?: () => { getPendingByConversation?: (id: string) => Array<{ id: string; tool: string; params: Record<string, unknown>; createdAt: number }> };
+            getWorkflowEngine?: () => { getPendingByConversation?: (id: string) => Array<{ id: string; tool: string; params: Record<string, unknown>; createdAt: number }>; pedidoRodando?: (txnId?: string) => boolean };
         }).getWorkflowEngine?.();
         const pendingAuth = (conversationId && workflowEngine?.getPendingByConversation)
             ? workflowEngine.getPendingByConversation(conversationId).map(t => {
@@ -202,7 +209,7 @@ export function createChatRouter(ctx: DashboardContext): Router {
         const desdeRevisao = typeof _req.query.desdeRevisao === 'string' ? Number(_req.query.desdeRevisao) : undefined;
         let v2: Record<string, unknown> = {};
         if (goalDaConversa) {
-            const publico = projetarTrabalho(goalDaConversa);
+            const publico = projetarTrabalho(goalDaConversa, workflowEngine?.pedidoRodando?.(goalDaConversa.pendingTxnId));
             const revisao = revisaoDoTrabalho(goalDaConversa.id, { publico, relatos: relatosDaConversa });
             const semMudanca = desdeRevisao === revisao;
             const { etapas, ...semEtapas } = publico;

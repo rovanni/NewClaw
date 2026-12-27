@@ -137,7 +137,8 @@ Leitura em memória, feita para consulta periódica.
   - `estado`: `executando` | `aguardando_aprovacao` | `aguardando_resposta` | `replanejando` | `concluido` | `falhou` |
     `cancelado`. `aguardando_resposta` (ADR-057): o objetivo parou porque falta algo que só o usuário pode dar (uma senha
     recusada, uma autorização, uma escolha); a pergunta já foi entregue como resposta do turno, e a próxima mensagem do
-    usuário retoma o mesmo objetivo.
+    usuário retoma o mesmo objetivo. Com a ação aprovada já rodando, o estado é `executando`, e a conversa aparece em `active`
+    (também quando a ação não é de um objetivo): `/cancelar` a interrompe.
   - `etapas[].estado`: `pendente` | `executando` | `concluida` | `pulada` | `falhou`. `descricao` é o texto que o
     planejador escreveu para a etapa, inteiro.
   - `plano`: quando muda, o plano foi substituído e o cliente descarta as etapas que tinha.

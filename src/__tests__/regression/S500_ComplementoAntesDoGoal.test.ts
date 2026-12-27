@@ -64,7 +64,7 @@ type Modo = 'goal' | 'conversa';
 /** Visão dos privados do GoalOrchestrator usados pela bancada. */
 interface Interno {
     turnosAtivos: Map<string, AbortController>;
-    aprovacoesEmAndamento: Map<string, Set<AbortController>>;
+    aprovacoesEmAndamento: Map<string, Map<AbortController, number>>;
     complementosAntesDoGoal: Map<string, string[]>;
     goalStore: GoalStore;
     processarTurno: (conversationId: string, message: string) => Promise<string>;
