@@ -1,9 +1,10 @@
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, StreamChunk, OpenAIChatResponse, RawApiChunk, RawToolCall, ModelInfo, NiveisDeRaciocinio, PedidoDeRaciocinio, AttemptTelemetry, mensagemSemModeloEscolhido, silencioDoModeloMs, corpoJsonDaChamada, historicoDeFerramentas } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, StreamChunk, OpenAIChatResponse, RawApiChunk, RawToolCall, ToolCall, ModelInfo, NiveisDeRaciocinio, PedidoDeRaciocinio, AttemptTelemetry, mensagemSemModeloEscolhido, silencioDoModeloMs, corpoJsonDaChamada, historicoDeFerramentas } from './providerTypes';
 import { guessCapabilities, mapOllamaCapabilities } from './modelCapabilityHeuristics';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { assertNotSsrfTarget } from './ssrfGuard';
+import { AcaoDoProtocolo, parseProtocolJson } from '../shared/protocolJson';
 import { isChunkActive, prazoDoPrimeiroPedaco, TelemetriaAoVivo, VigiaDeSilencio } from './streamVigiado';
 
 const log = createLogger('Providerfactory');
@@ -53,24 +54,36 @@ function parseToolArgs(args: unknown): Record<string, unknown> {
     return args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {};
 }
 
+/** As ferramentas que esta mensagem pede em JSON no texto (`thought`/`action`), na ordem; vazio quando ela não pede nenhuma. */
+function acoesNoTexto(content: string): AcaoDoProtocolo[] {
+    const lido = parseProtocolJson(content);
+    return lido?.action?.type === 'tool' ? lido.actions ?? [lido.action] : [];
+}
+
 /**
- * Resultado sem `tool_call_id` cuja ferramenta é conhecida: ganha a chamada, na mensagem do assistente que a pediu em texto ou,
- * na síntese, numa mensagem só com as chamadas. Os argumentos não se repetem: já estão no texto dessas mensagens.
+ * Resultado sem `tool_call_id` cuja ferramenta é conhecida: ganha a chamada, na mensagem do assistente que a pediu em JSON (com os
+ * argumentos de lá) ou, na síntese, numa mensagem só com as chamadas (os argumentos já estão no texto de cada resultado).
  *
- * Sem isso o resultado iria como mensagem do usuário, e o modelo toma por pedido o que uma página lida diz. Medido em 27/12/2026
- * (gemma4 local, página com uma ordem escrita): na ação em JSON obedeceu à página em 20 de 20 sem a chamada e em 2 de 20 com ela.
+ * Sem isso o resultado iria como mensagem do usuário, e o modelo toma por pedido o que uma página lida diz.
  * Só no Ollama: OpenAI, Anthropic e Gemini têm regras próprias para a chamada no histórico (assinatura do raciocínio, lista de
  * ferramentas obrigatória) que não foram medidas aqui; neles o resultado segue como texto (`historicoDeFerramentas`).
  */
 function comAChamadaDeCadaResultado(messages: LLMMessage[]): LLMMessage[] {
     const saida: LLMMessage[] = [];
     let pedinte: LLMMessage | undefined;
+    let semResultado: ToolCall[] = [];
     messages.forEach((m, i) => {
         if (m.role === 'tool' && !m.tool_call_id && m.ferramenta) {
-            if (!pedinte) saida.push(pedinte = { role: 'assistant', content: '', toolCalls: [] });
-            const id = `resultado_${i}`;
-            pedinte.toolCalls = [...(pedinte.toolCalls ?? []), { id, name: m.ferramenta, arguments: {} }];
-            saida.push({ ...m, tool_call_id: id });
+            if (!pedinte) saida.push(pedinte = { role: 'assistant', content: '' });
+            if (!pedinte.toolCalls?.length) {
+                // Todas as pedidas entram, não só as que têm resultado: a chamada substitui o JSON no texto (paraMensagensDoOllama).
+                semResultado = acoesNoTexto(pedinte.content).map((a, n) => ({ id: `acao_${i}_${n}`, name: a.name ?? '', arguments: a.input ?? {} }));
+                pedinte.toolCalls = [...semResultado];
+            }
+            let chamada = semResultado.find(c => c.name === m.ferramenta);
+            if (chamada) semResultado = semResultado.filter(c => c !== chamada);
+            else pedinte.toolCalls.push(chamada = { id: `resultado_${i}`, name: m.ferramenta, arguments: {} });
+            saida.push({ ...m, tool_call_id: chamada.id });
             return;
         }
         if (m.role === 'user') pedinte = undefined;
@@ -90,6 +103,10 @@ function comAChamadaDeCadaResultado(messages: LLMMessage[]): LLMMessage[] {
  * assistente leva `tool_calls`, com os argumentos em objeto (na OpenAI são texto), e cada resultado leva `tool_name`. O
  * `tool_call_id` liga o resultado à chamada quando a mesma ferramenta foi chamada mais de uma vez (GLM e Qwen ordenam por ele).
  *
+ * O JSON em que o modelo pediu a ferramenta sai do texto quando a chamada vai: o Ollama escreve o texto DEPOIS dos resultados no
+ * gemma4 (`gemma4.go`, v0.40), e o modelo, vendo ali uma mensagem sua já encerrada, respondia vazio em 56 de 90 vezes (com a
+ * chamada no lugar do JSON, 7 de 90; medido em 27/12/2026). Texto comum junto da chamada fica.
+ *
  * Até 27/12/2026 iam só papel, texto e imagens: o modelo não via o que tinha pedido, e o gemma4 não via nem o resultado.
  */
 export function paraMensagensDoOllama(messages: LLMMessage[]): Array<Record<string, unknown>> {
@@ -97,7 +114,7 @@ export function paraMensagensDoOllama(messages: LLMMessage[]): Array<Record<stri
     return historicoDeFerramentas(comAChamadaDeCadaResultado(messages)).map(m => {
         for (const tc of m.toolCalls ?? []) nomePorId.set(tc.id, tc.name);
         return {
-            role: m.role, content: m.content, images: m.images,
+            role: m.role, content: m.toolCalls?.length && acoesNoTexto(m.content).length > 0 ? '' : m.content, images: m.images,
             ...(m.toolCalls?.length ? {
                 tool_calls: m.toolCalls.map((tc, index) => ({ id: tc.id, function: { index, name: tc.name, arguments: parseToolArgs(tc.arguments) } })),
             } : {}),

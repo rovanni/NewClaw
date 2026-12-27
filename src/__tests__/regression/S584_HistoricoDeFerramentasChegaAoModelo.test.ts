@@ -187,10 +187,28 @@ async function main(): Promise<void> {
         ];
         const j = paraMensagensDoOllama(json) as Msg[];
         assert(j.map(m => m.role).join() === 'user,assistant,tool,tool,system', 'ação em JSON: os resultados vêm colados na mensagem que pediu', j);
-        assert(j[1].content === '{"action":{}}' && j[1].tool_calls.map((t: Msg) => t.function.name).join() === 'web_navigate,read', 'a mensagem do assistente ganha as duas chamadas e mantém o texto', j[1]);
+        assert(j[1].content === '{"action":{}}' && j[1].tool_calls.map((t: Msg) => t.function.name).join() === 'web_navigate,read', 'mensagem que não diz qual ferramenta pediu: ganha as chamadas e mantém o texto', j[1]);
         assert(j[2].tool_name === 'web_navigate' && j[3].tool_name === 'read' && j[2].tool_call_id !== j[3].tool_call_id, 'cada resultado com a sua chamada', j.slice(2, 4));
         assert(!('toolCalls' in json[1]) && !json[2].tool_call_id, 'o histórico do turno não é alterado');
         assert(j.every(m => !('ferramenta' in m)), 'o campo interno não vai no corpo');
+
+        // Com o JSON no texto E a chamada, o gemma4 respondia vazio: o Ollama escreve o texto depois do resultado.
+        const acao = (name: string, input: object) => ({ type: 'tool', name, input });
+        const pede = (corpo: object, ...resultados: LLMMessage[]) => paraMensagensDoOllama([{ role: 'user', content: 'u' }, { role: 'assistant', content: '```json\n' + JSON.stringify({ thought: 'vou ler', ...corpo }) + '\n```' }, ...resultados]) as Msg[];
+        const uma = pede({ action: acao('read', { path: 'a.txt' }) }, { role: 'tool', content: 'texto', ferramenta: 'read' });
+        assert(uma[1].content === '' && JSON.stringify(uma[1].tool_calls.map((t: Msg) => t.function)) === '[{"index":0,"name":"read","arguments":{"path":"a.txt"}}]', 'ação em JSON: a chamada, com os argumentos, fica no lugar do texto', uma[1]);
+        const lista = pede({ action: [acao('read', { path: 'a' }), acao('read', { path: 'b' }), acao('write', { path: 'c' })] },
+            { role: 'tool', content: 'ra', ferramenta: 'read' }, { role: 'tool', content: 'rb', ferramenta: 'read' }, { role: 'system', content: '[NÃO EXECUTADAS] write' }, { role: 'tool', content: 'extra', ferramenta: 'read' });
+        assert(lista.map(m => m.role).join() === 'user,assistant,tool,tool,tool,tool,system' && lista[1].tool_calls.map((t: Msg) => t.function.arguments.path ?? '-').join() === 'a,b,c,-', 'lista de ações: todas as pedidas viram chamadas, na ordem', lista);
+        assert(lista.slice(2, 6).map(m => m.content).join('|') === `ra|rb|${CHAMADA_SEM_RESULTADO}|extra` && new Set(lista.slice(2, 6).map(m => m.tool_call_id)).size === 4, 'cada resultado na sua chamada; a que não rodou diz que não tem resultado', lista.slice(2, 6));
+        const trocada = pede({ action: acao('read', { path: 'a' }) }, { role: 'tool', content: 'x1', ferramenta: 'outra' }, { role: 'tool', content: 'x2', ferramenta: 'outra' });
+        assert(trocada[1].tool_calls.map((t: Msg) => t.function.name).join() === 'read,outra,outra' && trocada.slice(2).map(m => m.content).join('|') === `${CHAMADA_SEM_RESULTADO}|x1|x2`, 'resultado de ferramenta que o JSON não pediu: chamada própria, nunca a de outro', trocada);
+        const semResultado = pede({ action: acao('read', { path: 'a' }) }, { role: 'system', content: 'AVISO' });
+        assert(!semResultado[1].tool_calls && semResultado[1].content.includes('"read"'), 'ação sem resultado nenhum: o texto fica como o modelo escreveu', semResultado[1]);
+        const doisModos = paraMensagensDoOllama([{ role: 'assistant', content: JSON.stringify({ thought: 't', action: acao('read', { path: 'a' }) }), toolCalls: [{ id: 'n1', name: 'read', arguments: { path: 'a' } }] }, { role: 'tool', content: 'r', tool_call_id: 'n1' }]) as Msg[];
+        assert(doisModos[0].content === '' && doisModos[0].tool_calls.length === 1, 'chamada nativa com o mesmo pedido em JSON no texto: só a chamada', doisModos[0]);
+        const comTexto = paraMensagensDoOllama([{ role: 'assistant', content: 'Vou ler o arquivo.', toolCalls: [{ id: 'n1', name: 'read', arguments: {} }] }, { role: 'tool', content: 'r', tool_call_id: 'n1' }]) as Msg[];
+        assert(comTexto[0].content === 'Vou ler o arquivo.', 'texto comum junto da chamada fica', comTexto[0]);
 
         const s = paraMensagensDoOllama([{ role: 'user', content: 'u' }, { role: 'tool', content: 'r1', ferramenta: 'a' }, { role: 'tool', content: 'r2', ferramenta: 'b' }, { role: 'system', content: 'SÍNTESE' }]) as Msg[];
         assert(s.map(m => m.role).join() === 'user,assistant,tool,tool,system' && s[1].tool_calls.length === 2, 'síntese: uma mensagem só com as chamadas, depois os resultados', s);
