@@ -220,3 +220,20 @@ function escapeControlCharsInStrings(text: string, aspasLenientes = false): stri
     }
     return out;
 }
+
+// Strip only real model artifacts: think/reasoning tags that leak into output.
+// Everything else is the LLM's responsibility — don't second-guess its formatting.
+export function sanitizeContent(content: string): string {
+    if (!content) return '';
+    return content
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
+        .replace(/<\/?think>/gi, '')
+        .trim();
+}
+
+/** A mensagem do modelo como o AgentLoop a lê: sem o raciocínio em `<think>`. Quem precisa saber o que ele pediu lê por aqui. */
+export function parseLLMResponse(content: string): ParsedLLMResponse | null {
+    if (!content) return null;
+    return parseProtocolJson(sanitizeContent(content));
+}

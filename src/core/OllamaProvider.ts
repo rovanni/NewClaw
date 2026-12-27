@@ -4,7 +4,7 @@ import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, Str
 import { guessCapabilities, mapOllamaCapabilities } from './modelCapabilityHeuristics';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { assertNotSsrfTarget } from './ssrfGuard';
-import { AcaoDoProtocolo, parseProtocolJson } from '../shared/protocolJson';
+import { AcaoDoProtocolo, parseLLMResponse } from '../shared/protocolJson';
 import { isChunkActive, prazoDoPrimeiroPedaco, TelemetriaAoVivo, VigiaDeSilencio } from './streamVigiado';
 
 const log = createLogger('Providerfactory');
@@ -56,7 +56,7 @@ function parseToolArgs(args: unknown): Record<string, unknown> {
 
 /** As ferramentas que esta mensagem pede em JSON no texto (`thought`/`action`), na ordem; vazio quando ela não pede nenhuma. */
 function acoesNoTexto(content: string): AcaoDoProtocolo[] {
-    const lido = parseProtocolJson(content);
+    const lido = parseLLMResponse(content);
     return lido?.action?.type === 'tool' ? lido.actions ?? [lido.action] : [];
 }
 
