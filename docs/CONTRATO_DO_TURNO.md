@@ -199,11 +199,14 @@ entrega. A outra deve ler o histórico.
 
 - **Corpo:** `{ sessionId, txnId, decision: "approved" | "rejected" }`. O `txnId` vem de `pendingAuth`.
 - **Respostas:**
-  - `200 { success: true, response, attachments }`: o texto que a decisão produziu. A rota espera por ele até 10 min. Se o
-    pedido não está mais aberto, `response` diz isso e nada é executado.
+  - `200 { success: true, response, attachments }`: o texto que a decisão produziu. A rota espera o trabalho aprovado terminar,
+    sem prazo; o cliente também não deve pôr um. A cada 30 s de espera sai um espaço em branco antes do JSON, para a conexão
+    não ser derrubada por ociosidade. Se o pedido não está mais aberto, `response` diz isso e nada é executado.
   - `400`: falta campo ou a decisão é inválida.
   - `503`: agente não inicializado.
-  - `500`: falha.
+  - `500 { success: false, error }`: falha. Se ela acontece depois do primeiro espaço em branco, o status já saiu como `200`:
+    quem lê decide pelo `success` do corpo.
+- Se a conexão cair, o trabalho continua, e a resposta fica no histórico da conversa.
 - Não existe outro caminho para aprovar. Por voz ou por texto livre, não aprova.
 
 ### 6a. (v2) Contexto da conversa — `GET /api/chat/context?sessionId=<conversa>`

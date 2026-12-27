@@ -128,7 +128,7 @@ async function main() {
         }
         assert(!threw, 'sendVoice NÃO lança quando não há pending (fica em espera pra próxima mensagem)');
 
-        const responsePromise = web.waitForResponse('req-b-depois', 'chat-sem-pending', 5000);
+        const responsePromise = web.waitForResponse('req-b-depois', 'chat-sem-pending');
         await web.send({ text: 'próxima mensagem dessa sessão', format: 'plain' }, 'req-b-depois');
         const response = await responsePromise;
         assert(
@@ -159,7 +159,7 @@ async function main() {
         }
         assert(!threw, 'sendDocument NÃO lança quando não há pending (fica em espera pra próxima mensagem)');
 
-        const responsePromise = web.waitForResponse('req-c-depois', 'chat-sem-pending', 5000);
+        const responsePromise = web.waitForResponse('req-c-depois', 'chat-sem-pending');
         await web.send({ text: 'próxima mensagem dessa sessão', format: 'plain' }, 'req-c-depois');
         const response = await responsePromise;
         assert(
