@@ -12,6 +12,9 @@
  * chamada sem o resultado logo depois, ou resultado sem chamada; (c) um aviso do sistema entre os dois se perder; (d) o tamanho do
  * prompt deixar de contar as chamadas; (e) a etapa de entrega deixar uma chamada sem resposta.
  *
+ * (f) Um resultado de ferramenta voltar a ir ao Ollama como mensagem do usuário quando se sabe quem o produziu: o modelo toma por
+ * pedido o que uma página lida diz (medido: 20 de 20 sem a chamada, 2 de 20 com ela).
+ *
  * Execução: npx ts-node src/__tests__/regression/S584_HistoricoDeFerramentasChegaAoModelo.test.ts
  */
 import { OllamaProvider, paraMensagensDoOllama } from '../../core/OllamaProvider';
@@ -174,6 +177,53 @@ async function main(): Promise<void> {
             msgs, [], { model: '' }, new AbortController().signal, { id: 't', steps: [] }, undefined, new Set<string>(), 4, 1, () => undefined);
         const resposta = vistas[1]?.find(m => m.role === 'tool' && m.tool_call_id === 'd1');
         assert(vistas.length === 2 && !!resposta && resposta.content.includes('enviar_por_pombo'), 'o modelo lê que a ferramenta não existe', vistas[1]);
+    }
+
+    console.log('\n=== S584-6 — resultado sem id cuja ferramenta é conhecida: ligado à chamada, nunca como fala do usuário ===');
+    {
+        const json: LLMMessage[] = [
+            { role: 'user', content: 'que horas abre?' }, { role: 'assistant', content: '{"action":{}}' },
+            { role: 'tool', content: 'página', ferramenta: 'web_navigate' }, { role: 'system', content: 'AVISO' }, { role: 'tool', content: 'arquivo', ferramenta: 'read' },
+        ];
+        const j = paraMensagensDoOllama(json) as Msg[];
+        assert(j.map(m => m.role).join() === 'user,assistant,tool,tool,system', 'ação em JSON: os resultados vêm colados na mensagem que pediu', j);
+        assert(j[1].content === '{"action":{}}' && j[1].tool_calls.map((t: Msg) => t.function.name).join() === 'web_navigate,read', 'a mensagem do assistente ganha as duas chamadas e mantém o texto', j[1]);
+        assert(j[2].tool_name === 'web_navigate' && j[3].tool_name === 'read' && j[2].tool_call_id !== j[3].tool_call_id, 'cada resultado com a sua chamada', j.slice(2, 4));
+        assert(!('toolCalls' in json[1]) && !json[2].tool_call_id, 'o histórico do turno não é alterado');
+        assert(j.every(m => !('ferramenta' in m)), 'o campo interno não vai no corpo');
+
+        const s = paraMensagensDoOllama([{ role: 'user', content: 'u' }, { role: 'tool', content: 'r1', ferramenta: 'a' }, { role: 'tool', content: 'r2', ferramenta: 'b' }, { role: 'system', content: 'SÍNTESE' }]) as Msg[];
+        assert(s.map(m => m.role).join() === 'user,assistant,tool,tool,system' && s[1].tool_calls.length === 2, 'síntese: uma mensagem só com as chamadas, depois os resultados', s);
+
+        const outro = paraMensagensDoOllama([{ role: 'assistant', content: 'resposta antiga' }, { role: 'user', content: 'novo pedido' }, { role: 'tool', content: 'r', ferramenta: 'a' }]) as Msg[];
+        assert(!outro[0].tool_calls && outro[2].tool_calls.length === 1, 'a resposta de um pedido anterior não ganha a chamada deste', outro);
+        const nativo = paraMensagensDoOllama([...turno.slice(0, 7), { role: 'tool', content: 'r', ferramenta: 'a' }]) as Msg[];
+        assert(nativo.find(m => m.role === 'assistant')?.tool_calls.length === 3, 'mensagem com chamadas nativas fica como o modelo a fez', nativo);
+
+        const oa = await corpoEnviado(() => new Response('{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+            () => new OpenAIProvider('', 'm', 'http://127.0.0.1:8080/v1', 'local').chat(json));
+        assert(oa.messages.length === 5 && oa.messages.every(m => !('ferramenta' in m)), 'OpenAI: segue como texto declarado, sem o campo interno', oa.messages);
+    }
+
+    console.log('\n=== S584-7 — o AgentLoop diz de qual ferramenta veio cada resultado ===');
+    {
+        const loop = Object.create(AgentLoop.prototype) as Msg;
+        loop.getTurnState = () => ({});
+        loop.textoQueFechaOTurno = () => null;
+        loop.dispatchSingleJsonAction = async (d: Msg) => {
+            msgs.push({ role: 'system', content: 'aviso' }, { role: 'tool', content: `saída de ${d.action.name}` });
+            return { action: 'continueLoop' };
+        };
+        const msgs: LLMMessage[] = [{ role: 'user', content: 'u' }, { role: 'tool', content: 'de antes' }];
+        const acoes = [{ type: 'tool', name: 'list_workspace', input: {} }, { type: 'tool', name: 'read', input: {} }];
+        const args: unknown[] = Array(24).fill(undefined);
+        args[0] = { actions: acoes }; args[7] = new AbortController().signal; args[15] = msgs;
+        await loop.runJsonActionDispatch(...args);
+        assert(msgs.filter(m => m.role === 'tool').map(m => m.ferramenta ?? '-').join() === '-,list_workspace,read', 'ação em JSON: cada resultado novo leva o nome da ferramenta pedida', msgs);
+
+        const sintese = (AgentLoop as unknown as { resultadosParaSintese(t: unknown, m: LLMMessage[], n: number): LLMMessage[] }).resultadosParaSintese(
+            { steps: [{ type: 'tool_call', data: { tool: 'web_search', input: { q: 'x' } } }, { type: 'tool_result', data: { tool: 'web_search', success: true, output: 'achado' } }] }, [], 100_000);
+        assert(sintese.length === 1 && sintese[0].ferramenta === 'web_search' && sintese[0].content.includes('achado'), 'síntese: o resultado leva o nome da ferramenta', sintese);
     }
 
     console.log(`\n${'─'.repeat(60)}`);

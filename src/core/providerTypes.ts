@@ -82,6 +82,8 @@ export interface LLMMessage {
     images?: string[];
     toolCalls?: ToolCall[];
     tool_call_id?: string;
+    /** Num resultado sem `tool_call_id`, a ferramenta que o produziu: ação pedida em JSON no texto, resultados levados à síntese. */
+    ferramenta?: string;
 }
 
 /** Marca de um resultado cuja chamada não está no histórico: vai como texto, declarado como resultado de ferramenta. */

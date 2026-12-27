@@ -54,6 +54,38 @@ function parseToolArgs(args: unknown): Record<string, unknown> {
 }
 
 /**
+ * Resultado sem `tool_call_id` cuja ferramenta é conhecida: ganha a chamada, na mensagem do assistente que a pediu em texto ou,
+ * na síntese, numa mensagem só com as chamadas. Os argumentos não se repetem: já estão no texto dessas mensagens.
+ *
+ * Sem isso o resultado iria como mensagem do usuário, e o modelo toma por pedido o que uma página lida diz. Medido em 27/12/2026
+ * (gemma4 local, página com uma ordem escrita): na ação em JSON obedeceu à página em 20 de 20 sem a chamada e em 2 de 20 com ela.
+ * Só no Ollama: OpenAI, Anthropic e Gemini têm regras próprias para a chamada no histórico (assinatura do raciocínio, lista de
+ * ferramentas obrigatória) que não foram medidas aqui; neles o resultado segue como texto (`historicoDeFerramentas`).
+ */
+function comAChamadaDeCadaResultado(messages: LLMMessage[]): LLMMessage[] {
+    const saida: LLMMessage[] = [];
+    let pedinte: LLMMessage | undefined;
+    messages.forEach((m, i) => {
+        if (m.role === 'tool' && !m.tool_call_id && m.ferramenta) {
+            if (!pedinte) saida.push(pedinte = { role: 'assistant', content: '', toolCalls: [] });
+            const id = `resultado_${i}`;
+            pedinte.toolCalls = [...(pedinte.toolCalls ?? []), { id, name: m.ferramenta, arguments: {} }];
+            saida.push({ ...m, tool_call_id: id });
+            return;
+        }
+        if (m.role === 'user') pedinte = undefined;
+        if (m.role === 'assistant') {
+            const copia = { ...m };
+            pedinte = m.toolCalls?.length ? undefined : copia;
+            saida.push(copia);
+            return;
+        }
+        saida.push(m);
+    });
+    return saida;
+}
+
+/**
  * O histórico no formato do `/api/chat` do Ollama (docs.ollama.com, "Tool calling"; `api/types.go`, `Message`): a mensagem do
  * assistente leva `tool_calls`, com os argumentos em objeto (na OpenAI são texto), e cada resultado leva `tool_name`. O
  * `tool_call_id` liga o resultado à chamada quando a mesma ferramenta foi chamada mais de uma vez (GLM e Qwen ordenam por ele).
@@ -62,7 +94,7 @@ function parseToolArgs(args: unknown): Record<string, unknown> {
  */
 export function paraMensagensDoOllama(messages: LLMMessage[]): Array<Record<string, unknown>> {
     const nomePorId = new Map<string, string>();
-    return historicoDeFerramentas(messages).map(m => {
+    return historicoDeFerramentas(comAChamadaDeCadaResultado(messages)).map(m => {
         for (const tc of m.toolCalls ?? []) nomePorId.set(tc.id, tc.name);
         return {
             role: m.role, content: m.content, images: m.images,

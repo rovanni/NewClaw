@@ -884,6 +884,7 @@ export class AgentLoop {
         if (itens.length === 0) return [];
         return AgentLoop.resultadosQueCabem(itens, disponivel).map((r, i) => ({
             role: 'tool' as const,
+            ...(r.ferramenta ? { ferramenta: r.ferramenta } : {}),
             content: r.ferramenta
                 ? `${cabecalhoDoResultado(i + 1, itens.length, r.ferramenta, r.falhou)}${r.argumentos ? `\nChamada: ${r.argumentos}` : ''}\n${r.resultado}`
                 : r.resultado,
@@ -3373,10 +3374,13 @@ export class AgentLoop {
             if (turnSignal.aborted) { ultimo = { ...ultimo, action: 'continueLoop' }; break; }
             const depois = acoes.slice(i + 1).map(a => a.name ?? '');
             estado.acoesDepoisDesta = depois;
+            const antesDaAcao = loopMessages.length;
             ultimo = await this.dispatchSingleJsonAction(
                 { ...atomicData, action: acoes[i] }, stepCount, channelContext, conversationId, userText, intentDecision, trace, turnSignal, usedToolInputs, blockedKeyCount, editPathCount, toolTypeCallCount, sameToolTracker, groupCallCount, cycleHistory, loopMessages, dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount, MAX_SAME_TOOL_CALLS, MAX_GROUP_CALLS, MAX_CONSECUTIVE_TOOL_FAILURES, move,
             );
             if (ultimo.action === 'earlyReturn') return ultimo;
+            // A ação em JSON não tem id de chamada: o resultado leva o nome da ferramenta que o modelo pediu (S584).
+            for (const m of loopMessages.slice(antesDaAcao)) if (m.role === 'tool' && !m.tool_call_id) m.ferramenta = acoes[i].name;
             ({ dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount } = ultimo);
             if (ultimo.terminalOutput !== undefined) entregasDoLote.push(ultimo.terminalOutput);
             if (ultimo.action === 'breakLoop') {
