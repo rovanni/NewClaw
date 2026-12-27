@@ -342,7 +342,7 @@ async function doPassoAoRecibo(): Promise<void> {
         goalStore.addAttempt(alvo.id, { ...tentativa, alteracoes: ['Atualizou: "Playlist favorita"'], execucoes: ['Comando: troca --lista 12'] } as any);
         goalStore.update(alvo.id, over as any);
         const o = Object.assign(Object.create(GoalOrchestrator.prototype), {
-            goalStore, turnosAtivos: new Map(), complementosAntesDoGoal: new Map(), executionLoop: { estaExecutando: () => rodando },
+            goalStore, turnosAtivos: new Map(), aprovacoesEmAndamento: new Map(), complementosAntesDoGoal: new Map(), executionLoop: { estaExecutando: () => rodando },
         });
         return { o, alvo };
     };

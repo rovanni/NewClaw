@@ -70,7 +70,7 @@ function montar(opcoes: { semObjetivo?: boolean; db?: Database.Database } = {}) 
     }) };
 
     const orq = Object.assign(Object.create(GoalOrchestrator.prototype), {
-        goalStore, agentLoop, turnosAtivos: new Map(), complementosAntesDoGoal: new Map(), pendingClarifications: new Map(),
+        goalStore, agentLoop, turnosAtivos: new Map(), aprovacoesEmAndamento: new Map(), complementosAntesDoGoal: new Map(), pendingClarifications: new Map(),
         executionLoop: { setWorkflowEngine: () => {}, estaExecutando: () => false },
         resumeFromAuth: async () => 'objetivo retomado',
         memory: { getPreferences: () => [] }, recentCompletedGoals: new Map(),

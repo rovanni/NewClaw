@@ -55,7 +55,8 @@ import { comecoEFim, limiteComum } from '../shared/orcamentoDeTexto';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
 import type { WorkflowEngine } from './WorkflowEngine';
-import { MENSAGEM_PEDIDO_FECHADO, soRespondeAoPedido, type ContinuationContext, type WorkflowStepResult, type AuthDecision } from './WorkflowTypes';
+import { sinalDoTurno } from '../shared/turnCancellation';
+import { mensagemDaAcaoCancelada, MENSAGEM_PEDIDO_FECHADO, soRespondeAoPedido, type ContinuationContext, type WorkflowStepResult, type AuthDecision } from './WorkflowTypes';
 
 import {
     ToolResult, ToolExecutor, LoopMetrics, ChannelContext,
@@ -741,10 +742,19 @@ export class AgentLoop {
         const alteracoesAntes = ctx.alteracoesAntes ?? [];
         const recibo = [...alteracoesAntes, ...(result.alteracao ? [result.alteracao] : [])];
         const comRecibo = (texto: string) => AgentLoop.comAlteracoes(texto, recibo);
+        // Cancelado: não há resposta a escrever, só o fato e o que a ação fez antes de parar.
+        const cancelado = (): boolean => sinalDoTurno()?.aborted === true;
+        const encerradoPeloCancelamento = () => {
+            log.info(`[WF] cancelado pelo usuário conv=${conversationId} decision=${result.decision} success=${result.success}`);
+            return isApproved
+                ? AgentLoop.reciboDoObjetivo(mensagemDaAcaoCancelada(result.success), [{ alteracoes: recibo, execucoes: result.acao?.execucao ? [result.acao.execucao] : [] }], true, 'no pedido anterior')
+                : comRecibo('❌ Ação cancelada.');
+        };
 
         log.info(`[WF] resume conv=${conversationId} decision=${result.decision} success=${result.success} workflow=${ctx.workflow}`);
         // Limpa o safety net legado — o WorkflowEngine já resolveu, authManager não deve disparar
         this.authManager.removePending(conversationId);
+        if (cancelado()) return encerradoPeloCancelamento();
 
         const systemInstruction = isApproved
             ? result.success
@@ -841,10 +851,12 @@ export class AgentLoop {
             const response = await this.callLLMWithFallback(
                 messages, [], profile, new AbortController().signal, 'workflow-synthesis'
             );
+            if (cancelado()) return encerradoPeloCancelamento();
             const text = extractFinalText(response, null);
             log.info(`[WF] synthesis done conv=${conversationId} chars=${text.length}`);
             return comRecibo(text || `${desfecho}\n\n⚠️ Sem resposta do modelo.`);
         } catch (err) {
+            if (cancelado()) return encerradoPeloCancelamento();
             log.error('[WF] resumeFromWorkflow LLM error:', err);
             return comRecibo(`${desfecho}\n\n⚠️ Erro ao gerar resposta.`);
         }

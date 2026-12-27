@@ -950,7 +950,7 @@ export class AgentController {
             const sid = composeSessionKey(sessionKey);
 
             registrarDiaDeUso();   // ADR-061: responder a um pedido de aprovação também é usar o NewClaw
-            await this.sessionManager.withMutex(sid, () => executarNaConversa(sid, async () => {
+            await this.sessionManager.withMutex(sid, () => this.goalOrchestrator.executarAprovacao(sid, async () => {
                 const executar = () => this.workflowEngine.resume(txnId, decision, (name) => ToolRegistry.get(name));
                 // ADR-061: o resultado da ação aprovada é do objetivo que a pediu, e a limpeza não o apaga enquanto ele estiver vivo.
                 const dono = this.goalOrchestrator.getGoalStore().getByTxnId(txnId)?.id;

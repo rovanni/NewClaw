@@ -15,6 +15,7 @@ import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import { mascararSegredos } from '../shared/segredos';
 import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { podeMudarOAmbiente } from './exec_command';
+import { sinalDoTurno } from '../shared/turnCancellation';
 
 const log = createLogger('SshExecTool');
 
@@ -36,6 +37,7 @@ function saidaParaOAgente(bruta: string, interrompida = false): { output: string
 function fatoDaInterrupcao(error: ExecFileException, timeout: number, chegouSaida: boolean): string | undefined {
     const resto = 'a saída abaixo é só o que chegou até ali, e o comando pode continuar rodando no servidor.]';
     if (error.code as unknown === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return `[interrompido pelo NewClaw: a saída passou de ${MAX_SAIDA_BYTES} bytes e a conexão foi encerrada; ${resto}`;
+    if (error.code as unknown === 'ABORT_ERR') return `[interrompido pelo NewClaw: o usuário cancelou o pedido ("Parar") e a conexão foi encerrada; ${resto}`;
     if (error.killed) return `[interrompido pelo NewClaw: o comando remoto passou do limite de ${timeout} ms (parâmetro "timeout" do ssh_exec) e a conexão foi encerrada; ${resto}`;
     if (error.signal) return `[a conexão foi encerrada pelo sinal ${error.signal}; ${resto}`;
     // 255 é do próprio ssh, mas um comando remoto também pode sair com ele: com saída recebida, só se afirma o que se sabe.
@@ -125,7 +127,7 @@ export class SshExecTool implements ToolExecutor {
 
         try {
             const output = await new Promise<string>((resolve, reject) => {
-                execFile('ssh', sshArgs, { timeout, windowsHide: true, maxBuffer: MAX_SAIDA_BYTES }, (error, stdout, stderr) => {
+                execFile('ssh', sshArgs, { timeout, windowsHide: true, maxBuffer: MAX_SAIDA_BYTES, signal: sinalDoTurno() }, (error, stdout, stderr) => {
                     const combined = (stdout ? stdout.toString() : '') + (stderr ? stderr.toString() : '');
                     if (error) {
                         // Sprint 0.10 (achado L31): exit code ≠ 0 é sempre falha, mesmo com
