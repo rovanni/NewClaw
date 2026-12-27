@@ -6100,7 +6100,9 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                             // O arquivo que a pessoa enviou chega logo antes do objetivo, às vezes dentro da tolerância acima: sem isto,
                             // o vídeo a cortar era "achado" como resultado e devolvido a ela. Editado depois, volta a contar.
                             if (recebidos.has(entry.name) && alteradoEm <= goalCreatedAt) continue;
-                            if (alteradoEm >= cutoff) {
+                            // O workspace pode ficar dentro de /tmp (comum no Linux): a segunda varredura passa por ele de novo, e o mesmo
+                            // arquivo, achado duas vezes, era enviado duas vezes.
+                            if (alteradoEm >= cutoff && !found.includes(fullPath)) {
                                 found.push(fullPath);
                             }
                         } catch { /* arquivo desapareceu — ignorar */ }
@@ -6109,8 +6111,8 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
             } catch { /* diretório inacessível — ignorar */ }
         };
 
-        scan(workspaceDir, 0);
-        if (found.length < 5) scan('/tmp', 0);
+        scan(path.resolve(workspaceDir), 0);
+        if (found.length < 5) scan(path.resolve('/tmp'), 0);
         return found;
     }
 
