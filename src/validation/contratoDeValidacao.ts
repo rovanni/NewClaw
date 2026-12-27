@@ -65,9 +65,9 @@ export interface VereditoPadrao {
     itens: ItemJulgado[];
     confianca?: number;
     motivo?: string;
-    /** Observação opcional do modelo; quando incluída, deve explicar especificamente a lacuna. Só observabilidade. */
+    /** Observação opcional do modelo: a informação que faltou para decidir. Só observabilidade; ausente quando ele a deixou vazia. */
     faltou?: string;
-    /** Observação opcional do modelo; quando incluída, deve explicar especificamente a dificuldade. Só observabilidade. */
+    /** Observação opcional do modelo: outro problema que dificultou a decisão. Só observabilidade; ausente quando ele a deixou vazia. */
     dificuldade?: string;
     /** Por que o motor não chegou a um veredito do modelo (entrada ausente, orçamento, falha). */
     naoAvaliavelPorque?: string;
@@ -303,8 +303,7 @@ export function extrairObjetoDoVeredito(texto: string): Record<string, unknown> 
 }
 
 /**
- * Lê a saída do modelo. Estrutural: valida forma, tipos, valores permitidos e descrições não vazias nos relatos opcionais;
- * não interpreta semanticamente o texto desses relatos.
+ * Lê a saída do modelo. Estrutural: valida forma, tipos e valores permitidos do que decide; o texto não é interpretado.
  * Devolve null quando a forma não confere (o motor trata como não avaliável; uma saída malformada nunca é "consertada").
  */
 export function lerSaidaDoModelo(
@@ -336,8 +335,12 @@ export function lerSaidaDoModelo(
         if (!x || typeof x !== 'object') return null;
         const o = x as Record<string, unknown>;
         const item = typeof o.item === 'string' ? o.item.trim() : '';
-        const confere = typeof o.confere === 'string' ? o.confere.trim().toLowerCase() : '';
-        if (!item || !CONFERE.has(confere)) return null;
+        // "não" é o "nao" do contrato, escrito com acento.
+        const confere = typeof o.confere === 'string' ? textoDoCampo(o.confere) : '';
+        if (!item || !CONFERE.has(confere)) {
+            diagnostico && (diagnostico.motivo = !item ? 'item sem o texto em "item"' : 'item com "confere" fora de sim | nao | sem_evidencia');
+            return null;
+        }
         itens.push({
             item,
             confere: confere as ItemJulgado['confere'],
@@ -347,27 +350,15 @@ export function lerSaidaDoModelo(
     }
     const estado = typeof bruto.estado === 'string' ? bruto.estado.trim().toLowerCase() : '';
     const texto = (v: unknown, max = 500): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
-    const observacao = (campo: 'faltou' | 'dificuldade'): string | undefined | null => {
-        if (!Object.prototype.hasOwnProperty.call(bruto, campo)) return undefined;
-        const valor = bruto[campo];
-        if (typeof valor !== 'string' || !valor.trim()) {
-            diagnostico && (diagnostico.motivo = `campo "${campo}" foi incluído sem uma descrição; descreva o que faltou ou aconteceu`);
-            return null;
-        }
-        return valor.trim().slice(0, 500);
-    };
-    const faltou = observacao('faltou');
-    if (faltou === null) return null;
-    const dificuldade = observacao('dificuldade');
-    if (dificuldade === null) return null;
     const conf = typeof bruto.confianca === 'number' && bruto.confianca >= 0 && bruto.confianca <= 1 ? bruto.confianca : undefined;
     return {
         itens,
         estadoDoModelo: ESTADOS.has(estado) ? estado as 'aprovado' | 'reprovado' : undefined,
         confianca: conf,
         motivo: texto(bruto.motivo, 1000),
-        faltou,
-        dificuldade,
+        // Relato opcional, só para observação: vazio, nulo ou de outro tipo é o mesmo que omitido. Nunca descarta o veredito (S581).
+        faltou: texto(bruto.faltou),
+        dificuldade: texto(bruto.dificuldade),
         extras: nomesExtras.length
             ? Object.fromEntries(nomesExtras.map(n => [n, texto(bruto[n], 2000)]).filter(([, v]) => v !== undefined)) as Record<string, string>
             : undefined,

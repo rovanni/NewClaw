@@ -845,22 +845,6 @@ OU
             const detectedRisks: string[] = Array.isArray(parsed.risks) && parsed.risks.length > 0 ? parsed.risks : riscosDoJuiz;
             if (sink) sink.detectedRisks = detectedRisks.length;
 
-            const relatoInvalido = (['faltou', 'dificuldade'] as const).find(campo =>
-                Object.prototype.hasOwnProperty.call(parsed, campo) && (typeof parsed[campo] !== 'string' || !parsed[campo].trim()),
-            );
-            if (relatoInvalido) {
-                const motivo = `Saída do revisor inválida: o campo "${relatoInvalido}" foi incluído sem descrição do problema.`;
-                if (sink) { sink.outcome = 'invalid_observation'; sink.rejectionReason = motivo; }
-                const temPlanoProposto = Array.isArray(parsed.plan) && parsed.plan.length > 0;
-                return {
-                    risks: [...detectedRisks, motivo],
-                    adjustedPlan: plan,
-                    planAdjusted: false,
-                    planRejected: temPlanoProposto || undefined,
-                    rejectionReason: temPlanoProposto ? motivo : undefined,
-                };
-            }
-
             if (!parsed.plan || !Array.isArray(parsed.plan) || parsed.plan.length === 0) {
                 if (sink) sink.outcome = 'confirmed';
                 return { risks: detectedRisks, adjustedPlan: plan, planAdjusted: false };
