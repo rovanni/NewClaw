@@ -66,7 +66,7 @@ import { mascararSegredos, ocultarCredenciais } from '../shared/segredos';
 import { computeToolInputKey } from '../shared/computeToolInputKey';
 import { mudaArquivos, podeMudarOAmbiente } from '../tools/exec_command';
 import { resolveInstallCommand } from './planning/resolveInstallCommand';
-import { inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
+import { arquivosRecebidos, inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
 import { MIN_DELIVERABLE_SIZE, resolveArtifactPathFromEvidence } from './planning/artifactContract';
 import { GOAL_LIMITS } from './GoalLimits';
 import { AcaoJaExecutada, avisoDoTrecho, comFimDoComando, fimDoComando, ChannelContext, ContextAwareTool, GroundingBlock, ProviderFailure } from './agentLoopTypes';
@@ -112,6 +112,8 @@ const ATTEMPT_OUTPUT_EVIDENCE_LIMIT = 300;
 const ATTEMPT_OUTPUT_DELIVERABLE_LIMIT = 8000;
 /** Orçamento (caracteres) dos resultados de ferramentas que o juiz de conclusão recebe: deixa folga para o resto do prompt (teto do motor: 60 mil). */
 const ORCAMENTO_RESULTADOS_PARA_O_JUIZ = 30_000;
+/** Um arquivo alterado até este tanto antes do objetivo ainda conta como feito por ele: o relógio do disco arredonda. */
+const TOLERANCIA_DO_RELOGIO_DO_DISCO_MS = 2_000;
 /** Orçamento (caracteres) do que outras etapas obtiveram, para o juiz de uma etapa que respondeu sem chamar nada. */
 const ORCAMENTO_OBTIDO_ANTES = 6_000;
 /** Orçamento (caracteres) do conteúdo dos artefatos em disco que o juiz de conclusão recebe, divididos entre eles. */
@@ -2164,7 +2166,7 @@ export class GoalExecutionLoop {
         if (!goal.strategiesTried.includes('deliverable_check_done')) {
             const expectedExts = inferExpectedExtensions(goal.userIntent);
             if (expectedExts.length > 0) {
-                const foundFiles = await this.checkDeliverables(expectedExts, goal.createdAt);
+                const foundFiles = await this.checkDeliverables(expectedExts, goal.createdAt, arquivosRecebidos(goal.userIntent));
                 // Fix #2: ignora arquivos já enviados nesta sessão de execução do goal
                 // Fix S1: ignora arquivos menores que MIN_DELIVERABLE_SIZE — stubs/placeholders
                 // não devem ser enviados ao usuário nem consumir replanBudget com sends inúteis.
@@ -5225,7 +5227,7 @@ export class GoalExecutionLoop {
                             if (
                                 hasProducerAttempt &&
                                 typeof goal.createdAt === 'number' &&
-                                st.mtimeMs < goal.createdAt - 2000
+                                st.mtimeMs < goal.createdAt - TOLERANCIA_DO_RELOGIO_DO_DISCO_MS
                             ) {
                                 staleAfterProducer = true;
                                 return false;
@@ -6073,14 +6075,15 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
      * goalCreatedAt garante que arquivos pré-existentes no workspace não sejam
      * enviados como entregáveis do goal atual (ex: imagens promocionais do sistema).
      */
-    private async checkDeliverables(extensions: string[], goalCreatedAt: number): Promise<string[]> {
+    private async checkDeliverables(extensions: string[], goalCreatedAt: number, recebidos: ReadonlySet<string>): Promise<string[]> {
         // S9: scan nativo Node.js em vez de exec_command + find.
         // Motivo: exec_command pode estar indisponível e, quando disponível, retorna caminhos
         // relativos ao CWD do shell (diferente do CWD do Node.js) — fs.statSync falha com ENOENT
         // e todos os arquivos aparecem como < 200B mesmo tendo 8KB+ de conteúdo real.
         const workspaceDir = process.env.WORKSPACE_DIR || path.join(process.cwd(), 'workspace');
-        // 1 min de buffer para clock skew / arquivos iniciados antes do timestamp do goal
-        const cutoff = goalCreatedAt - 60_000;
+        // A tolerância da outra conferência de arquivo do laço (`hasProducerAttempt`): cobre a precisão do relógio do disco. Era
+        // 1 min, e alcançava o vídeo mandado sem legenda numa mensagem e pedido na seguinte ("corte os 10 primeiros segundos").
+        const cutoff = goalCreatedAt - TOLERANCIA_DO_RELOGIO_DO_DISCO_MS;
         const found: string[] = [];
 
         const scan = (dir: string, depth: number) => {
@@ -6093,7 +6096,13 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                         scan(fullPath, depth + 1);
                     } else if (extensions.some(ext => entry.name.endsWith(ext))) {
                         try {
-                            if (fs.statSync(fullPath).mtimeMs >= cutoff) {
+                            const alteradoEm = fs.statSync(fullPath).mtimeMs;
+                            // O arquivo que a pessoa enviou chega logo antes do objetivo, às vezes dentro da tolerância acima: sem isto,
+                            // o vídeo a cortar era "achado" como resultado e devolvido a ela. Editado depois, volta a contar.
+                            if (recebidos.has(entry.name) && alteradoEm <= goalCreatedAt) continue;
+                            // O workspace pode ficar dentro de /tmp (comum no Linux): a segunda varredura passa por ele de novo, e o mesmo
+                            // arquivo, achado duas vezes, era enviado duas vezes.
+                            if (alteradoEm >= cutoff && !found.includes(fullPath)) {
                                 found.push(fullPath);
                             }
                         } catch { /* arquivo desapareceu — ignorar */ }
@@ -6102,8 +6111,8 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
             } catch { /* diretório inacessível — ignorar */ }
         };
 
-        scan(workspaceDir, 0);
-        if (found.length < 5) scan('/tmp', 0);
+        scan(path.resolve(workspaceDir), 0);
+        if (found.length < 5) scan(path.resolve('/tmp'), 0);
         return found;
     }
 

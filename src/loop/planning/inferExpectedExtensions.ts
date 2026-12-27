@@ -73,6 +73,11 @@ export function inferExpectedExtensions(userIntent: string): string[] {
     return exts;
 }
 
+/** Nomes, no workspace, dos arquivos que a pessoa enviou com o pedido, lidos dos fatos que a ingestão escreve (`agentMediaHandlers`). */
+export function arquivosRecebidos(userIntent: string): Set<string> {
+    return new Set([...userIntent.matchAll(/\(salvo em workspace\/([^()[\]]+)\)\]|\[IMAGEM RECEBIDA: ([^()[\]]+)\]/g)].map(m => m[1] ?? m[2]));
+}
+
 /**
  * Verifica se um arquivo já entregue/pronto-para-entrega corresponde ao tipo de arquivo que o
  * pedido original do usuário esperava. Extraída de `GoalExecutionLoop.checkClaimsAgainstEvidence`

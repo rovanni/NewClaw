@@ -25,6 +25,7 @@ import {
     MODALIDADE_FALA,
     pedidoFalado,
     ErroDeEnvio,
+    DownloadRecusado,
 } from './ChannelAdapter';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
@@ -904,7 +905,7 @@ export class MessageBus {
     /** Baixar arquivo por fileId no canal especificado */
     async downloadFile(channel: ChannelType, fileId: string): Promise<Buffer> {
         const adapter = this.adapters.get(channel);
-        if (!adapter?.downloadFile) throw new Error(`Adapter "${channel}" does not support downloadFile`);
+        if (!adapter?.downloadFile) throw new DownloadRecusado(`O conteúdo do arquivo não chegou pelo canal ${channel}.`);
         return adapter.downloadFile(fileId);
     }
 

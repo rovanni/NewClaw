@@ -36,7 +36,7 @@ const { MessageBus } = require('../../channels/MessageBus') as typeof import('..
 const { TelegramAdapter } = require('../../channels/TelegramAdapter') as typeof import('../../channels/TelegramAdapter');
 const { DiscordAdapter } = require('../../channels/DiscordAdapter') as typeof import('../../channels/DiscordAdapter');
 const { SignalAdapter } = require('../../channels/SignalAdapter') as typeof import('../../channels/SignalAdapter');
-const { transcribeAttachment, handleAudioFileAttachment, handleDocumentAttachment } =
+const { transcribeAttachment, handleMediaFileAttachment, handleDocumentAttachment } =
     require('../../core/agentMediaHandlers') as typeof import('../../core/agentMediaHandlers');
 const { inferExpectedExtensions, isExpectedDeliverableFile } =
     require('../../loop/planning/inferExpectedExtensions') as typeof import('../../loop/planning/inferExpectedExtensions');
@@ -62,7 +62,7 @@ function montar(bytes: Record<string, Buffer>) {
         { recordUserMessage: async () => 1, buildContext: async () => ({ messages: [] }), recordAssistantMessage: async () => 2 } as any,
     );
     bus.registerMediaHandler('voice', async (m, a) => transcribeAttachment(m, a, bus, RAIZ));
-    bus.registerMediaHandler('audio', async (m, a) => handleAudioFileAttachment(m, a, bus, RAIZ));
+    bus.registerMediaHandler('audio', async (m, a) => handleMediaFileAttachment(m, a, bus, RAIZ));
     bus.registerMediaHandler('document', async (m, a) => handleDocumentAttachment(m, a, bus));
 
     const tg = new TelegramAdapter({ enabled: false, botToken: '000000:teste', allowedUserIds: ['7'] });
@@ -209,7 +209,7 @@ async function main(): Promise<void> {
     console.log('\n=== S573-9 — o AgentController liga o arquivo de áudio ao handler que salva ===');
     {
         const src = fs.readFileSync(path.join(__dirname, '../../core/AgentController.ts'), 'utf-8');
-        assert(/registerMediaHandler\('audio', async \(msg, attachment\) =>\s*handleAudioFileAttachment\(/.test(src), "'audio' → handleAudioFileAttachment");
+        assert(/registerMediaHandler\('audio', async \(msg, attachment\) =>\s*handleMediaFileAttachment\(/.test(src), "'audio' → handleMediaFileAttachment");
         assert(/registerMediaHandler\('voice', async \(msg, attachment\) =>\s*transcribeAttachment\(/.test(src), "'voice' → transcribeAttachment");
     }
 
