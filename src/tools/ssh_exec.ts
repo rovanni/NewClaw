@@ -13,6 +13,8 @@ import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import { mascararSegredos } from '../shared/segredos';
+import { linhaDaExecucao } from '../shared/argumentosDaChamada';
+import { podeMudarOAmbiente } from './exec_command';
 
 const log = createLogger('SshExecTool');
 
@@ -115,6 +117,10 @@ export class SshExecTool implements ToolExecutor {
             command,
         ];
 
+        // ADR-028: para o recibo do objetivo. Só leitura não muda nada.
+        const execucao = (fimDele: string): Pick<ToolResult, 'execucao'> =>
+            podeMudarOAmbiente(this.name, args) ? { execucao: linhaDaExecucao(`Comando em ${hostAlias}`, command, fimDele) } : {};
+
         log.info(`[SSH] Executing on ${sshTarget}: ${command.slice(0, 80)}${command.length > 80 ? '...' : ''}`);
 
         try {
@@ -147,7 +153,7 @@ export class SshExecTool implements ToolExecutor {
                 });
             });
 
-            return { success: true, ...saidaParaOAgente(output.trim()), exitCode: 0 };
+            return { success: true, ...saidaParaOAgente(output.trim()), exitCode: 0, ...execucao('') };
         } catch (error) {
             const e = error as NodeJS.ErrnoException & { combinedOutput?: string; interrompida?: true; motivoDaConexao?: string };
             const msg = errorMessage(error) || String(error);
@@ -182,7 +188,10 @@ export class SshExecTool implements ToolExecutor {
             // sucesso silencioso (Sprint 0.10, achado L31).
             if (e.combinedOutput) {
                 const saida = saidaParaOAgente(e.combinedOutput, e.interrompida);
-                return { success: false, ...saida, error: saida.output };
+                // Com código do próprio ssh (255) e sem saída, a conexão não chegou a abrir: nada rodou lá.
+                const codigo = (error as ExecFileException).code;
+                const rodou = e.interrompida || (typeof codigo === 'number' && e.motivoDaConexao === undefined);
+                return { success: false, ...saida, error: saida.output, ...(rodou ? execucao(e.interrompida ? 'interrompido antes do fim' : `terminou com código ${codigo}`) : {}) };
             }
 
             return { success: false, output: '', error: `SSH to ${sshTarget} failed: ${msg}` };

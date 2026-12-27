@@ -19,6 +19,7 @@ import { amostradorDaPlataforma, AmostraDeAtividade } from './atividadeDoProcess
 import { sinalDoTurno, aguardarComandos } from '../shared/turnCancellation';
 import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import { mascararSegredos } from '../shared/segredos';
+import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { registroDeProcessos, ProcessoRegistrado } from './registroDeProcessos';
 import { fatosDoAmbiente, shellsDisponiveis, decodificarSaidaDoConsole, type ShellDeclaravel } from '../shared/ambienteDeExecucao';
 
@@ -1089,6 +1090,14 @@ export class ExecCommandTool implements ToolExecutor {
         }
         })();
 
+        // ADR-028: para o recibo do objetivo. Sem PID o processo nem começou; só leitura não muda nada.
+        const comExecucao = (res: ToolResult): ToolResult => {
+            if (acesso?.pid === undefined || !podeMudarOAmbiente('exec_command', args)) return res;
+            const fimDele = res.processoEmAndamento !== undefined ? 'foi para segundo plano' : res.success ? ''
+                : res.exitCode !== undefined ? `terminou com código ${res.exitCode}` : 'interrompido antes do fim';
+            return { ...res, execucao: linhaDaExecucao('Comando', String(args.command ?? ''), fimDele) };
+        };
+
         // ADR-025: o comando fica no registro (o resultado de quem terminou continua disponível para "acompanhar").
         const reg = acesso
             ? registroDeProcessos.registrar({ comando: command, inicio: t0, pid: acesso.pid, saida: acesso.saida, ultimoSinal: acesso.ultimoSinal, fim, encerrar: acesso.encerrar })
@@ -1098,17 +1107,17 @@ export class ExecCommandTool implements ToolExecutor {
             let relogioDaEspera: NodeJS.Timeout | undefined;
             const aTempo = await Promise.race([fim, new Promise<null>(r => { relogioDaEspera = setTimeout(() => r(null), espera); })]);
             if (relogioDaEspera) clearTimeout(relogioDaEspera);
-            if (aTempo) { registroDeProcessos.remover(reg.numero); return aTempo; }
+            if (aTempo) { registroDeProcessos.remover(reg.numero); return comExecucao(aTempo); }
             emSegundoPlano = true;
             log.info(`[EXEC-SEGUNDO-PLANO] nº ${reg.numero} segue rodando após ${Math.round(espera / 1000)} s — pid=${reg.pid} comando="${command.slice(0, 120)}"`);
-            return estadoDoProcesso(reg, 'segue rodando em segundo plano');
+            return comExecucao(estadoDoProcesso(reg, 'segue rodando em segundo plano'));
         }
         const r = await fim;
         if (reg) registroDeProcessos.remover(reg.numero);
         if (reg && !segundoPlanoLigado() && Date.now() - t0 > espera) {
             log.info(`[EXEC-SEGUNDO-PLANO-SOMBRA] este comando TERIA ido para segundo plano após ${Math.round(espera / 1000)} s (rodou ${Math.round((Date.now() - t0) / 1000)} s; EXEC_EM_SEGUNDO_PLANO desligado)`);
         }
-        return r;
+        return comExecucao(r);
     }
 }
 

@@ -145,11 +145,11 @@ async function main(): Promise<void> {
     {
         const c = montar({ semObjetivo: true });
         const outra = c.engine.createTransaction('outra', FERRAMENTA, {}, CONTEXTO);
-        assert(c.orq.cancelarTurno('telegram', USUARIO).pedidos === 1 && noPainel(c) === 0, 'o pedido da conversa é cancelado');
+        const doPedido = c.orq.cancelarTurno('telegram', USUARIO);
+        assert(doPedido.pedidos === 1 && doPedido.mensagem === '⏹ Operação cancelada.' && noPainel(c) === 0, 'o pedido da conversa é cancelado, e o /cancelar conta isso', doPedido);
         assert(await c.clicar() === MENSAGEM_PEDIDO_FECHADO && executadas === 0, 'o botão antigo não executa');
         assert(c.engine.getPendingByConversation('outra')[0]?.id === outra.id, 'o pedido de outra conversa continua valendo');
         assert(c.orq.cancelarTurno('telegram', USUARIO).pedidos === 0, 'sem pedido, nada a cancelar');
-        assert(/cancelado\.pedidos \? '⏹ Operação cancelada/.test(fs.readFileSync(path.join(process.cwd(), 'src/core/agentControllerCommands.ts'), 'utf8')), 'o /cancelar conta o pedido cancelado');
     }
 
     console.log('\n=== S565-4 — prazo: 30 minutos, conferidos no próprio pedido ===');
@@ -234,8 +234,11 @@ async function main(): Promise<void> {
         await c.clicar();
         assert(await c.clicar() === MENSAGEM_PEDIDO_FECHADO && executadas === 1, 'o segundo clique, depois de pronto, não repete', executadas);
         c = montar();
-        durante = () => { c.orq.cancelarTurno('telegram', USUARIO); };
+        let doCancelar = '';
+        durante = () => { doCancelar = c.orq.cancelarTurno('telegram', USUARIO).mensagem; };
         await c.clicar();
+        assert(doCancelar === MENSAGEM_TAREFA_CANCELADA, 'cancelar com a ação aprovada rodando: a resposta diz que ela pode ir até o fim', doCancelar);
+        assert(c.orq.cancelarTurno('telegram', USUARIO).mensagem === '⏹ Nada em andamento para cancelar.', 'depois que ela termina: nada em andamento');
         assert(await c.clicar() === MENSAGEM_PEDIDO_FECHADO && executadas === 1, 'cancelar durante a ação não reabre o pedido', executadas);
 
         // A resposta escrita chega enquanto a ação aprovada pelo botão ainda roda.

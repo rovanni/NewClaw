@@ -304,6 +304,14 @@ export function alteracoesFromTrace(steps: Array<{ type: string; data?: Record<s
         .map(s => s.data!.alteracao as string);
 }
 
+/** O que um passo fez, para o recibo do objetivo (ADR-028). */
+type FeitoNoPasso = Pick<GoalAttempt, 'alteracoes' | 'execucoes'>;
+
+/** ADR-028 — o que rodou num sub-turno e pode ter mudado algo (`ToolResult.execucao` no rastro), tenha dado certo ou não. */
+export function execucoesFromTrace(steps: Array<{ type: string; data?: Record<string, any> }>): string[] {
+    return steps.filter(s => s.type === 'tool_result' && typeof s.data?.execucao === 'string').map(s => s.data!.execucao as string);
+}
+
 /**
  * O que este objetivo usou e não pode passar a outra conversa, inclusive nas ações de dentro das etapas do agente. O rastro
  * delas some quando o processo reinicia; a chave de cada chamada, com a marca do que foi digitado, fica gravada na tentativa.
@@ -765,6 +773,7 @@ export class GoalExecutionLoop {
                 result: 'failure',
                 error: falhaDaAcaoAprovada.error,
                 ...(acaoAprovada?.resultado ? { resultado: acaoAprovada.resultado } : {}),
+                ...(acaoAprovada?.execucao ? { execucoes: [acaoAprovada.execucao] } : {}),
                 durationMs: 0,
                 executedAt: Date.now(),
                 planGeneration: goal.planGeneration ?? 0,
@@ -824,6 +833,7 @@ export class GoalExecutionLoop {
                 acaoAprovada: true,
                 ...(acaoAprovada.pedidoId ? { pedidoId: acaoAprovada.pedidoId } : {}),
                 ...(authStepAlteracao ? { alteracoes: [authStepAlteracao] } : {}),
+                ...(acaoAprovada.execucao ? { execucoes: [acaoAprovada.execucao] } : {}),
             });
             log.info(`[GoalLoop] [ACAO-APROVADA] goal=${goal.id} step=${blockedStep.id} tool=${acaoAprovada.tool} outputLen=${authStepOutput.length} — a etapa do agente roda de novo com o resultado`);
         } else if (blockedStep) {
@@ -2944,7 +2954,7 @@ export class GoalExecutionLoop {
                 agentloopSubToolHistory: agentloopResult.agentloopSubToolHistory,
                 agentloopSubToolFailures: agentloopResult.agentloopSubToolFailures,
                 agentloopSubToolWrites: agentloopResult.agentloopSubToolWrites,
-                agentloopAlteracoes: agentloopResult.agentloopAlteracoes,
+                agentloopFeito: agentloopResult.agentloopFeito,
                 deferredSendArgs,
                 deferredAudioArgs: deferredAudioArgsRef.current,
             });
@@ -2955,11 +2965,21 @@ export class GoalExecutionLoop {
                 error: errorMsg,
                 toolName: step.toolName ?? 'unknown',
                 args: step.toolArgs ?? {},
+                // O turno do agente que parou com erro já pode ter rodado alguma coisa.
+                ...(step.toolName ? {} : { feito: this.feitoNoPasso(goal, startMs) }),
             });
             const cycleResult = this.evaluator.evaluate(goal, step, { success: false, output: '', error: errorMsg });
             log.warn(`[GoalStep] goal=${goal.id} step=${step.id} tool=${step.toolName ?? 'unknown'} EXCEPTION durationMs=${Date.now() - startMs} error="${errorMsg.slice(0, 100)}"`);
             return cycleResult;
         }
+    }
+
+    /** O que o turno do agente DESTE passo fez. O rastro mais recente da conversa pode ser o do passo anterior: vale o que começou nele. */
+    private feitoNoPasso(goal: Goal, startMs: number): FeitoNoPasso {
+        const passos = traceManager.getRecentTraces(10).find(t => t.sessionId === goal.conversationId && t.startTime >= startMs)?.steps ?? [];
+        const alteracoes = alteracoesFromTrace(passos);
+        const execucoes = execucoesFromTrace(passos);
+        return { ...(alteracoes.length ? { alteracoes } : {}), ...(execucoes.length ? { execucoes } : {}) };
     }
 
     /**
@@ -2978,7 +2998,7 @@ export class GoalExecutionLoop {
         step: PlanStep,
         cycle: number,
         startMs: number,
-        opts: { output?: string; error?: string; toolName?: string; args?: Record<string, unknown>; alteracoes?: string[]; subToolWrites?: string[]; subToolHistory?: SubToolExecution[] },
+        opts: { output?: string; error?: string; toolName?: string; args?: Record<string, unknown>; feito?: FeitoNoPasso; subToolWrites?: string[]; subToolHistory?: SubToolExecution[] },
     ): void {
         this.goalStore.addAttempt(goal.id, {
             id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -2993,7 +3013,7 @@ export class GoalExecutionLoop {
             cycle,
             planGeneration: goal.planGeneration ?? 0,
             // ADR-028: passo que falhou (ou teve a resposta bloqueada) pode ter mudado dados antes — continua contado.
-            ...(opts.alteracoes?.length ? { alteracoes: opts.alteracoes } : {}),
+            ...opts.feito,
             ...(opts.subToolWrites?.length ? { subToolWrites: opts.subToolWrites } : {}),
             ...(opts.subToolHistory?.length ? { subToolHistory: opts.subToolHistory } : {}),
         });
@@ -3022,14 +3042,14 @@ export class GoalExecutionLoop {
         cycle: number,
         startMs: number,
         block: GroundingBlock,
-        alteracoes?: string[],
+        feito?: FeitoNoPasso,
     ): CycleResult {
         const MARKER = ' [VERIFICAÇÃO —';
         const description = step.description ?? '';
         const alreadyHinted = description.includes(MARKER);
         const cleanDesc = description.split(MARKER)[0].split(' [ATENÇÃO —')[0];
 
-        this.recordFailedAttempt(goal, step, cycle, startMs, { error: `grounding_blocked:${block.state}`, alteracoes });
+        this.recordFailedAttempt(goal, step, cycle, startMs, { error: `grounding_blocked:${block.state}`, feito });
 
         // Correção dirigida (14/10/2026): com o trecho da fonte que o juiz citou, o retry sabe o valor certo — não só o que estava errado.
         const claims = block.unconfirmedClaims.slice(0, 5)
@@ -3100,13 +3120,13 @@ export class GoalExecutionLoop {
         startMs: number,
         failure: ProviderFailure,
         userMessage: string,
-        alteracoes?: string[],
+        feito?: FeitoNoPasso,
     ): CycleResult {
         const ERROR_PREFIX = 'provider_unavailable:';
         const previous = goal.attempts.findLast(a => a.planStepId === step.id);
         const repeated = previous?.result === 'failure' && (previous.error ?? '').startsWith(ERROR_PREFIX);
 
-        this.recordFailedAttempt(goal, step, cycle, startMs, { error: `${ERROR_PREFIX}${failure.status}${failure.reason ? `:${failure.reason}` : ''}`, alteracoes });
+        this.recordFailedAttempt(goal, step, cycle, startMs, { error: `${ERROR_PREFIX}${failure.status}${failure.reason ? `:${failure.reason}` : ''}`, feito });
         log.warn(
             `[PROVIDER-FAILURE] goal=${goal.id} step=${step.id} status=${failure.status} reason=${failure.reason ?? '-'}` +
             ` repeated=${repeated} retryBudget=${goal.retryBudget}`
@@ -3270,7 +3290,7 @@ export class GoalExecutionLoop {
             agentloopSubToolHistory?: SubToolExecution[];
             agentloopSubToolFailures?: Array<{ tool: string; error?: string }>;
             agentloopSubToolWrites?: string[];
-            agentloopAlteracoes?: string[];
+            agentloopFeito?: FeitoNoPasso;
         }
     > {
         // Sem tool específica → chama AgentLoop com prompt focado no step
@@ -3482,8 +3502,7 @@ export class GoalExecutionLoop {
         // conta. Depois da recusa concorrente: aquela chamada não executou nada. Só o trace que começou NESTE passo: se o
         // sub-turno voltar sem trace próprio, o mais recente da conversa é o do passo anterior, e as mudanças dele contariam
         // duas vezes (code-review do PR #17).
-        const traceDoPasso = traceManager.getRecentTraces(10).find(t => t.sessionId === goal.conversationId && t.startTime >= startMs);
-        const alteracoesDoPasso = alteracoesFromTrace(traceDoPasso?.steps ?? []);
+        const feito = this.feitoNoPasso(goal, startMs);
 
         // Issue 049: a barreira de groundedness (ADR-010 C1) não autorizou a entrega — `text` é a
         // mensagem fixa de bloqueio, escrita para o usuário, não o produto do step. Antes disto ela
@@ -3493,7 +3512,7 @@ export class GoalExecutionLoop {
         // bloqueio pertence a esta camada (ADR-010 §10): o veredito chega como fato e decide o rumo
         // aqui, sem passar pelo validador semântico.
         if (typeof response !== 'string' && response.groundingBlock) {
-            return { earlyReturn: true, cycleResult: this.handleGroundingBlock(goal, step, cycle, startMs, response.groundingBlock, alteracoesDoPasso) };
+            return { earlyReturn: true, cycleResult: this.handleGroundingBlock(goal, step, cycle, startMs, response.groundingBlock, feito) };
         }
 
         // Issue 053: o provedor de LLM não respondeu (depois de toda a cadeia de fallback) e `text` é a
@@ -3501,7 +3520,7 @@ export class GoalExecutionLoop {
         // nuvem em HTTP 429, um goal queimou 12 ciclos e 5 replans em 1,3 s, cada step "concluído" com a
         // frase de indisponibilidade do ProviderFactory.
         if (typeof response !== 'string' && response.providerFailure) {
-            return { earlyReturn: true, cycleResult: this.handleProviderFailure(goal, step, cycle, startMs, response.providerFailure, text, alteracoesDoPasso) };
+            return { earlyReturn: true, cycleResult: this.handleProviderFailure(goal, step, cycle, startMs, response.providerFailure, text, feito) };
         }
 
         // Sprint 0.10 (achado L22): correlaciona o attempt com o ExecutionTrace real do
@@ -3556,7 +3575,7 @@ export class GoalExecutionLoop {
         if (invalidPath) {
             log.warn(`[GoalStep] step-name-as-path detected: "${invalidPath}" step=${step.id} — marking failure`);
             const errorMsg = `Path inválido na resposta: "${invalidPath}" é um identificador de step, não um arquivo.`;
-            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), error: errorMsg, alteracoes: alteracoesDoPasso });
+            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), error: errorMsg, feito });
             return { earlyReturn: true, cycleResult: this.evaluator.evaluate(goal, step, { success: false, output: text, error: errorMsg }) };
         }
 
@@ -3566,7 +3585,7 @@ export class GoalExecutionLoop {
             // ADR-005 §8: se a aprovação vier, esta etapa roda de novo — e precisa saber o que este turno já gravou antes de
             // parar, para não repetir (memória criada, arquivo escrito). O histórico das chamadas diz se algo pode ter mudado
             // desde uma ação já aprovada (§9).
-            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), alteracoes: alteracoesDoPasso, subToolWrites: agentloopSubToolWrites, subToolHistory: agentloopSubToolHistory });
+            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), feito, subToolWrites: agentloopSubToolWrites, subToolHistory: agentloopSubToolHistory });
             return { earlyReturn: true, cycleResult: { outcome: 'needs_auth' as const, confidence: 0.9, output: text, authOptions: authOpts } };
         }
 
@@ -3582,7 +3601,7 @@ export class GoalExecutionLoop {
         const stepEvalForAttempt = { confidence: stepEval.confidence, reason: stepEval.reason };
         const toolResult = { success: stepEval.success, output: text };
 
-        return { earlyReturn: false, toolResult, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolHistory, agentloopSubToolFailures, agentloopSubToolWrites, agentloopAlteracoes: alteracoesDoPasso };
+        return { earlyReturn: false, toolResult, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolHistory, agentloopSubToolFailures, agentloopSubToolWrites, agentloopFeito: feito };
     }
 
     /**
@@ -3599,7 +3618,7 @@ export class GoalExecutionLoop {
         channelContext: ChannelContext,
         cycle: number,
         startMs: number,
-        toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; alteracao?: string; argumentosRecusados?: true; resultado?: ReferenciaDoResultado; exitCode?: number },
+        toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; alteracao?: string; execucao?: string; argumentosRecusados?: true; resultado?: ReferenciaDoResultado; exitCode?: number },
         opts: {
             stepMutations?: import('./GoalTypes').ToolMutation[];
             /** O que a entrada desta tentativa tinha de diferente do original (ADR-061). */
@@ -3611,14 +3630,17 @@ export class GoalExecutionLoop {
             agentloopSubToolHistory?: SubToolExecution[];
             agentloopSubToolFailures?: Array<{ tool: string; error?: string }>;
             agentloopSubToolWrites?: string[];
-            agentloopAlteracoes?: string[];
+            agentloopFeito?: FeitoNoPasso;
             deferredSendArgs: Array<Record<string, unknown>>;
             deferredAudioArgs?: Record<string, unknown>;
         },
     ): CycleResult {
         const { stepMutations, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolHistory, agentloopSubToolFailures, agentloopSubToolWrites, deferredSendArgs } = opts;
         // ADR-028: passo de tool direta → a alteração do próprio resultado; passo do agente → as do sub-turno.
-        const alteracoes = opts.agentloopAlteracoes ?? (toolResult.success && toolResult.alteracao ? [toolResult.alteracao] : []);
+        const feito: FeitoNoPasso = opts.agentloopFeito ?? {
+            ...(toolResult.success && toolResult.alteracao ? { alteracoes: [toolResult.alteracao] } : {}),
+            ...(toolResult.execucao ? { execucoes: [toolResult.execucao] } : {}),
+        };
 
         // ADR-061: o texto da etapa do agente não passa pela fronteira das ferramentas. Só o que não cabe no registro é guardado.
         const resultado = toolResult.resultado ?? (!step.toolName && (toolResult.output?.length ?? 0) > attemptOutputLimit(undefined)
@@ -3656,7 +3678,7 @@ export class GoalExecutionLoop {
             producedArtifactPaths: toolResult.artifactPaths,
             planGeneration: goal.planGeneration ?? 0,
             ...(GoalExecutionLoop.etapaEscreveARespostaFinal(goal.currentPlan ?? [], step) ? { respostaAoUsuario: true as const } : {}),
-            ...(alteracoes.length ? { alteracoes } : {}),
+            ...feito,
             ...(toolResult.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
         };
         this.goalStore.addAttempt(goal.id, attempt);
@@ -4000,6 +4022,7 @@ export class GoalExecutionLoop {
                 ...(alteracoes?.length ? { alteracoes } : {}),
                 ...(acao?.resultado ? { resultado: acao.resultado } : {}),
                 ...(acao?.exitCode !== undefined ? { exitCode: acao.exitCode } : {}),
+                ...(acao?.execucao ? { execucoes: [acao.execucao] } : {}),
             });
         } else if (attemptRecording === 'finalize') {
             this.goalStore.finalizeLastAttemptAsSuccess(goal.id, step.id, output);
@@ -6601,8 +6624,9 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         // ADR-028: o que os passos mudaram (fato gravado em cada attempt), junto de qualquer mensagem final do objetivo —
         // o consolidador escreve prosa, a lista é o recibo.
         // Lidas do store: o `goal` recebido pode ser um retrato anterior aos últimos attempts gravados.
-        const tentativas = this.goalStore?.getById?.(goal.id)?.attempts ?? goal.attempts;
-        const finalOutput = AgentLoop.comAlteracoes(textoFinal, tentativas.flatMap(a => a.alteracoes ?? []), 'neste objetivo');
+        const atual = this.goalStore?.getById?.(goal.id) ?? goal;
+        // Parado à espera da pessoa (aprovação ou pergunta), o objetivo ainda não terminou.
+        const finalOutput = AgentLoop.reciboDoObjetivo(textoFinal, atual.attempts, !success && !atual.pendingTxnId && !atual.perguntaPendente);
 
         // H1 observabilidade: resultado final estruturado para correlacionar com [USER-MESSAGE]
         log.info(
