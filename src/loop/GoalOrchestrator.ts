@@ -44,7 +44,7 @@ import { MODALIDADE_FALA, pedidoFalado } from '../channels/ChannelAdapter';
 import type { SessionManager } from '../session/SessionManager';
 import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory';
 import type { WorkflowEngine } from './WorkflowEngine';
-import { falhaDaAcaoAprovada, MENSAGEM_ACAO_APROVADA_RODANDO, MENSAGEM_PEDIDO_FECHADO, MENSAGEM_TAREFA_CANCELADA, mensagemDaAcaoCancelada, soRespondeAoPedido, type AcaoAprovada } from './WorkflowTypes';
+import { decisaoEscrita, falhaDaAcaoAprovada, MENSAGEM_ACAO_APROVADA_RODANDO, MENSAGEM_PEDIDO_FECHADO, MENSAGEM_TAREFA_CANCELADA, mensagemDaAcaoCancelada, soRespondeAoPedido, type AcaoAprovada } from './WorkflowTypes';
 
 const log = createLogger('GoalOrchestrator');
 
@@ -279,25 +279,6 @@ export class GoalOrchestrator {
         return vivas.length > 0;
     }
 
-    /** Aprovação ou recusa curta escrita no lugar do botão; `undefined` = a mensagem é outra coisa. */
-    private decisaoEscrita(message: string): 'approved' | 'rejected' | undefined {
-        const userText = message.trim();
-        // "(?!\w)" no lugar do "\b" final: achado em auditoria (07/07/2026) — "tá" (confirmação
-        // informal muito comum em pt-BR: "tá", "tá!", "tá bom") termina em "á" (acentuado); "\b"
-        // no JS (sem flag "u") nunca fecha depois de acento seguido de espaço/pontuação/fim de
-        // string, então "tá"/"tá!" sozinhos NUNCA eram reconhecidos como aprovação — o goal
-        // ficava travado em 'blocked' esperando uma confirmação mais "clara" que já tinha sido
-        // dada. Mesma classe de bug já corrigida em GoalExtractor.ts/AgentLoop.ts/
-        // memory_write.ts nesta sessão.
-        const isShortApproval = userText.length < 80 &&
-            /^(sim|pode|pode\s+fazer|ok|fa[cç]a|faz|confirmo|aprovado|autorizo|pode\s+ir|pode\s+executar|yes|go|proceed|confirm|tá|ta\s+bom|beleza|claro|certo|execute|executar|confirmar)(?!\w)/i
-                .test(userText);
-        const isShortRejection = userText.length < 80 &&
-            /^(não|nao|no\b|cancela|cancelar|para|stop|recusa|aborta|abortar|negativo)(?!\w)/i
-                .test(userText);
-        return isShortApproval ? 'approved' : isShortRejection ? 'rejected' : undefined;
-    }
-
     /** Entrega ao AgentLoop — a menos que o turno já tenha sido cancelado (o cancelamento nunca se perde entre as fases). */
     private async entregarAoAgente(
         signal: AbortSignal, conversationId: string, message: string, userId: string, context?: ChannelContext,
@@ -354,7 +335,7 @@ export class GoalOrchestrator {
         const activeGoal = this.goalStore.getActiveBySession(sessionKey);
 
         // O prazo venceu agora, com esta mensagem: o "sim" era para o pedido que acabou de sair, não um pedido novo.
-        if (esperavaAprovacao && !activeGoal && this.decisaoEscrita(message) && soRespondeAoPedido(message)) {
+        if (esperavaAprovacao && !activeGoal && decisaoEscrita(message) && soRespondeAoPedido(message)) {
             log.info(`[GoalOrchestrator] [AUTH-DETECTED] txn=${esperavaAprovacao} vencido — pedido não está mais aberto`);
             return MENSAGEM_PEDIDO_FECHADO;
         }
@@ -362,7 +343,7 @@ export class GoalOrchestrator {
         if (activeGoal?.status === 'blocked' && activeGoal.pendingTxnId) {
             log.info(`[GoalOrchestrator] goal=${activeGoal.id} blocked waiting auth txn=${activeGoal.pendingTxnId}`);
 
-            const decision = this.decisaoEscrita(message);
+            const decision = decisaoEscrita(message);
             if (decision) {
                 const txnId = activeGoal.pendingTxnId;
                 log.info(`[GoalOrchestrator] [AUTH-DETECTED] goal=${activeGoal.id} txn=${txnId} decision=${decision} source=text channel=${context?.channel ?? 'unknown'}`);

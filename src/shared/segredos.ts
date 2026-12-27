@@ -318,7 +318,11 @@ function semAspasNasPontas(v: string): string {
  * O que veio antes na conversa e muda o sentido da mensagem: a última fala do assistente. Fato estrutural da conversa, sem
  * LLM — perguntar ao modelo "isto é uma senha?" já seria o vazamento.
  */
-export interface ContextoDaEntrada { ultimaFalaDoAssistente?: string | null }
+export interface ContextoDaEntrada {
+    ultimaFalaDoAssistente?: string | null;
+    /** Quem conhece os comandos e as respostas a um pedido de aprovação diz se o texto inteiro é um deles, e não uma senha (S582). */
+    ehComandoOuResposta?: (texto: string) => boolean;
+}
 
 /**
  * Valores com cara de credencial num texto de entrada (sem decidir nada além disso).
@@ -356,7 +360,7 @@ export function detectarSegredos(texto: string, contexto: ContextoDaEntrada = {}
         // logo ali" tem o mesmo formato).
         const sozinho = semAspasNasPontas(semPontuacaoNoFim(texto.trim()));
         const ehSenhaDeApp = /^(?:[a-z]{4} ){3}[a-z]{4}$/.test(sozinho);
-        if (ehSenhaDeApp || (!/\s/.test(sozinho) && !/<SEGREDO:/.test(sozinho) && temCaraDeSenha(sozinho))) achados.add(sozinho);
+        if (ehSenhaDeApp || (!contexto.ehComandoOuResposta?.(sozinho) && !/\s/.test(sozinho) && !/<SEGREDO:/.test(sozinho) && temCaraDeSenha(sozinho))) achados.add(sozinho);
     }
     return [...achados].sort((a, b) => b.length - a.length);
 }
