@@ -125,13 +125,19 @@ recusadas: listar sempre (ruído na maioria dos objetivos) e um aviso genérico 
   já existia (ADR-005 §9 e replano).
 - Não declaram: chamada recusada, conexão que não abriu e comando que não começou.
 - A linha tem até 160 caracteres, com o corte à vista. Sai sem segredos, sem o que vem depois do `?` no endereço de um serviço e sem o
-  valor digitado numa página.
+  valor digitado numa página. A limpeza de segredos (`ocultarCredenciais`) passou a reconhecer formatos que só aparecem num comando ou
+  num endereço: token de bot do Telegram, webhook do Slack e do Discord, e a senha de `curl -u`, `mysql -p`, `sshpass -p` e
+  `redis-cli -a`. Vale também para tudo o que já usava essa limpeza.
+- Quando passa de dez, saem as últimas, e a que se repetiu conta no lugar da última vez.
 - Objetivo parado à espera de aprovação ou de resposta ainda não terminou: sem a segunda lista.
 - Cancelar um objetivo que está parado respondia sem recibo nenhum, nem o da memória: o recibo é escrito pelo laço do objetivo, e
   parado não há laço rodando. Agora ele sai na resposta do `/cancelar` e da recusa escrita. Um pedido novo que encerra o objetivo
   parado também conta o que ele já tinha rodado, em qualquer desfecho do pedido novo (o aviso só aparecia quando dava certo).
 - A ação que a pessoa aprovou pelo botão roda fora do turno, e o `/cancelar` não a interrompe. Se ela está rodando naquele momento,
-  a resposta diz isso; antes dizia "Operação cancelada" ou "Nada em andamento" (achado no teste real de 26/12/2026).
+  a resposta diz isso; antes dizia "Operação cancelada" ou "Nada em andamento" (achado no teste real de 26/12/2026). O aviso do pedido
+  novo também não diz mais que essa ação foi cancelada.
+- A ação aprovada por texto roda no turno, e o `/cancelar` a interrompe. O recibo do cancelamento sai antes de ela parar; quando ela
+  para, a resposta diz o que rodou (antes: "Autorização processada.").
 - A etapa do agente que para com erro passa a registrar o que já tinha feito, inclusive as alterações de memória, que se perdiam.
 
 **Limites conhecidos.** `exec_command` com `ssh://` não separa a falha de conexão do comando que falhou lá: aparece com "terminou com

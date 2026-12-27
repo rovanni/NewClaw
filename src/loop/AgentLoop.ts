@@ -1325,7 +1325,8 @@ export class AgentLoop {
     static reciboDoObjetivo(texto: string, tentativas: ReadonlyArray<Pick<GoalAttempt, 'alteracoes' | 'execucoes'>>, terminouSemConcluir: boolean, onde: 'neste objetivo' | 'no pedido anterior' = 'neste objetivo'): string {
         const alteracoes = tentativas.flatMap(t => t.alteracoes ?? []);
         const comLista = AgentLoop.comAlteracoes(texto, alteracoes, onde);
-        const execucoes = terminouSemConcluir ? AgentLoop.semLinhasRepetidas(tentativas.flatMap(t => t.execucoes ?? [])) : [];
+        // De trás para a frente: a linha repetida vale no lugar da última vez que rodou.
+        const execucoes = terminouSemConcluir ? AgentLoop.semLinhasRepetidas(tentativas.flatMap(t => t.execucoes ?? []).reverse()).reverse() : [];
         if (execucoes.length === 0) return comLista;
         // As últimas: é nelas que está o que foi interrompido.
         const MOSTRAR = 10;

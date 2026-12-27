@@ -674,11 +674,13 @@ export class GoalOrchestrator {
 
         // ── Criar novo goal ───────────────────────────────────────────────
         // Aviso inline: se havia goal com auth pendente, será anexado à resposta final
-        const avisoDoAnterior = GoalOrchestrator.avisoDoObjetivoEncerrado(currentActiveGoal);
+        const acaoDoAnteriorRodando = !!currentActiveGoal?.pendingTxnId && !!this.workflowEngine?.acaoRodando(currentActiveGoal.conversationId, currentActiveGoal.pendingTxnId);
+        const avisoDoAnterior = GoalOrchestrator.avisoDoObjetivoEncerrado(currentActiveGoal, acaoDoAnteriorRodando);
+        // O objetivo anterior já foi encerrado: daqui em diante, toda saída leva o aviso.
         const comAviso = (r: string | ProcessedResult): string | ProcessedResult =>
             !avisoDoAnterior ? r : typeof r === 'string' ? `${avisoDoAnterior}\n\n${r}` : { ...r, text: `${avisoDoAnterior}\n\n${r.text}` };
 
-        if (signal.aborted) return MENSAGEM_PEDIDO_INTERROMPIDO;   // cancelado antes de existir o goal: nada é criado
+        if (signal.aborted) return comAviso(MENSAGEM_PEDIDO_INTERROMPIDO);   // cancelado antes de existir o goal: nada é criado
         // ADR-029: o objetivo é o pedido entendido pela conversa; `userIntent` continua o texto literal (o planejador lê os
         // dois — o literal protege contra uma reescrita errada). Sem o pedido completo (juiz sem veredito ou desligado): como antes.
         const objetivo = pedidoEntendido || classification.objective || message;
@@ -724,7 +726,7 @@ export class GoalOrchestrator {
                 requiresAuth: true,
             });
             log.info(`[GoalOrchestrator] [KERNEL-ESCALATION] goal=${goal.id} aguardando confirmação`);
-            return { text: gate.message, options: gate.authOptions };
+            return comAviso({ text: gate.message, options: gate.authOptions });
         }
         if (gate.action === 'ask_info' || gate.action === 'defer') {
             // Goal recém-criado não prossegue nesta rodada — mesmo mecanismo de
@@ -733,7 +735,7 @@ export class GoalOrchestrator {
             // este goal específico (sem execução alguma) é abandonado, não reaproveitado.
             this.goalStore.setStatus(goal.id, 'abandoned');
             log.info(`[GoalOrchestrator] [KERNEL-${gate.action.toUpperCase()}] goal=${goal.id} abandonado, aguardando contexto`);
-            return this.guardarEsclarecimento(sessionKey, message, gate.message);
+            return comAviso(this.guardarEsclarecimento(sessionKey, message, gate.message));
         }
 
         log.info(`[GoalOrchestrator] executing goal=${goal.id}`);
@@ -792,7 +794,7 @@ export class GoalOrchestrator {
 
         // ADR-057: parou para perguntar — o goal não terminou: nem "goal concluído" para o próximo turno, nem resultado final.
         const paradoNaPergunta = this.parouParaPerguntar(goal.id, result);
-        if (paradoNaPergunta) return paradoNaPergunta;
+        if (paradoNaPergunta) return comAviso(paradoNaPergunta);
 
         // Registra o goal concluído para detecção de follow-up na próxima mensagem.
         // A limpeza de entradas expiradas ocorre passivamente: sobrescrita pelo próximo goal.
@@ -832,12 +834,15 @@ export class GoalOrchestrator {
     /**
      * Um pedido novo encerra o objetivo que estava parado à espera da pessoa. Ela fica sabendo se havia uma aprovação pendente e
      * o que o objetivo já tinha rodado (ADR-028): a mensagem em que ele parou não dizia, porque ele ainda não tinha terminado.
+     * `acaoRodando`: a aprovação já foi dada e a ação está rodando agora. Ela não foi cancelada, e o aviso não pode dizer que foi.
      */
-    private static avisoDoObjetivoEncerrado(goal: Goal | null | undefined): string {
+    private static avisoDoObjetivoEncerrado(goal: Goal | null | undefined, acaoRodando = false): string {
         if (goal?.status !== 'blocked') return '';
         const esperavaAprovacao = !!goal.pendingTxnId;
         if (!esperavaAprovacao && !goal.attempts.some(a => a.execucoes?.length)) return '';
-        const fato = esperavaAprovacao
+        const fato = acaoRodando
+            ? 'o pedido anterior foi encerrado ao iniciar esta nova tarefa. A ação que você aprovou nele já tinha começado e pode ir até o fim, mas nada mais será feito depois dela.'
+            : esperavaAprovacao
             ? 'havia uma solicitação pendente de autorização que foi cancelada ao iniciar esta nova tarefa.'
             : 'o pedido anterior esperava uma resposta sua e foi encerrado ao iniciar esta nova tarefa.';
         return AgentLoop.reciboDoObjetivo(`⚠️ *Atenção:* ${fato}`, goal.attempts, true, 'no pedido anterior');
@@ -967,8 +972,12 @@ export class GoalOrchestrator {
     ): Promise<string> {
         const goal = this.goalStore.getByTxnId(txnId);
         if (!goal) {
+            // Cancelado enquanto a ação aprovada rodava: o recibo do /cancelar saiu antes de ela terminar, então o dela sai aqui (ADR-028).
             log.warn(`[GoalOrchestrator] resumeFromAuth: no goal for txn=${txnId}`);
-            return 'Autorização processada.';
+            return AgentLoop.reciboDoObjetivo('⏹ A ação aprovada parou, e o pedido dela já tinha sido encerrado: nada mais será feito.', [{
+                ...(workflowAlteracao ? { alteracoes: [workflowAlteracao] } : {}),
+                ...(acaoAprovada?.execucao ? { execucoes: [acaoAprovada.execucao] } : {}),
+            }], true, 'no pedido anterior');
         }
 
         log.info(`[GoalOrchestrator] resuming goal=${goal.id} after auth txn=${txnId}`);

@@ -41,6 +41,7 @@ const { GoalOrchestrator } = require('../../loop/GoalOrchestrator') as typeof im
 const { WorkflowEngine } = require('../../loop/WorkflowEngine') as typeof import('../../loop/WorkflowEngine');
 const { resultadoNoRastro } = require('../../loop/agentLoopTypes') as typeof import('../../loop/agentLoopTypes');
 const { linhaDaExecucao } = require('../../shared/argumentosDaChamada') as typeof import('../../shared/argumentosDaChamada');
+const { ocultarCredenciais } = require('../../shared/segredos') as typeof import('../../shared/segredos');
 const { executarNoTurno } = require('../../shared/turnCancellation') as typeof import('../../shared/turnCancellation');
 const { makeLoop, makeGoal, emptyState, channelContext } = require('./_fixtures/goalLoopHarness') as typeof import('./_fixtures/goalLoopHarness');
 /* eslint-enable @typescript-eslint/no-var-requires */
@@ -198,6 +199,31 @@ function linha(): void {
     assert(!segredo.includes('valor-inventado'), 'o valor de um segredo conhecido não aparece', segredo);
     const noCorte = linhaDaExecucao('Comando', `${'y'.repeat(140)} ${process.env.S575_TOKEN}`);
     assert(!noCorte.includes('valor-inventado'), 'nem pela metade, quando o corte cai em cima dele', noCorte);
+
+    // Senhas que o cofre não conhece, em formatos que só aparecem num comando ou num endereço. Todas inventadas.
+    const BOT = `123456789:${'Aa1_'.repeat(8)}xyz`;
+    const OCULTA = '<CREDENCIAL_OCULTADA>';
+    for (const [texto, esperado] of [
+        [`POST https://api.telegram.exemplo/bot${BOT}/sendMessage`, `POST https://api.telegram.exemplo/bot${OCULTA}/sendMessage`],
+        [`POST https://hooks.exemplo/services/T01234567/B01234567/${'x1'.repeat(12)}`, `POST https://hooks.exemplo/services/T01234567/B01234567/${OCULTA}`],
+        [`POST https://chat.exemplo/api/webhooks/123456789012345678/${'k_9'.repeat(10)}`, `POST https://chat.exemplo/api/webhooks/123456789012345678/${OCULTA}`],
+        ['curl -u ana:flor https://x.exemplo', `curl -u ana:${OCULTA} https://x.exemplo`],
+        ['curl --user "ana:flor do campo" https://x.exemplo', `curl --user "ana:${OCULTA}" https://x.exemplo`],
+        ["curl -s -uana:flor 'https://x.exemplo'", `curl -s -uana:${OCULTA} 'https://x.exemplo'`],
+        ['mysql -h banco -pflor -e "drop table x"', `mysql -h banco -p${OCULTA} -e "drop table x"`],
+        ["mysqldump -p'flor do campo' loja", `mysqldump -p${OCULTA} loja`],
+        ['sshpass -p flor ssh ana@maquina', `sshpass -p ${OCULTA} ssh ana@maquina`],
+        ['redis-cli -h banco -a flor FLUSHALL', `redis-cli -h banco -a ${OCULTA} FLUSHALL`],
+    ]) assert(ocultarCredenciais(texto).texto === esperado, `sem a senha: ${esperado}`, ocultarCredenciais(texto).texto);
+    for (const comum of ['docker run -u 1000:1000 imagem', 'docker run -p 8080:80 imagem', 'mkdir -p pasta/nova', 'mysql -u root -p loja', 'mysql --port=3306 -P3306 loja', 'sudo -u postgres psql -c "select a::text"',
+        'git push -u origin main:main', 'ssh -p 2222 ana@maquina', 'iwr -u https://x.exemplo', 'rm -a x; redis-cli ping', 'curl -u ana:<SEGREDO:senha_1> https://x.exemplo', '12:30:45 começou', `porta 8080:${'a'.repeat(35)}`, `quando 1798332437654:${'a'.repeat(35)}`, 'https://x.exemplo/services/lista/nova']) {
+        assert(ocultarCredenciais(comum).ocultadas === 0, `comando comum passa inteiro: ${comum}`, ocultarCredenciais(comum).texto);
+    }
+    for (const [nome, repetido] of [['mysql', 'mysql '], ['redis', 'redis-cli '], ['curl', ' -u a'], ['números', '123456789:']]) {
+        const t = Date.now();
+        ocultarCredenciais(repetido.repeat(1_000_000 / repetido.length));
+        assert(Date.now() - t < 3000, `1 MB feito para travar a busca (${nome}) termina logo`, Date.now() - t);
+    }
 }
 
 async function doPassoAoRecibo(): Promise<void> {
@@ -280,6 +306,8 @@ async function doPassoAoRecibo(): Promise<void> {
     const muitas = AgentLoop.reciboDoObjetivo('Parou.', [{ execucoes: Array.from({ length: 13 }, (_, i) => `Comando: passo ${i + 1}`) }], true);
     assert(muitas.includes('• …e mais 3 antes destas\n• Comando: passo 4\n') && muitas.trimEnd().endsWith('• Comando: passo 13') && !muitas.includes('passo 3\n'), 'muitas: as 10 últimas, dizendo quantas ficaram de fora', muitas);
     assert(AgentLoop.reciboDoObjetivo('Parou.', [{}], true) === 'Parou.', 'nada rodou: nenhuma lista');
+    const deNovo = AgentLoop.reciboDoObjetivo('Parou.', [{ execucoes: ['Comando: troca', ...Array.from({ length: 10 }, (_, i) => `Comando: passo ${i + 1}`), 'Comando: troca'] }], true);
+    assert(deNovo.trimEnd().endsWith('• Comando: passo 10\n• Comando: troca (2 vezes)') && deNovo.includes('• …e mais 1 antes destas\n• Comando: passo 2\n'), 'o que rodou no começo e de novo no fim aparece como o último', deNovo);
 
     console.log('\n=== S575-8 — ação aprovada, e cancelar no botão ===');
     const motor = new WorkflowEngine(new (require('better-sqlite3'))(':memory:'));
@@ -348,16 +376,28 @@ async function doPassoAoRecibo(): Promise<void> {
         assert(await responder(o) === '⏹ Nada em andamento para cancelar.', 'depois que ela termina: nada em andamento');
     }
 
-    const aviso = (over: Record<string, unknown>): string => (GoalOrchestrator as any).avisoDoObjetivoEncerrado({ status: 'blocked', attempts: [], ...over });
+    // Aprovada por texto e cancelada no meio: quando ela para, o objetivo já não existe, e o recibo do /cancelar já saiu sem ela.
+    const semObjetivo = Object.assign(Object.create(GoalOrchestrator.prototype), { goalStore: { getByTxnId: () => null } });
+    const orfa = await semObjetivo.resumeFromAuth('txn-e', '', undefined, undefined, { error: 'interrompido' }, { tool: 'exec_command', args: {}, execucao: 'Comando: troca --lista 12 (interrompido antes do fim)' });
+    assert(orfa.startsWith('⏹ A ação aprovada parou') && orfa.endsWith(`${TITULO_SO}\n• Comando: troca --lista 12 (interrompido antes do fim)`), 'ação que termina depois do cancelamento: a resposta diz o que rodou', orfa);
+    const orfaMemoria = await semObjetivo.resumeFromAuth('txn-e', 'ok', undefined, 'Apagou: "Nota"', undefined, { tool: 'memory_write', args: {} });
+    assert(orfaMemoria.includes('📝 O que foi alterado no pedido anterior:\n• Apagou: "Nota"') && !orfaMemoria.includes('⚙️'), 'e o que ela alterou na memória', orfaMemoria);
+
+    const aviso = (over: Record<string, unknown>, acaoRodando?: boolean): string => (GoalOrchestrator as any).avisoDoObjetivoEncerrado({ status: 'blocked', attempts: [], ...over }, acaoRodando);
     const FEITO = [{ alteracoes: ['Atualizou: "Playlist favorita"'], execucoes: ['Comando: troca --lista 12'] }];
     const comAprovacao = aviso({ pendingTxnId: 'txn-d', attempts: FEITO });
     assert(/^⚠️ \*Atenção:\* havia uma solicitação pendente de autorização/.test(comAprovacao) && comAprovacao.includes('no pedido anterior:') && comAprovacao.includes('• Comando: troca --lista 12'),
         'pedido novo encerra o que esperava aprovação: o aviso diz o que ele já tinha rodado', comAprovacao);
     assert(!aviso({ pendingTxnId: 'txn-d' }).includes('⚙️') && aviso({ pendingTxnId: 'txn-d' }).startsWith('⚠️'), 'sem nada rodado: o aviso de sempre');
     assert(aviso({ perguntaPendente: 'Qual?', attempts: FEITO }).includes('esperava uma resposta sua') && aviso({ perguntaPendente: 'Qual?' }) === '', 'esperava uma resposta: avisa só se algo rodou');
+    const comRodando = aviso({ pendingTxnId: 'txn-d', attempts: FEITO }, true);
+    assert(!comRodando.includes('cancelada') && comRodando.includes('já tinha começado e pode ir até o fim') && comRodando.includes('• Comando: troca --lista 12'), 'a ação aprovada está rodando: o aviso não diz que foi cancelada', comRodando);
     assert(aviso({ status: 'completed', attempts: FEITO }) === '' && (GoalOrchestrator as any).avisoDoObjetivoEncerrado(null) === '', 'objetivo que não estava parado: sem aviso');
     const orqSrc = fs.readFileSync(path.join(__dirname, '../../loop/GoalOrchestrator.ts'), 'utf8');
-    assert((orqSrc.match(/return comAviso\(/g) ?? []).length === 4, 'o aviso acompanha as quatro saídas do objetivo novo: aprovação, sucesso, falha e resposta do agente');
+    const depoisDoAviso = orqSrc.slice(orqSrc.indexOf('const comAviso ='), orqSrc.indexOf('private static avisoDoObjetivoEncerrado'));
+    const saidas = depoisDoAviso.match(/\breturn\b[^\n]*/g) ?? [];
+    assert(saidas.length === 8 && saidas.every(s => s.startsWith('return comAviso(')), 'depois de encerrar o objetivo anterior, nenhuma saída deixa o aviso para trás', saidas);
+    assert(/avisoDoObjetivoEncerrado\(currentActiveGoal, acaoDoAnteriorRodando\)/.test(orqSrc), 'o aviso recebe se a ação aprovada está rodando');
 
     assert(execucoesFromTrace([{ type: 'tool_call', data: { execucao: 'x' } }, { type: 'tool_result', data: {} }, { type: 'tool_result' }]).length === 0, 'rastro sem execução: lista vazia');
 }
