@@ -23,8 +23,9 @@ export function extractText(content: string): ExtractedText {
         if (typeof parsed?.action?.content === 'string' && parsed.action.content) return parsed.action.content;
         if (typeof parsed?.content === 'string' && parsed.content) return parsed.content;
         if (typeof parsed === 'string') return parsed;
-        // thought + tool-action é JSON de controle interno — nunca deve chegar ao usuário
-        if (parsed?.thought && parsed?.action && (parsed.action.type === 'tool' || parsed.action.name)) return '';
+        // thought + tool-action é JSON de controle interno — nunca deve chegar ao usuário. A resposta final segue para o leitor
+        // comum, abaixo: o texto dela pode estar em `input.content`.
+        if (parsed?.thought && parsed?.action && parsed.action.type !== 'final_answer' && (parsed.action.type === 'tool' || parsed.action.name)) return '';
     } catch { /* não é JSON */ }
 
     try {
@@ -33,7 +34,7 @@ export function extractText(content: string): ExtractedText {
             const parsed = JSON.parse(jsonMatch[0]);
             if (typeof parsed?.action?.content === 'string' && parsed.action.content) return parsed.action.content;
             if (typeof parsed?.content === 'string' && parsed.content) return parsed.content;
-            if (parsed?.thought && parsed?.action && (parsed.action.type === 'tool' || parsed.action.name)) return '';
+            if (parsed?.thought && parsed?.action && parsed.action.type !== 'final_answer' && (parsed.action.type === 'tool' || parsed.action.name)) return '';
         }
     } catch { /* não é JSON */ }
 

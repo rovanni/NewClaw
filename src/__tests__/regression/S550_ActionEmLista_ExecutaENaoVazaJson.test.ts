@@ -142,6 +142,19 @@ async function main(): Promise<void> {
         assert(ambas?.type === 'planning' && ambas.metadata?.protocolViolation === true, '`action` e `actions` juntos: recusado, nada do que o modelo escreveu em `actions` passa sem conferência', ambas);
         const vaziaJunto = parse(msg(A, { actions: [] }));
         assert(vaziaJunto?.type === 'tool_call' && vaziaJunto.toolCalls?.length === 1, '`actions` vazio ao lado de um `action` válido não atrapalha', vaziaJunto);
+        // Modelo local, 27/12/2026: a resposta final com o texto em `input.content`, a forma das ferramentas.
+        const dentro = (input: unknown, extra = {}) => ({ type: 'final_answer', name: 'final_answer', input, ...extra });
+        const T = 'São 12 faixas.';
+        for (const [nome, texto] of Object.entries({
+            'objeto': msg(dentro({ content: T })), 'com cerca': '```json\n' + msg(dentro({ content: T })) + '\n```', 'em lista': msg([dentro({ content: T })]),
+            '`actions` sem thought': JSON.stringify({ actions: [dentro({ content: T })] }), '`content` vazio ao lado': msg(dentro({ content: T }, { content: '' })),
+            '`content` preenchido vale mais': msg(dentro({ content: 'outro' }, { content: T })),
+        })) assert(parse(texto)?.type === 'final_answer' && parse(texto)?.content === T && entregue(texto) === T && extractText(texto) === T, `texto da resposta em input.content (${nome}): entregue`, { p: parse(texto), e: entregue(texto) });
+        for (const [nome, input] of Object.entries({ 'vazio': { content: ' ' }, 'objeto': { content: { a: 1 } }, 'outra chave': { texto: T }, 'lista': [T] })) {
+            assert(parse(msg(dentro(input)))?.type === 'planning' && entregue(msg(dentro(input))) === '', `input.content ${nome}: não entendida, nada é entregue`, parse(msg(dentro(input))));
+        }
+        const escrita = msg(ferramenta('write', { path: 'a.txt', content: T }));
+        assert(parse(escrita)?.type === 'tool_call' && entregue(escrita) === '', 'o `input.content` de uma ferramenta nunca vira resposta', parse(escrita));
         assert(parseProtocolJson(msg(A))?.action?.name === 'consultar_faixas' && parseProtocolJson(msg(A))?.actions === undefined, 'objeto único: leitura inalterada');
     }
 
@@ -185,6 +198,8 @@ async function main(): Promise<void> {
         assert(t.texto === 'São 12 faixas.' && /resultado de consultar_faixas a/.test(visto(t, 2)) && /resultado de consultar_album b/.test(visto(t, 2)), 'o modelo recebeu os dois resultados', t.texto);
         const uma = await turno([msg([A]), JSON.stringify({ action: final('Ok.') })]);
         assert(!uma.erro && uma.execucoes.join() === 'consultar_faixas:a' && uma.texto === 'Ok.', 'lista de uma só também roda', uma);
+        const dentro = await turno([msg({ type: 'final_answer', name: 'final_answer', input: { content: 'São 12 faixas.' } }, { evaluation: { is_complete: true, confidence: 'high' } })], { repetirUltima: true });
+        assert(!dentro.erro && dentro.texto === 'São 12 faixas.' && dentro.chamadas.filter(c => c.fase === 'loop').length === 1, 'resposta final em input.content: entregue na primeira, sem repetir', { t: dentro.texto, n: dentro.chamadas.length });
         const rep = await turno([msg([A, A]), JSON.stringify({ action: final('Pronto.') })]);
         assert(!rep.erro && rep.execucoes.length === 1 && /\[BLOQUEADO\]/.test(visto(rep, 2)), 'a mesma chamada duas vezes na lista roda uma vez só', rep.execucoes);
     }
