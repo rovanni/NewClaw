@@ -49,11 +49,11 @@ async function main(): Promise<void> {
         const arquivo = await lista({ path: 'biblioteca.txt' });
         assert(!arquivo.success && /é um arquivo, não uma pasta/.test(arquivo.error ?? ''), 'caminho de arquivo: diz que é arquivo', arquivo);
         // Permissão negada não se cria igual nos dois sistemas: a recusa vem do próprio fs.
-        const negada = (alvo: string) => { (fs as { readdirSync: unknown }).readdirSync = (d: string, o: unknown) => {
-            if (path.basename(String(d)) === alvo) throw Object.assign(new Error('negado'), { code: 'EACCES' });
-            return (readdir as (d: string, o: unknown) => unknown)(d, o);
-        }; };
-        negada('docs');
+        const daRaiz = fs.readdirSync(raiz, { withFileTypes: true });
+        (fs as { readdirSync: unknown }).readdirSync = (d: string) => {
+            if (path.basename(d) === 'docs') throw Object.assign(new Error('negado'), { code: 'EACCES' });
+            return daRaiz;
+        };
         for (const pattern of [undefined, 'library.txt']) {
             const r = await lista({ pattern });
             assert(r.output.includes('biblioteca.txt') && r.output.split('EACCES').length === 2, `subpasta ilegível: dita uma vez, com o motivo (filtro: ${pattern ?? 'nenhum'})`, r.output);
