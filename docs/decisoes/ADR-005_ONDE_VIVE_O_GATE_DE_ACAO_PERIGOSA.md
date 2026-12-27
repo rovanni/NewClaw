@@ -419,8 +419,13 @@ um, os que passam a pedir gravam, instalam, rodam código ou têm comando dentro
   Telegram deixou de aplicar formatação dentro de código (`__init__.py` aparecia como `init.py`).
 
 **Limites declarados.** (a) Acima de 3000 caracteres somados, o pedido mostra o começo e diz o tamanho verdadeiro. (b) O valor
-sigiloso aparece como marca, de propósito (ADR-019), e a credencial que veio do resultado de outro passo também: o pedido diz
-quantas foram ocultadas, a ação recebe o valor, e o pedido que a guarda é apagado com o objetivo (§11). (c) A referência a um
-passo que não produziu resultado continua como antes: vazia, ou literal se nenhum passo produziu; o pedido a mostra assim.
+sigiloso aparece como marca, de propósito (ADR-019), e a credencial também, venha do resultado de outro passo ou de um comando
+escrito pelo agente (este caso foi visto em 27/12/2026, num teste com modelo local: ela saía em claro na conversa). O pedido diz
+quantas foram ocultadas, avisa se a parte ocultada tem símbolos que o terminal pode executar, a ação recebe o valor, e o pedido
+que a guarda é apagado com o objetivo (§11). (c) A referência a um
+passo que não produziu resultado continua como antes: vazia, ou literal se nenhum passo produziu; o pedido a mostra assim. (d) Os achados 1 e
+2 foram reproduzidos com o plano montado direto no teste. No uso, `sanitizePlanSteps` transforma em etapa do agente o passo que
+traz a referência em qualquer argumento de texto que não seja o conteúdo de `write` ou `send_audio`; com um modelo local, em
+27/12/2026, nenhum plano levou a referência até o portão. Resolver antes dele é a garantia para o caso de esse filtro mudar.
 
 **Cobertura:** `S566`.

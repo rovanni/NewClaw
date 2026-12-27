@@ -27,7 +27,7 @@ import { DiscordAdapter } from '../../channels/DiscordAdapter';
 import { TelegramAdapter } from '../../channels/TelegramAdapter';
 import { WhatsAppAdapter } from '../../channels/WhatsAppAdapter';
 import { AgentLoop } from '../../loop/AgentLoop';
-import { AuthorizationManager } from '../../loop/AuthorizationManager';
+import { AuthorizationManager, comandoParaOCartao } from '../../loop/AuthorizationManager';
 import { GoalExecutionLoop } from '../../loop/GoalExecutionLoop';
 import { GoalOrchestrator } from '../../loop/GoalOrchestrator';
 import { GoalStore } from '../../loop/GoalStore';
@@ -215,7 +215,7 @@ async function main(): Promise<void> {
         const corpo: any = await resposta.json();
         servidor.close();
         const cartao = String(corpo.pendingAuth?.[0]?.detail);
-        assert(cartao.startsWith('python publicar.py') && cartao.includes('<CREDENCIAL_OCULTADA>') && !JSON.stringify(corpo).includes('Senha-Falsa-88'), 'nem para o cartão do painel', corpo);
+        assert(cartao.startsWith('python publicar.py') && cartao.includes('<CREDENCIAL_OCULTADA>') && /1 credencial\(is\) não aparece/.test(cartao) && !JSON.stringify(corpo).includes('Senha-Falsa-88'), 'nem para o cartão do painel', corpo);
     }
 
     console.log('\n=== S566-2 — passo que o esquema recusa: não incomoda a pessoa ===');
@@ -289,6 +289,16 @@ async function main(): Promise<void> {
         const doisGrandes = auth.formatRequest('api_request', { method: 'POST', body: 'b'.repeat(2900), headers: 'h'.repeat(2900) }, 't1').text;
         assert(doisGrandes.length < 4000 && /só os primeiros \d+ de 2900 caracteres/.test(doisGrandes), 'o limite é da soma dos argumentos', doisGrandes.length);
         assert(auth.formatRequest('ssh_exec', { opcoes: { forcar: true } }, 't1').text.includes('{"forcar":true}'), 'um objeto aparece com o que tem dentro');
+
+        // O agente copia para o comando a credencial que leu num arquivo: esse pedido não passa pelo portão do passo do plano.
+        const doAgente = auth.formatRequest('exec_command', { command: 'python publicar.py --password Senha-Falsa-88 --apagar tudo' }, 't1').text;
+        assert(!doAgente.includes('Senha-Falsa-88') && doAgente.includes('python publicar.py --password <CREDENCIAL_OCULTADA> --apagar tudo') && /1 credencial\(is\) não aparece/.test(doAgente) && !doAgente.includes('Cancele se'), 'credencial no comando do agente: só ela some, e o pedido diz', doAgente);
+        for (const command of ['mysql -pSenha-Falsa-88&apagar.exe', 'mysql -pSenha-Falsa-88>alvo.txt', 'echo -----BEGIN PRIVATE KEY-----\npython Senha-Falsa-88.py']) {
+            const [pedidoEmendado, cartaoEmendado] = [auth.formatRequest('exec_command', { command }, 't1').text, comandoParaOCartao(command)];
+            assert([pedidoEmendado, cartaoEmendado].every(t => !t.includes('Senha-Falsa-88') && t.includes('símbolos que o terminal pode executar')), `comando dentro da parte ocultada: o pedido e o cartão avisam (${command.slice(0, 24)})`, { pedidoEmendado, cartaoEmendado });
+        }
+        const emCampo = auth.formatRequest('api_request', { method: 'POST', headers: { Authorization: 'Bearer Falso-1234567890abcdef' }, password: 'Senha-Falsa-88' }, 't1').text;
+        assert(!/Senha-Falsa-88|Falso-1234567890abcdef/.test(emCampo) && /2 credencial/.test(emCampo), 'credencial em objeto e em argumento com nome de senha', emCampo);
 
         const soltas = mdToTelegramHTML('Sobrou uma crase ` aqui:\n```\nnpm install\n```\ne use `npm start`');
         assert(soltas.includes('<pre>npm install</pre>') && soltas.includes('<code>npm start</code>') && !soltas.includes('\u0000'), 'crase solta antes de um bloco não apaga o código', soltas);

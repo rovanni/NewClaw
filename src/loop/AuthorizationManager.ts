@@ -9,6 +9,7 @@ import { semSigilosos } from '../shared/argumentosDaChamada';
 import { ResponseOption } from '../channels/ChannelAdapter';
 import { isDestructiveCommand } from '../shared/destructiveCommandPatterns';
 import { ToolRegistry } from '../core/ToolRegistry';
+import { CREDENCIAL_OCULTADA, ocultarCredenciais } from '../shared/segredos';
 
 
 const log = createLogger('AuthorizationManager');
@@ -42,22 +43,56 @@ const LIMITE_DO_PEDIDO = 3000;
 /**
  * Os argumentos como a ação vai recebê-los (ADR-005 §13). Antes o comando saía cortado em 70 caracteres e as outras ferramentas
  * mostravam dois argumentos de 60: a pessoa aprovava o que não via. `semNome`: o argumento que dispensa o nome (o comando).
+ *
+ * O texto vai ao canal e à conversa guardada: a credencial não aparece nele, venha do resultado de outro passo ou de um comando
+ * que o agente escreveu, e o pedido diz quantas foram ocultadas. A ação aprovada recebe o valor.
  */
 function argumentosInteiros(args: Record<string, unknown>, semNome?: string): string[] {
     let resta = LIMITE_DO_PEDIDO;
+    let credenciais = 0;
+    let podeExecutar = false;
     const nomes = Object.keys(args).filter(n => args[n] !== undefined).sort((a, b) => Number(b === semNome) - Number(a === semNome));
-    return nomes.map(nome => {
+    const linhas = nomes.map(nome => {
         const valor = args[nome];
-        const texto = typeof valor === 'string' ? valor : JSON.stringify(valor);
+        const original = typeof valor === 'string' ? valor : JSON.stringify(valor);
+        // Com o nome na frente: em `password: x`, é ele que diz que o valor é uma senha. Antes do corte, que partiria a credencial.
+        const semCredencial = semCredenciais(`${nome}: ${original}`);
+        const texto = semCredencial.texto.slice(nome.length + 2);
+        credenciais += semCredencial.ocultadas;
+        podeExecutar ||= semCredencial.podeExecutar;
         const visto = texto.slice(0, resta);
         resta -= visto.length;
         const rotulo = nome === semNome ? '' : `${nome}: `;
-        const corte = visto.length < texto.length ? `_(só os primeiros ${visto.length} de ${texto.length} caracteres; a ação usa todos)_` : '';
+        const corte = visto.length < texto.length ? `_(só os primeiros ${visto.length} de ${original.length} caracteres; a ação usa todos)_` : '';
         // Várias linhas, crase ou texto longo (que o canal pode ter de dividir): bloco de código. Um espaço de largura zero entre
         // crases vizinhas impede que o conteúdo feche o bloco.
         if (/[\n`]/.test(visto) || visto.length > 400) return `${rotulo}\n\`\`\`\n${visto.replace(/`(?=`)/g, '`\u200b')}\n\`\`\`${corte ? `\n${corte}` : ''}`;
         return [`${rotulo}${visto ? `\`${visto}\`` : texto === '' ? '(vazio)' : ''}`.trim(), corte].filter(Boolean).join(' ');
     });
+    return [...linhas, ...avisosDeCredencial(credenciais, podeExecutar)];
+}
+
+/** Símbolos que emendam, embutem ou redirecionam um comando. */
+const OPERADORES = /[$`&|;<>\n]/g;
+
+/** `podeExecutar`: há operador na parte ocultada. `-psenha&programa` é ocultado inteiro, e ali há mais do que uma senha. */
+function semCredenciais(texto: string): { texto: string; ocultadas: number; podeExecutar: boolean } {
+    const r = ocultarCredenciais(texto);
+    const operadores = (t: string): number => (t.replaceAll(CREDENCIAL_OCULTADA, '').match(OPERADORES) ?? []).length;
+    return { ...r, podeExecutar: r.ocultadas > 0 && operadores(r.texto) !== operadores(texto) };
+}
+
+function avisosDeCredencial(ocultadas: number, podeExecutar: boolean): string[] {
+    return [
+        ocultadas > 0 ? `${ocultadas} credencial(is) não aparece(m) neste pedido; a ação recebe o valor verdadeiro.` : '',
+        podeExecutar ? 'A parte ocultada tem símbolos que o terminal pode executar. Cancele se não esperava uma senha aqui.' : '',
+    ].filter(Boolean);
+}
+
+/** O comando para o cartão do painel, com os mesmos avisos do texto do pedido. */
+export function comandoParaOCartao(comando: string): string {
+    const r = semCredenciais(comando);
+    return [r.texto, ...avisosDeCredencial(r.ocultadas, r.podeExecutar)].join('\n');
 }
 
 export interface PendingAction {

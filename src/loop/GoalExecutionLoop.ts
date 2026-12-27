@@ -2910,25 +2910,13 @@ export class GoalExecutionLoop {
                         ...(entradaAlterada ? { entradaAlterada } : {}),
                     },
                 );
-                // O texto do pedido vai ao canal e à conversa guardada: a credencial que veio do resultado de outro passo não
-                // aparece nele, e o pedido diz quantas foram ocultadas. A ação aprovada recebe o valor.
-                let credenciais = 0;
-                const paraMostrar = Object.fromEntries(Object.entries(argsDoPasso).map(([nome, valor]) => {
-                    if (typeof valor !== 'string' || valor === step.toolArgs?.[nome]) return [nome, valor];
-                    const { texto, ocultadas } = ocultarCredenciais(valor);
-                    credenciais += ocultadas;
-                    return [nome, texto];
-                }));
-                const authReq = this.authManager.formatRequest(step.toolName, paraMostrar, txn.id);
-                const avisos = [
-                    entradaAlterada ? `Um texto desta ação não é o original: ${alterados.join('; ')}.` : '',
-                    credenciais > 0 ? `${credenciais} credencial(is) não aparece(m) neste pedido; a ação recebe o valor verdadeiro.` : '',
-                ].filter(Boolean);
+                const authReq = this.authManager.formatRequest(step.toolName, argsDoPasso, txn.id);
+                const aviso = entradaAlterada ? `\n\nUm texto desta ação não é o original: ${alterados.join('; ')}.` : '';
                 log.warn(`[GoalLoop] [AUTH] step=${step.id} tool=${step.toolName} BLOQUEADO — aguardando autorização txn=${txn.id} (mode=${permissionRegistry.getMode()})`);
                 return {
                     outcome: 'needs_auth',
                     confidence: 0.9,
-                    output: [authReq.text, ...avisos].join('\n\n'),
+                    output: authReq.text + aviso,
                     authOptions: authReq.options,
                     blocker: {
                         kind: 'missing_permission',
