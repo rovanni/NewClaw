@@ -69,6 +69,12 @@ async function main(): Promise<void> {
         assert(disponiveis.includes('cmd'), 'Windows: cmd medido');
         const cmd = await run({ command: 'echo %OS%', shell: 'cmd' });
         assert(cmd.success && /Windows_NT/.test(cmd.output), 'cmd declarado: variável %OS% expandida pelo cmd', cmd);
+        // O nome do executável é o mesmo shell. Teste real (27/12/2026): o plano pediu "cmd.exe", com "cmd" medido; o comando não
+        // rodou e o objetivo, que era ler um arquivo, terminou sem resposta.
+        const comExe = await run({ command: 'echo %OS%', shell: 'cmd.exe' });
+        assert(comExe.success && /Windows_NT/.test(comExe.output), 'cmd.exe declarado: roda no cmd', comExe);
+        const outroExe = await run({ command: 'echo oi', shell: 'fish.exe' });
+        assert(!outroExe.success && /não foi executado/.test(outroExe.error ?? ''), 'executável não medido segue recusado', outroExe.error);
         const cmdComCmdlet = await run({ command: 'Get-Date -Format yyyy', shell: 'cmd' });
         assert(!cmdComCmdlet.success, 'cmd declarado com cmdlet: falha no cmd (não é encaminhado ao PowerShell)', cmdComCmdlet);
         if (disponiveis.includes('powershell')) {
@@ -97,6 +103,11 @@ async function main(): Promise<void> {
     }
 
     console.log('\n=== S475-4 — limites ===');
+    // Aspas simples não protegem no cmd: `&` ali separa comandos. O portão lê o shell como a execução lê.
+    for (const shell of ['cmd', 'cmd.exe', ' CMD.EXE ']) {
+        assert(!exec.isReadOnlyExecCommand('exec_command', { command: "echo 'a & del x.txt'", shell }), `portão: "${shell}" com um comando escondido em aspas simples pede autorização`);
+        assert(exec.isReadOnlyExecCommand('exec_command', { command: 'type notas.txt', shell }), `portão: "${shell}" só lendo não pede`);
+    }
     const ssh = await run({ command: 'ssh://host/ls', shell: disponiveis[0] });
     assert(!ssh.success && /máquina remota/.test(ssh.error ?? ''), 'shell com ssh:// é recusado (o shell é o da máquina remota)', ssh.error);
     const desconhecido = await run({ command: 'echo oi', shell: 'fish' });
