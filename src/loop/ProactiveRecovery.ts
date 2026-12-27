@@ -302,6 +302,8 @@ export class ProactiveRecovery {
 
                 const mutKey = makeKey(toolName, mutatedArgs);
                 if (usedInputs.has(mutKey)) continue;
+                // O portão julgou os argumentos originais; estes são outra chamada, que ninguém aprovou (ADR-005 §13).
+                if (ToolRegistry.requiresAuthorization(toolName, mutatedArgs)) continue;
 
                 log.info(`[RECOVERY] Trying arg mutation for "${toolName}": ${JSON.stringify(semSigilosos(toolName, mutatedArgs))}`);
                 const mutResult = await this.tryWithRetry(toolName, mutatedArgs, getTool, usedInputs);
@@ -345,6 +347,13 @@ export class ProactiveRecovery {
 
                 const fallKey = makeKey(fallbackName, adaptedArgs);
                 if (usedInputs.has(fallKey)) continue;
+                if (ToolRegistry.requiresAuthorization(fallbackName, adaptedArgs)) continue;
+                // O portão não pede aprovação do que o esquema recusa: quem despacha confere o esquema.
+                const recusa = validateToolArgs(fallbackTool as unknown as { parameters?: unknown }, adaptedArgs);
+                if (recusa) {
+                    log.info(`[RECOVERY] "${toolName}" — fallback "${fallbackName}" ignorado: ${recusa}`);
+                    continue;
+                }
 
                 log.info(`[RECOVERY] "${toolName}" failed — trying fallback "${fallbackName}"`);
                 try {

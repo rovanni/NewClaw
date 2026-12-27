@@ -774,6 +774,7 @@ export class GoalExecutionLoop {
                 result: 'failure',
                 error: falhaDaAcaoAprovada.error,
                 ...(acaoAprovada?.resultado ? { resultado: acaoAprovada.resultado } : {}),
+                ...(acaoAprovada?.entradaAlterada ? { entradaAlterada: acaoAprovada.entradaAlterada } : {}),
                 ...(acaoAprovada?.execucao ? { execucoes: [acaoAprovada.execucao] } : {}),
                 durationMs: 0,
                 executedAt: Date.now(),
@@ -2886,24 +2887,36 @@ export class GoalExecutionLoop {
             // `authOptions` — é isso que o handler de `needs_auth` precisa para bloquear o goal
             // com `pendingTxnId` e dar ao usuário como aprovar (botão nos canais de mensageria,
             // rota no Dashboard, ou "sim" por texto via GoalOrchestrator).
+            //
+            // ADR-005 §13: as referências {{step_N.output}} são resolvidas ANTES do portão, uma vez só. O que ele julga, o
+            // que a pessoa lê, o que a transação guarda e o que roda são os mesmos argumentos.
+            const alterados: string[] = [];
+            const argsDoPasso = step.toolName ? this.resolveStepRefs(step.toolArgs ?? {}, goal, state.saidasCompletas, alterados) : {};
+            // Num campo próprio, nunca no `output`: ele é dado para o passo seguinte, e a frase iria parar no arquivo da pessoa.
+            const entradaAlterada = alterados.length > 0 ? `este passo usou um texto diferente do original: ${alterados.join('; ')}` : undefined;
+            if (entradaAlterada) {
+                log.warn(`[STEP-REF-ALTERADO] goal=${goal.id} step=${step.id} tool=${step.toolName}: ${alterados.join('; ')}`);
+            }
             if (step.toolName && this.workflowEngine
-                && ToolRegistry.requiresAuthorization(step.toolName, step.toolArgs ?? {})) {
+                && ToolRegistry.requiresAuthorization(step.toolName, argsDoPasso)) {
                 const txn = this.workflowEngine.createTransaction(
                     goal.conversationId,
                     step.toolName,
-                    (step.toolArgs ?? {}) as Record<string, unknown>,
+                    argsDoPasso,
                     {
                         workflow: 'goal_step',
                         step: step.toolName,
                         userGoal: goal.userIntent.slice(0, 200),
+                        ...(entradaAlterada ? { entradaAlterada } : {}),
                     },
                 );
-                const authReq = this.authManager.formatRequest(step.toolName, step.toolArgs ?? {}, txn.id);
+                const authReq = this.authManager.formatRequest(step.toolName, argsDoPasso, txn.id);
+                const aviso = entradaAlterada ? `\n\nUm texto desta ação não é o original: ${alterados.join('; ')}.` : '';
                 log.warn(`[GoalLoop] [AUTH] step=${step.id} tool=${step.toolName} BLOQUEADO — aguardando autorização txn=${txn.id} (mode=${permissionRegistry.getMode()})`);
                 return {
                     outcome: 'needs_auth',
                     confidence: 0.9,
-                    output: authReq.text,
+                    output: authReq.text + aviso,
                     authOptions: authReq.options,
                     blocker: {
                         kind: 'missing_permission',
@@ -2916,7 +2929,7 @@ export class GoalExecutionLoop {
             }
 
             if (step.toolName) {
-                const { toolResult, stepMutations, entradaAlterada } = await this.dispatchToolStep(goal, step, step.toolName, channelContext, isAudioAlreadySent, state.saidasCompletas);
+                const { toolResult, stepMutations } = await this.dispatchToolStep(goal, step, step.toolName, argsDoPasso, channelContext, isAudioAlreadySent);
                 if (toolResult.success && toolResult.output) state.saidasCompletas?.set(chaveDaSaida(goal.planGeneration, step.id), toolResult.output);
                 // Sprint 0.8: caminho de tool direta é determinístico, sem heurística — sempre confiável.
                 return this.finalizeStepAttempt(goal, step, channelContext, cycle, startMs, toolResult, {
@@ -3161,19 +3174,15 @@ export class GoalExecutionLoop {
         goal: Goal,
         step: PlanStep,
         toolName: string,
+        /** Os argumentos do passo com as referências {{step_N.output}} já resolvidas — os mesmos que o portão julgou. */
+        resolvedArgs: Record<string, unknown>,
         channelContext: ChannelContext,
         isAudioAlreadySent?: () => boolean,
-        saidasCompletas?: Map<string, string>,
     ): Promise<{
         toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; exitCode?: number };
         stepMutations?: import('./GoalTypes').ToolMutation[];
-        entradaAlterada?: string;
     }> {
         // Execução via ToolRegistry com ProactiveRecovery (mutação de args + fallback)
-        // toolArgs pode ser undefined quando a tool não tem args obrigatórios — defaulta para {}
-        // Resolve referências {{step_N.output}} antes de executar (ex: write com content de exec anterior)
-        const alterados: string[] = [];
-        const resolvedArgs = this.resolveStepRefs(step.toolArgs ?? {}, goal, saidasCompletas, alterados);
         const registered = this.toolRegistry.get(toolName);
         log.info(
             `[TOOL-DISPATCH] goal=${goal.id} step=${step.id}` +
@@ -3221,11 +3230,6 @@ export class GoalExecutionLoop {
             { toolsTried: goal.toolsTried, userIntent: goal.userIntent },
         )));
         const toolResult = recoveryResult.result;
-        // Num campo próprio, nunca no `output`: ele é dado para o passo seguinte, e a frase iria parar no arquivo da pessoa.
-        const entradaAlterada = alterados.length > 0 ? `este passo usou um texto diferente do original: ${alterados.join('; ')}` : undefined;
-        if (entradaAlterada) {
-            log.warn(`[STEP-REF-ALTERADO] goal=${goal.id} step=${step.id} tool=${toolName}: ${alterados.join('; ')}`);
-        }
         let stepMutations: import('./GoalTypes').ToolMutation[] | undefined;
         if (recoveryResult.recovered) {
             const kind = recoveryResult.mutationKind ?? 'arg_mutation';
@@ -3252,7 +3256,7 @@ export class GoalExecutionLoop {
                 kind,
             }];
         }
-        return { toolResult, stepMutations, entradaAlterada };
+        return { toolResult, stepMutations };
     }
 
     /**
@@ -4019,6 +4023,7 @@ export class GoalExecutionLoop {
                 ...(alteracoes?.length ? { alteracoes } : {}),
                 ...(acao?.resultado ? { resultado: acao.resultado } : {}),
                 ...(acao?.exitCode !== undefined ? { exitCode: acao.exitCode } : {}),
+                ...(acao?.entradaAlterada ? { entradaAlterada: acao.entradaAlterada } : {}),
                 ...(acao?.execucao ? { execucoes: [acao.execucao] } : {}),
             });
         } else if (attemptRecording === 'finalize') {
