@@ -354,6 +354,11 @@ export interface GoalAttempt {
      */
     alteracoes?: string[];
     /**
+     * ADR-028 (emenda de 26/12/2026) — o que rodou neste attempt e pode ter mudado alguma coisa (`ToolResult.execucao`), inclusive o que
+     * falhou ou foi interrompido. Entra no recibo do objetivo que termina sem concluir.
+     */
+    execucoes?: string[];
+    /**
      * Sprint R1-R7 (docs/sprints-r1-r7-2026-07-13/REVISAO_ARQUITETURAL_SPRINT_R7_2026-07-13.md): artefatos que este
      * attempt declarou ter produzido — populado por `write` (o próprio `file_path`) e por
      * `exec_command` (linhas `ARTIFACT: <path>` no stdout, verificadas contra o disco antes

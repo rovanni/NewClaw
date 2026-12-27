@@ -353,7 +353,7 @@ async function main(): Promise<void> {
 
         // Painel: os campos que o script lê existem nas respostas reais.
         const html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf-8');
-        const destr = html.match(/const \{([^}]*)\} = await res\.json\(\);\s*renderPendingAuth/);
+        const destr = html.match(/const \{([^}]*)\} = await res\.json\(\);\s*(?:if \(!naTela[^\n]*\n\s*)?renderPendingAuth/);
         assert(!!destr, 'pré-condição: o painel desestrutura a resposta de /api/chat/active');
         const campos = (destr ? destr[1] : '').split(',').map((s) => s.split('=')[0].trim()).filter(Boolean);
         const painelTurnos = createTurnClient({ baseUrl: base, headers: { ...auth, ...ip(12) } });

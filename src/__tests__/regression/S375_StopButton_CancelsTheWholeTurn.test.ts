@@ -37,13 +37,15 @@ const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
 function orquestradorFalso(opts: { goalAtivo?: boolean } = {}) {
     const o = Object.create(GoalOrchestrator.prototype) as any;
     o.turnosAtivos = new Map();
+    o.aprovacoesEmAndamento = new Map();   // S577
     o.complementosAntesDoGoal = new Map();   // S500: o cancelamento descarta o que chegou junto com o turno
     const abandonados: string[] = [];
     o.goalStore = {
-        getActiveBySession: () => opts.goalAtivo ? { id: 'goal_1', status: 'executing' } : null,
+        getActiveBySession: () => opts.goalAtivo ? { id: 'goal_1', status: 'executing', attempts: [] } : null,
         markAbandonReason: () => undefined,
         setStatus: (id: string, st: string) => { if (st === 'abandoned') abandonados.push(id); },
     };
+    o.executionLoop = { estaExecutando: () => true };
     const chamadasAoAgente: string[] = [];
     o.agentLoop = { process: async (_c: string, msg: string) => { chamadasAoAgente.push(msg); return 'resposta do agente'; } };
     return { o, abandonados, chamadasAoAgente };

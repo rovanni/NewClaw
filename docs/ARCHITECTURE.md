@@ -34,8 +34,8 @@ Canal (Telegram/Discord/WhatsApp/Signal/Dashboard)
   MessageBus.processMessage()
         │  (dedup, fila por conversa, comandos, onboarding)
         ▼
-  agentMediaHandlers      — whisper (voz), vision/OCR (foto/documento-imagem), salva
-        │                    documentos no workspace
+  agentMediaHandlers      — whisper (voz, arquivo de áudio e vídeo), vision/OCR (foto/documento-imagem),
+        │                    salva documentos, fotos, áudios e vídeos no workspace
         ▼
   GoalOrchestrator / AgentLoop   — Core: planejamento, ferramentas, memória
         │
@@ -85,7 +85,7 @@ Canal
 |---|---|
 | `MessageBus` | Roteamento central: dedup por `messageId`, fila serial por conversa (`ConversationQueueManager`), comandos (`/clear` etc.), onboarding, dispara `agentMediaHandlers` e depois `GoalOrchestrator`/`AgentLoop`. |
 | `AgentController` | Facade — instancia e conecta adapters, `MessageBus`, `AgentLoop`, `WorkflowEngine`, registra ferramentas e media handlers. |
-| `agentMediaHandlers.ts` | `transcribeAttachment` (Whisper), `handleDocumentAttachment`/`handlePhotoAttachment` (Vision/OCR, salva no workspace). Aceita três origens de bytes: `fileId` (download via `adapter.downloadFile`), `attachment.url` (CDN direta, ex. Discord) ou `attachment.data` (base64 inline, ex. Dashboard web). |
+| `agentMediaHandlers.ts` | `transcribeAttachment` (nota de voz: a transcrição é o pedido), `handleMediaFileAttachment` (arquivo de áudio e vídeo: salva no workspace e transcreve a fala à parte), `handleDocumentAttachment`/`handlePhotoAttachment` (Vision/OCR, salva no workspace). Aceita três origens de bytes: `fileId` (download via `adapter.downloadFile`), `attachment.url` (CDN direta, ex. Discord) ou `attachment.data` (base64 inline, ex. Dashboard web). |
 | `GoalOrchestrator` / `AgentLoop` / `WorkflowEngine` | Planejamento, execução de ferramentas, memória, autorização de ações perigosas. |
 
 Nenhum arquivo em `src/loop/` importa qualquer `*Adapter` — confirmado por auditoria (zero
@@ -126,11 +126,11 @@ Todos implementam a interface `ChannelAdapter` (`src/channels/ChannelAdapter.ts`
 
 | Adapter | `downloadFile` | `sendVoice`/`sendDocument` | Como entrega bytes de anexo |
 |---|---|---|---|
-| Telegram | ✅ | ✅ | `fileId` → `bot.api.getFile` + download |
+| Telegram | ✅ | ✅ | `fileId` → `bot.api.getFile` + download (a Bot API só entrega a um bot arquivos de até 20 MB; acima disso o Core recebe o motivo) |
 | Discord | ❌ | ❌ | `attachment.url` (CDN pública) |
 | Web (Dashboard) | ❌ | ❌ | `attachment.data` (base64 inline, via `multipart/form-data`) |
-| WhatsApp | ❌ | ❌ | ⚠️ nenhum — ver "Gaps conhecidos" |
-| Signal | ❌ | ❌ | ⚠️ nenhum — ver "Gaps conhecidos" |
+| WhatsApp | ❌ | ❌ | `attachment.data`, baixado pelo adapter ao receber (`materializeAttachment`) |
+| Signal | ❌ | ❌ | `attachment.data`, lido do disco do signal-cli (`readAttachmentFile`; exige `SIGNAL_CLI_CONFIG_DIR`) |
 
 A diferença é **necessária**: cada plataforma entrega bytes de um jeito distinto (Telegram exige
 um segundo request autenticado por `fileId`; Discord expõe CDN pública; o Dashboard não tem
@@ -277,20 +277,9 @@ quantidade de texto que o Core emite diretamente**: transformar o que hoje é re
 para o LLM verbalizar. As mensagens de erro de anexo saem desse caminho na Sprint 013; as demais
 permanecem como débito conhecido.
 
-**WhatsApp e Signal não conseguem processar anexos hoje.** Ambos os adapters populam
-`ChannelAttachment.fileId` mas nunca implementam `downloadFile()` nem preenchem `.data`/`.url`.
-Como `agentMediaHandlers` só sabe obter bytes via `fileId`+`downloadFile` (só Telegram tem),
-`.url` (só Discord) ou `.data` (Web), uma foto/áudio/documento enviado por WhatsApp ou Signal cai
-no branch de erro (`"⚠️ Falha ao baixar o arquivo do canal ..."`) sem nunca chegar à IA.
-
-Correção real exigiria, por canal:
-* **WhatsApp**: usar `downloadMediaMessage` do Baileys para baixar o buffer no momento do
-  recebimento (ou implementar `downloadFile` no adapter).
-* **Signal**: `signal-cli` já grava o anexo em disco localmente — o adapter precisa ler esse
-  arquivo local e popular `attachment.data`.
-
-Isso não foi implementado agora porque é uma mudança em dois canais de produção que não há como
-testar neste ambiente (sem sessão WhatsApp/Signal ativa) — ver com o operador antes de mexer.
+**~~WhatsApp e Signal não conseguem processar anexos.~~ CORRIGIDO (issue 032, cobertura `S280`).** Os dois adapters entregam o
+conteúdo em `attachment.data`. Quando o arquivo passa do teto, vai só o tamanho declarado (`attachment.size`), e o Core diz esse
+motivo em vez de "falha ao baixar" (`S574`). Continua sem teste com sessão real de WhatsApp ou Signal neste ambiente.
 
 **~~O Web Dashboard não consegue aprovar ações perigosas.~~ CORRIGIDO em 04/08/2026.** O
 `WebChannelAdapter` recebe a mesma closure de `AgentController.createWorkflowCallback()` que os

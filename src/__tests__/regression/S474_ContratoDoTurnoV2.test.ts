@@ -61,7 +61,7 @@ function goalComMarcadores(conversa: string, over: Record<string, unknown> = {})
         description: 'MARCADOR_PROMPT pedido cru', planGeneration: 1, requiresAuth: false, createdAt: Date.now(),
         currentPlan: [
             { id: 's1', description: 'Coletar os logs de hoje', status: 'completed', toolName: 'exec_command', toolArgs: { command: 'MARCADOR_TOOLARGS' }, result: 'MARCADOR_RESULT', lastAttemptOutcome: 'success' },
-            { id: 's2', description: 'Analisar os registros de erro', status: 'executing', toolName: 'read_file', toolArgs: { path: 'MARCADOR_TOOLARGS' } },
+            { id: 's2', description: 'Analisar os registros de erro', status: 'pending', toolName: 'read_file', toolArgs: { path: 'MARCADOR_TOOLARGS' } },
             { id: 's3', description: 'Consolidar o diagnóstico', status: 'pending' },
         ],
         attempts: [{ stepId: 's1', result: 'success', output: 'MARCADOR_TENTATIVA', veredito: 'MARCADOR_VEREDITO', raciocinio: 'MARCADOR_RACIOCINIO' }],

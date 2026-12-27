@@ -25,6 +25,7 @@ import {
     MODALIDADE_FALA,
     pedidoFalado,
     ErroDeEnvio,
+    DownloadRecusado,
 } from './ChannelAdapter';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
@@ -463,14 +464,24 @@ export class MessageBus {
         if (msg.text.startsWith('/')) {
             const commandName = msg.text.split(' ')[0].toLowerCase();
             const priorityHandler = this.priorityCommandHandlers.get(commandName);
-            if (priorityHandler) {
+            if (typeof priorityHandler === 'function') {
                 const cleared = this.conversationQueues.clearQueue(queueId);
                 this.textosEmEspera.delete(queueId); // o que esperava a vez foi descartado junto
-                const response = await priorityHandler(msg).catch(() => null);
-                if (response && adapter) {
-                    await this.responder(adapter, msg, { text: response, format: 'plain' }).catch(() => {});
+                // A falha chega à pessoa: um /cancelar que não funcionou e não avisa deixa a tarefa rodando sem ninguém saber.
+                let falhou = false;
+                let response: string | null;
+                try {
+                    response = await priorityHandler(msg);
+                } catch (e) {
+                    falhou = true;
+                    log.error('priority_command_failed', e, `cmd=${commandName}`, { queueId, correlationId });
+                    response = `⚠️ Não consegui executar ${commandName}: ${errorMessage(e)}`;
                 }
-                log.info('priority_command_executed', `cmd=${commandName} clearedPending=${cleared}`, { queueId, correlationId });
+                if (response && adapter) {
+                    await this.responder(adapter, msg, { text: response, format: 'plain' })
+                        .catch((e) => log.warn('priority_command_reply_failed', errorMessage(e), { queueId, correlationId }));
+                }
+                if (!falhou) log.info('priority_command_executed', `cmd=${commandName} clearedPending=${cleared}`, { queueId, correlationId });
                 markDone(); // comando prioritário concluído — reentrega deve ser tratada como duplicata
                 return;
             }
@@ -904,7 +915,7 @@ export class MessageBus {
     /** Baixar arquivo por fileId no canal especificado */
     async downloadFile(channel: ChannelType, fileId: string): Promise<Buffer> {
         const adapter = this.adapters.get(channel);
-        if (!adapter?.downloadFile) throw new Error(`Adapter "${channel}" does not support downloadFile`);
+        if (!adapter?.downloadFile) throw new DownloadRecusado(`O conteúdo do arquivo não chegou pelo canal ${channel}.`);
         return adapter.downloadFile(fileId);
     }
 

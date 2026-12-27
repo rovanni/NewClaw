@@ -34,8 +34,8 @@ console.log('\n=== S394-1 — o adaptador do juiz preserva o trecho citado ===')
 {
     const d = adaptarGrounding({
         estado: 'reprovado', itens: [
-            { item: ERRADA, confere: 'nao', evidencia: 'E3', trecho: TRECHO },
-            { item: 'Assunto do e-mail do GitHub', confere: 'sim', evidencia: 'E3', trecho: 'Run failed: regressao - main' },
+            { item: ERRADA, confere: 'nao', evidencia: 'E3', trecho: TRECHO, citacaoConfere: true },
+            { item: 'Assunto do e-mail do GitHub', confere: 'sim', evidencia: 'E3', trecho: 'Run failed: regressao - main', citacaoConfere: true },
             { item: 'sem trecho', confere: 'sem_evidencia', evidencia: '' },
         ], confianca: 0.9, motivo: '',
     } as never);

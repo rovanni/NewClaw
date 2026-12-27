@@ -34,6 +34,7 @@ import { createLogger } from '../shared/AppLogger';
 import PQueue from 'p-queue';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { errorMessage } from '../shared/errors';
+import { partesDaMensagem } from '../shared/orcamentoDeTexto';
 import type { WorkflowCallbackFn, AuthDecision } from '../loop/WorkflowTypes';
 
 const log = createLogger('WhatsAppAdapter');
@@ -237,13 +238,16 @@ export class WhatsAppAdapter implements ChannelAdapter {
                     && response.options[0].value.startsWith('auth:');
 
                 if (hasStructuredOptions && response.options) {
+                    // O pedido inteiro, em partes de 1024 (limite da mensagem com botões); os botões vão na última.
+                    const partes = partesDaMensagem(text, 1024);
+                    for (const parte of partes.slice(0, -1)) await this.sock!.sendMessage(jid, { text: parte });
                     await this.sock!.sendMessage(jid, {
                         buttons: response.options.map(opt => ({
                             buttonId: opt.value,
                             buttonText: { displayText: opt.label },
                             type: 1 as const,
                         })),
-                        contentText: text.slice(0, 1024),
+                        contentText: partes[partes.length - 1],
                         headerType: 1 as const,
                     } as unknown as Parameters<WASocket['sendMessage']>[1]);
                     return;
@@ -393,8 +397,9 @@ export class WhatsAppAdapter implements ChannelAdapter {
             const data = await this.materializeAttachment(msg, declaredLength);
             if (data) attachments[0].data = data;
             // `data` ausente (teto excedido, sem socket, ou download falhou): attachment segue só
-            // com metadados — agentMediaHandlers.ts trata como "falha ao baixar" hoje mesmo, fato
-            // honesto para o Core, nunca decisão de encerrar o turno (RFC-004).
+            // com metadados. O tamanho declarado vai junto, para o Core separar "grande demais" de
+            // "não chegou" — fato honesto, nunca decisão de encerrar o turno (RFC-004).
+            attachments[0].size = toDeclaredBytes(declaredLength);
         }
 
         // ── Rota estruturada: protocolo "auth:<decision>:<txnId>" ─────────────

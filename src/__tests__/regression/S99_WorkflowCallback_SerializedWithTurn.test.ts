@@ -50,6 +50,7 @@ async function main() {
     };
 
     const fakeGoalOrchestrator = {
+        executarAprovacao: (_chave: string, fn: () => Promise<unknown>) => fn(), // S577
         getGoalStore: () => fakeGoalStore
     };
 

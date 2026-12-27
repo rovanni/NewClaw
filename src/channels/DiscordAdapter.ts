@@ -37,6 +37,7 @@ import { isSenderAllowed, isWithinScope } from './accessControl';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import { stripHtmlTags } from '../shared/stripHtmlTags';
+import { partesDaMensagem } from '../shared/orcamentoDeTexto';
 
 const log = createLogger('DiscordAdapter');
 
@@ -202,7 +203,10 @@ export class DiscordAdapter implements ChannelAdapter {
                             .setStyle(isApprove ? ButtonStyle.Success : ButtonStyle.Danger);
                     })
                 );
-                await channel.send({ content: response.text.slice(0, 2000), components: [row] });
+                // O pedido inteiro, em partes de 2000 (limite do Discord); os botões vão na última.
+                const partes = partesDaMensagem(response.text, 2000);
+                for (const parte of partes.slice(0, -1)) await channel.send(parte);
+                await channel.send({ content: partes[partes.length - 1], components: [row] });
                 return;
             }
 
@@ -350,7 +354,8 @@ export class DiscordAdapter implements ChannelAdapter {
                     } else if (contentType.startsWith('audio/')) {
                         type = 'audio';
                         attachments.push({
-                            type: contentType.includes('ogg') || contentType.includes('opus') ? 'voice' : 'audio',
+                            // Só a mensagem de voz do Discord traz a forma de onda; música em .ogg é arquivo.
+                            type: attachment.waveform ? 'voice' : 'audio',
                             fileId: attachment.id,
                             url: attachment.url,
                             fileName: attachment.name || undefined,
@@ -358,9 +363,9 @@ export class DiscordAdapter implements ChannelAdapter {
                             duration: undefined,
                         });
                     } else {
-                        type = 'document';
+                        type = contentType.startsWith('video/') ? 'video' : 'document';
                         attachments.push({
-                            type: 'document',
+                            type,
                             fileId: attachment.id,
                             url: attachment.url,
                             fileName: attachment.name || undefined,

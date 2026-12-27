@@ -104,3 +104,42 @@ guard de `runWithTools` e pelo `run()`. Cobertura: `S448-9`.
 - **Texto em pt-BR:** fixo do Core, mesmo débito de idioma do relato de progresso (ADR-027).
 - **Inconsistência anterior:** `memory_admin cleanup` protege `pref_*`, `memory_write delete` não — foi assim que
   `pref_workspace` saiu. Com a confirmação, quem decide é a dona; a proteção não foi unificada aqui.
+
+## Emenda de 26/12/2026: o recibo do objetivo que não conclui diz o que rodou
+
+**Problema.** O recibo "O que foi alterado neste objetivo" só conhece o que as ferramentas de memória e de agenda declaram. Caso
+real: um objetivo foi cancelado depois de um comando já ter trocado as faixas de uma playlist num serviço externo, e o recibo citou
+só a memória. Quem lê entende que nada mais mudou.
+
+**Decisão da operadora (26/12/2026):** o recibo ganha uma segunda lista, "Também foi executado, e pode ter alterado algo", só quando
+o objetivo é cancelado ou falha. Quando conclui, a resposta já conta o que foi feito e o recibo fica como era. Alternativas
+recusadas: listar sempre (ruído na maioria dos objetivos) e um aviso genérico sem dizer o quê.
+
+**Regra.** O NewClaw não sabe o efeito de um comando ou de uma chamada a um serviço, então não afirma nenhum: diz o que rodou.
+
+- `ToolResult.execucao` segue o caminho de `ToolResult.alteracao`: a própria ferramenta escreve a linha, no momento em que roda,
+  porque só ela sabe se a chamada chegou a rodar. Vai ao rastro, à tentativa (`GoalAttempt.execucoes`) e ao recibo. Vale também para
+  a chamada que falhou ou foi interrompida: ela pode ter mudado algo antes de parar.
+- Declaram: `exec_command` e `ssh_exec` (menos os comandos só de leitura), `api_request` (menos GET), `write`, `edit`,
+  `organize_workspace`, e no `browser` o clique e o envio de campo. O critério do que é só leitura é o de `podeMudarOAmbiente`, que
+  já existia (ADR-005 §9 e replano).
+- Não declaram: chamada recusada, conexão que não abriu e comando que não começou.
+- A linha tem até 160 caracteres, com o corte à vista. Sai sem segredos, sem o que vem depois do `?` no endereço de um serviço e sem o
+  valor digitado numa página. A limpeza de segredos (`ocultarCredenciais`) passou a reconhecer formatos que só aparecem num comando ou
+  num endereço: token de bot do Telegram, webhook do Slack e do Discord, e a senha de `curl -u`, `mysql -p`, `sshpass -p` e
+  `redis-cli -a`. Vale também para tudo o que já usava essa limpeza.
+- Quando passa de dez, saem as últimas, e a que se repetiu conta no lugar da última vez.
+- Objetivo parado à espera de aprovação ou de resposta ainda não terminou: sem a segunda lista.
+- Cancelar um objetivo que está parado respondia sem recibo nenhum, nem o da memória: o recibo é escrito pelo laço do objetivo, e
+  parado não há laço rodando. Agora ele sai na resposta do `/cancelar` e da recusa escrita. Um pedido novo que encerra o objetivo
+  parado também conta o que ele já tinha rodado, em qualquer desfecho do pedido novo (o aviso só aparecia quando dava certo).
+- O `/cancelar` interrompe a ação aprovada que está rodando, pelo botão ou por texto (ADR-005 §11). A resposta diz que ela recebeu a
+  ordem de parar; antes dizia "Operação cancelada" ou "Nada em andamento" (achado no teste real de 26/12/2026). O recibo do
+  cancelamento sai antes de ela parar; quando ela para, outra mensagem diz o que rodou (antes: "Autorização processada.").
+- Um pedido novo não interrompe essa ação, e o aviso dele não diz mais que ela foi cancelada.
+- A etapa do agente que para com erro passa a registrar o que já tinha feito, inclusive as alterações de memória, que se perdiam.
+
+**Limites conhecidos.** `exec_command` com `ssh://` não separa a falha de conexão do comando que falhou lá: aparece com "terminou com
+código 255". Um clique que só muda de página também aparece, porque a ferramenta não sabe o que o botão faz.
+
+Cobertura: `S575`, `S577`.

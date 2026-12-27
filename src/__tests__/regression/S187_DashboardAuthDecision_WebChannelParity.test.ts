@@ -83,7 +83,7 @@ async function main() {
                     return { output: 'comando executado' };
                 },
             },
-            goalOrchestrator: { getGoalStore: () => ({ getByTxnId: () => null }) },
+            goalOrchestrator: { executarAprovacao: (_c: string, fn: () => unknown) => fn(), getGoalStore: () => ({ getByTxnId: () => null }) },
             agentLoop: { esquecerAutorizacao: () => {}, resumeFromWorkflow: async () => 'Ação concluída após autorização.' }, // S456
         };
 
@@ -94,7 +94,7 @@ async function main() {
         // Mesmo caminho da rota POST /api/chat/auth-decision: registra o pending do requestId,
         // dispara o callback, e o texto chega pelo send() normal do adapter.
         const requestId = 'req-s187';
-        const responsePromise = adapter.waitForResponse(requestId, 'web-session', 5000);
+        const responsePromise = adapter.waitForResponse(requestId, 'web-session');
         await adapter.workflowCallback!('web-session', 'txn-s187', 'approved', requestId);
         const response = await responsePromise;
         sentText = response.text ?? null;

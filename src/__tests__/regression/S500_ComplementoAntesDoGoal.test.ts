@@ -64,6 +64,7 @@ type Modo = 'goal' | 'conversa';
 /** Visão dos privados do GoalOrchestrator usados pela bancada. */
 interface Interno {
     turnosAtivos: Map<string, AbortController>;
+    aprovacoesEmAndamento: Map<string, Map<AbortController, number>>;
     complementosAntesDoGoal: Map<string, string[]>;
     goalStore: GoalStore;
     processarTurno: (conversationId: string, message: string) => Promise<string>;
@@ -78,6 +79,7 @@ function montar() {
     // Campos privados que o construtor (não executado aqui) inicializaria.
     const interno = orq as unknown as Interno;
     interno.turnosAtivos = new Map();
+    interno.aprovacoesEmAndamento = new Map();
     interno.complementosAntesDoGoal = new Map();
     interno.goalStore = goalStore;
 

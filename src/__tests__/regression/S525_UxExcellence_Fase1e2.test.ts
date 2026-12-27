@@ -109,7 +109,7 @@ function main(): void {
         const agora = Date.now();
         const goalSemAvanco: any = {
             currentPlan: [
-                { id: 's1', description: 'baixar faixas faltantes com yt-dlp', status: 'executing' },
+                { id: 's1', description: 'baixar faixas faltantes com yt-dlp', status: 'pending' },
             ],
             attempts: [],
         };
@@ -123,7 +123,7 @@ function main(): void {
         const goalComAvanco: any = {
             currentPlan: [
                 { id: 's1', description: 'baixar faixas faltantes com yt-dlp', status: 'completed', executedAt: agora - 30_000 },
-                { id: 's2', description: 'criar playlist Internacional.m3u', status: 'executing' },
+                { id: 's2', description: 'criar playlist Internacional.m3u', status: 'pending' },
             ],
             attempts: [
                 { planStepId: 's1', result: 'success', executedAt: agora - 30_000 },

@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { Message } from './memoryTypes';
 import { createLogger } from '../shared/AppLogger';
 import { sqliteUtcToIso } from '../shared/sqliteTimestamp';
+import { PALAVRAS_VAZIAS, normalizarParaBusca } from '../shared/palavrasDoTexto';
 import { serializeAttachment, type ResponseAttachment } from '../channels/ChannelAdapter';
 const log = createLogger('ConversationRepository');
 
@@ -74,13 +75,6 @@ export interface BuscaNaConversa {
     trechos: TrechoDaConversa[];
     totalDeAchados: number;
     achadosMostrados: number;
-}
-
-const PALAVRAS_VAZIAS = new Set(['o', 'a', 'os', 'as', 'de', 'do', 'da', 'dos', 'das', 'em', 'no', 'na', 'nos', 'nas', 'um', 'uma', 'uns', 'umas', 'e', 'ou', 'mas', 'se', 'que', 'nao', 'para', 'com', 'por', 'como', 'isso', 'esse', 'essa', 'estes', 'estas', 'aquilo', 'pode', 'the', 'is', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by']);
-
-/** Forma comparável de um texto: minúsculas, sem acento. Só forma — não interpreta nada. */
-function normalizarParaBusca(texto: string): string {
-    return texto.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
 /** Termos da busca: palavras de 3+ letras, sem as palavras vazias, sem repetição. */

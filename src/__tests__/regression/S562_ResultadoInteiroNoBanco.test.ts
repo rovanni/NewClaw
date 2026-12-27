@@ -219,14 +219,14 @@ async function main(): Promise<void> {
     const controlador = {
         sessionManager: { withMutex: (_: string, f: () => Promise<void>) => f(), recordAssistantMessage: async () => {} },
         workflowEngine: { getTransaction: () => undefined, resume: async () => { daAprovacao = await ToolRegistry.get('falsa562')!.execute({}) as ToolResult; return { success: true, output: daAprovacao.output, decision: 'approved' }; } },
-        agentLoop: { esquecerAutorizacao: () => {}, resumeFromWorkflow: async () => 'feito' }, goalOrchestrator: { getGoalStore: () => ({ getByTxnId: () => null }) },
+        agentLoop: { esquecerAutorizacao: () => {}, resumeFromWorkflow: async () => 'feito' }, goalOrchestrator: { executarAprovacao: executarNaConversa, getGoalStore: () => ({ getByTxnId: () => null }) },
     };
     const retomar = (AgentController.prototype as unknown as { createWorkflowCallback: (...a: unknown[]) => (...a: unknown[]) => Promise<void> }).createWorkflowCallback.call(controlador, { send: async () => ({}) }, 'telegram');
     await retomar('ana', 'txn1', 'approved', {});
     assert(nDias() === 1, 'responder a um pedido de aprovação conta');
     assert(!!daAprovacao?.resultado && r.ler(daAprovacao.resultado.id, ANA).situacao === 'achado', 'a ação aprovada é guardada para a conversa de quem aprovou');
 
-    controlador.goalOrchestrator = { getGoalStore: () => ({ getByTxnId: (t: string) => (t === 'txn-g' ? { id: 'g-do-botao' } : null) }), resumeFromAuth: async () => 'feito' } as never;
+    controlador.goalOrchestrator = { executarAprovacao: executarNaConversa, getGoalStore: () => ({ getByTxnId: (t: string) => (t === 'txn-g' ? { id: 'g-do-botao' } : null) }), resumeFromAuth: async () => 'feito' } as never;
     const objetivoDe = (x?: ToolResult) => (db.prepare('SELECT objetivo FROM resultados_de_ferramenta WHERE id = ?').get(x?.resultado?.id) as { objetivo: string | null } | undefined)?.objetivo;
     assert(objetivoDe(daAprovacao) === null, 'ação aprovada fora de um objetivo: sem dono');
     await retomar('ana', 'txn-g', 'approved', {});

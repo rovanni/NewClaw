@@ -72,6 +72,7 @@ const ferramenta = (nome: string, saida: string, dangerous = false, extra: objec
 ferramenta('s567_consultar', 'TOTAL-APURADO-98');
 ferramenta('s567_registrar', 'registro 17 criado');
 ferramenta('s567_publicar', 'publicado', true);
+ferramenta('s567_apagar', 'apagado', true, { confirmacaoDoDono: (a: any) => a.alvo === 'TOTAL-APURADO-98' ? { acao: 'Apagar o total', detalhes: [a.alvo] } : null });
 ferramenta('s567_digitar', 'digitado', true, { argumentosSigilosos: ['value'] });
 
 const plano = (terceira: object = { id: 'step_3', description: 'Publicar o relatório', toolName: 's567_publicar', toolArgs: { alvo: 'mural' } }): string => JSON.stringify({
@@ -265,7 +266,7 @@ async function main(): Promise<void> {
         ({ c, id } = await cair(opcoes));
         opcoes.agentePede.params = { alvo: 'outro mural' };
         const outraChamada = await c.dizer(CONTINUE);
-        assert(/houve outra ação \(s567_publicar \{"alvo":"mural"\}\).*pode ter acontecido/.test(outraChamada.text), 'e diz qual foi a ação, quando a que ele pede agora é outra', outraChamada.text);
+        assert(/houve outra ação \(s567_publicar: \{"alvo":"mural"\}\).*pode ter acontecido/.test(outraChamada.text), 'e diz qual foi a ação, quando a que ele pede agora é outra', outraChamada.text);
         // A etapa interrompida termina sem repetir a ação, e a seguinte a pede escrita de outro jeito.
         const passos = JSON.parse(plano()).steps.slice(0, 2);
         const emDuas = { plano: JSON.stringify({ strategy: 'somar e publicar', steps: [...passos, { id: 'step_3', description: 'Somar' }, { id: 'step_4', description: 'Publicar o relatório' }] }), agentePede: { ...opcoes.agentePede, params: { alvo: 'mural' } as Record<string, unknown> } };
@@ -276,7 +277,23 @@ async function main(): Promise<void> {
         c.db.prepare('UPDATE goals SET acao_em_curso = NULL WHERE id = ?').run(id);
         emDuas.agentePede.params = { alvo: 'o mural' };
         const naOutraEtapa = await c.dizer(CONTINUE);
-        assert(/houve outra ação \(s567_publicar \{"alvo":"mural"\}\)/.test(naOutraEtapa.text), 'a etapa seguinte também avisa', naOutraEtapa.text);
+        assert(/houve outra ação \(s567_publicar: \{"alvo":"mural"\}\)/.test(naOutraEtapa.text), 'a etapa seguinte também avisa', naOutraEtapa.text);
+        // Junção com o #138 e o #147: o aviso é parte do pedido, e o recibo do cancelamento conta tudo o que pode ter acontecido.
+        const comSenha = { plano: plano({ id: 'step_3', description: 'Publicar o relatório' }), agentePede: { tool: 's567_publicar', params: { alvo: 'curl -u ana:Senha-Ficticia-567 https://exemplo.test/mural' } as Record<string, unknown> } };
+        ({ c, id } = await cair(comSenha));
+        comSenha.agentePede.params = { alvo: 'outro mural' };
+        const semSenha = await c.dizer(CONTINUE);
+        assert(/houve outra ação \(s567_publicar: .*exemplo\.test/.test(semSenha.text) && !semSenha.text.includes('Senha-Ficticia-567'), 'o aviso não mostra a credencial da ação interrompida', semSenha.text);
+        const { mensagem } = c.orq.cancelarTurno('telegram', 'ana');
+        assert(/pode ter alterado algo:[^]*s567_publicar: .*exemplo\.test.*sem resultado/.test(mensagem) && !mensagem.includes('Senha-Ficticia-567'), 'cancelado depois de retomado, o recibo conta a ação interrompida', mensagem);
+        // Fora do modo SAFE, só pede confirmação a chamada que apaga: a referência escrita no plano não apaga nada; o valor dela, sim.
+        ({ c, id } = await cair());
+        const gravado = c.goalStore.getById(id);
+        c.goalStore.update(id, { currentPlan: gravado.currentPlan.map((e: any) => e.id === 'step_3' ? { ...e, toolName: 's567_apagar', toolArgs: { alvo: '{{step_1.output}}' } } : e) });
+        permissionRegistry.setMode(OperationalMode.DEVELOPER, 's567');
+        const resolvido = await c.dizer(CONTINUE);
+        permissionRegistry.setMode(OperationalMode.SAFE, 's567');
+        assert(vezes('s567_apagar') === 0 && !!c.goalStore.getById(id).pendingTxnId && !/Faço de novo/.test(resolvido.text), 'o que decide se haverá pedido são os argumentos resolvidos, como no portão', resolvido.text);
         ({ c, id } = await cair());
         permissionRegistry.setMode(OperationalMode.DEVELOPER, 's567');
         const semAprovacao = await c.dizer(CONTINUE);

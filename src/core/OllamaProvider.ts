@@ -1,6 +1,6 @@
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, StreamChunk, OpenAIChatResponse, RawApiChunk, RawToolCall, ModelInfo, AttemptTelemetry, mensagemSemModeloEscolhido, silencioDoModeloMs, corpoJsonDaChamada } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, StreamChunk, OpenAIChatResponse, RawApiChunk, RawToolCall, ModelInfo, NiveisDeRaciocinio, PedidoDeRaciocinio, AttemptTelemetry, mensagemSemModeloEscolhido, silencioDoModeloMs, corpoJsonDaChamada } from './providerTypes';
 import { guessCapabilities, mapOllamaCapabilities } from './modelCapabilityHeuristics';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { assertNotSsrfTarget } from './ssrfGuard';
@@ -108,6 +108,30 @@ export const NO_MODEL_CONFIGURED_MESSAGE = mensagemSemModeloEscolhido('ollama', 
 // A janela de silêncio vive em providerTypes (módulo-folha): o motor de validação usa a mesma regra sem depender do provedor.
 export { silencioDoModeloMs };
 
+/** O /api/show responde em milissegundos; sem resposta neste tempo, segue-se sem a informação (nunca se espera por ela). */
+const CONSULTA_DO_MODELO_MS = 5_000;
+
+/** `thinking` do /api/show: `{ values: [false, "high", "max"], default: "high" }`. Qualquer outra forma = não informado (null). */
+export function lerNiveisDeclarados(thinking: unknown): NiveisDeRaciocinio | null {
+    const t = thinking as { values?: unknown; default?: unknown } | null | undefined;
+    const texto = (v: unknown): string => (typeof v === 'boolean' || typeof v === 'string' ? String(v).trim() : '');
+    const niveis = Array.isArray(t?.values) ? [...new Set(t.values.map(texto).filter(Boolean))] : [];
+    if (!niveis.length) return null;
+    const padrao = texto(t?.default);
+    return { niveis, ...(padrao ? { padrao } : {}) };
+}
+
+/**
+ * O campo `think` do corpo da chamada (ADR-014, ADR-062). Sem pedido, ou `livre`: nenhum campo, e o modelo usa o padrão dele.
+ * `desligado` e `menor_nivel` mandam o mesmo `false`: o Ollama desliga quem pode e usa o menor nível de quem não pode.
+ */
+export function campoThink(pedido: PedidoDeRaciocinio | undefined): { think?: boolean | string } {
+    if (!pedido || pedido === 'livre') return {};
+    if (pedido === 'desligado' || pedido === 'menor_nivel') return { think: false };
+    const nivel = pedido.slice('nivel:'.length);
+    return { think: nivel === 'true' ? true : nivel === 'false' ? false : nivel };
+}
+
 export class OllamaProvider implements ILLMProvider {
     name = 'ollama';
     /** ADR-027: o streaming para só por silêncio (CONNECTION_TIMEOUT / ACTIVITY_TIMEOUT em streamChat). */
@@ -128,6 +152,20 @@ export class OllamaProvider implements ILLMProvider {
     getModel(): string { return this.model; }
     setModel(model: string): void { this.model = model; }
     setBaseUrl(url: string): void { this.baseUrl = url; }
+
+    /** ADR-062: o que cada servidor respondeu sobre os níveis de cada modelo. Estático: há uma instância por chamada. */
+    private static readonly niveisCache = new Map<string, { em: number; valor: NiveisDeRaciocinio | null | undefined }>();
+
+    /**
+     * Os níveis de raciocínio que o servidor declara para o modelo (`thinking` do /api/show). `null` = ele respondeu sem informar;
+     * undefined = não respondeu. Quem deixou a consulta esgotar o tempo só é perguntado de novo depois de 30 s: sem isso, cada chamada
+     * esperaria o tempo inteiro. Conexão recusada responde na hora e não fica guardada.
+     */
+    async niveisDeclarados(modelo: string = this.model): Promise<NiveisDeRaciocinio | null | undefined> {
+        const guardado = OllamaProvider.niveisCache.get(`${this.baseUrl}|${modelo}`);
+        if (guardado && Date.now() - guardado.em < (guardado.valor === undefined ? 30_000 : 5 * 60_000)) return guardado.valor;
+        return (await this.consultarModelo(modelo)).niveis;
+    }
 
     private janelasCache?: { em: number; porModelo: Map<string, ModelInfo> };
 
@@ -156,8 +194,9 @@ export class OllamaProvider implements ILLMProvider {
     /**
      * Lista os modelos instalados no servidor Ollama (local ou cloud) via /api/tags.
      * Único ponto de leitura desse endpoint — antes duplicado inline em routes/providers.ts.
-     * `conferirArquivos`: confirma no /api/show que cada modelo LOCAL abre (uma chamada por modelo). Só o catálogo que a
-     * pessoa vê pede isso (ModelRegistryService); quem só lê a janela de contexto no meio do turno (janelaEfetiva) não espera.
+     * `conferirArquivos`: pergunta ao /api/show de cada modelo se ele abre (só os LOCAIS têm arquivo aqui) e que níveis de
+     * raciocínio aceita (ADR-062, todos). Só o catálogo que a pessoa vê pede isso (ModelRegistryService); quem só lê a janela de
+     * contexto no meio do turno (janelaEfetiva) não espera.
      */
     async discoverModels(opcoes: { conferirArquivos?: boolean } = {}): Promise<ModelInfo[]> {
         assertNotSsrfTarget(this.baseUrl);
@@ -178,9 +217,8 @@ export class OllamaProvider implements ILLMProvider {
         // e ainda anuncia "completion" (medido em 08/12/2026: nomic-embed-text:v1.5, um modelo de busca, aparecia como Chat e
         // "Disponível" no painel, com /api/show respondendo "O sistema não pode encontrar o arquivo especificado"). Quem confirma
         // que um modelo LOCAL roda é o /api/show, que lê os arquivos. Modelo de nuvem (remote_host) não tem arquivo aqui.
-        const falhas = opcoes.conferirArquivos
-            ? await Promise.all(modelos.map(m => m.remote_host ? Promise.resolve(undefined) : this.motivoDeNaoRodar(m.name, headers)))
-            : [];
+        const fichas = opcoes.conferirArquivos ? await Promise.all(modelos.map(m => this.consultarModelo(m.name))) : [];
+        const falhas = modelos.map((m, i) => (m.remote_host ? undefined : fichas[i]?.motivoDeNaoRodar));
         return modelos.map((m, i) => ({
             id: m.name,
             provider: 'ollama',
@@ -193,26 +231,36 @@ export class OllamaProvider implements ILLMProvider {
             // antiga do servidor). Quando o campo vem preenchido, mapOllamaCapabilities ainda
             // recebe o nome pra complementar 'code' — ver comentário em modelCapabilityHeuristics.ts.
             capabilities: m.capabilities?.length ? mapOllamaCapabilities(m.capabilities, m.name) : guessCapabilities(m.name),
+            ...(fichas[i]?.niveis ? { raciocinio: fichas[i].niveis } : {}),
             ...(falhas[i] ? { status: 'unavailable' as const, unavailableReason: falhas[i] } : { status: 'available' as const }),
         }));
     }
 
     /**
-     * O que o Ollama responde quando NÃO consegue abrir um modelo local (/api/show com erro HTTP), nas palavras dele. Sem resposta
-     * do servidor (rede, servidor caindo no meio) não há evidência de nada: devolve undefined e o modelo segue como listado.
+     * O que o /api/show diz de um modelo. `motivoDeNaoRodar`: a resposta do Ollama quando NÃO consegue abrir um modelo local (erro
+     * HTTP), nas palavras dele. `niveis`: ver `niveisDeclarados`. Sem resposta do servidor (rede, servidor caindo no meio) não há
+     * evidência de nada: os dois vêm undefined e o modelo segue como listado.
      */
-    private async motivoDeNaoRodar(nome: string, headers: Record<string, string>): Promise<string | undefined> {
+    private async consultarModelo(nome: string): Promise<{ motivoDeNaoRodar?: string; niveis?: NiveisDeRaciocinio | null }> {
+        assertNotSsrfTarget(this.baseUrl);
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (this.apiKey) headers['Authorization'] = `Bearer ${this.apiKey}`;
         let resp: Response;
+        let corpo: string;
         try {
-            resp = await fetch(`${this.baseUrl}/api/show`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: nome }) });
-        } catch {
-            return undefined;
+            resp = await fetch(`${this.baseUrl}/api/show`, { method: 'POST', headers, body: JSON.stringify({ model: nome }), signal: AbortSignal.timeout(CONSULTA_DO_MODELO_MS) });
+            corpo = await resp.text();
+        } catch (err) {
+            if ((err as Error)?.name === 'TimeoutError') OllamaProvider.niveisCache.set(`${this.baseUrl}|${nome}`, { em: Date.now(), valor: undefined });
+            return {};
         }
-        if (resp.ok) return undefined;
-        const corpo = await resp.text().catch(() => '');
-        let erro = '';
-        try { erro = String((JSON.parse(corpo) as { error?: unknown }).error ?? ''); } catch { erro = corpo; }
-        return erro.trim() || `/api/show respondeu HTTP ${resp.status}`;
+        let ficha: { error?: unknown; thinking?: unknown } | null | undefined;
+        try { ficha = JSON.parse(corpo) as typeof ficha; } catch { ficha = undefined; }
+        if (!resp.ok) return { motivoDeNaoRodar: String(ficha ? ficha.error ?? '' : corpo).trim() || `/api/show respondeu HTTP ${resp.status}` };
+        if (!ficha) return {};
+        const niveis = lerNiveisDeclarados(ficha.thinking);
+        OllamaProvider.niveisCache.set(`${this.baseUrl}|${nome}`, { em: Date.now(), valor: niveis });
+        return { niveis };
     }
 
     async chat(messages: LLMMessage[], tools?: ToolDefinition[], options?: ChatOptions): Promise<LLMResponse> {
@@ -249,7 +297,7 @@ export class OllamaProvider implements ILLMProvider {
      *
      * Handles partial buffers (lines broken between chunks).
      */
-    async *streamChat(messages: LLMMessage[], tools?: ToolDefinition[], customTimeoutMs?: number, externalSignal?: AbortSignal, reasoningIntensive?: boolean, raciocinio?: 'desligado' | 'livre', saidaJson?: boolean, limiteDeSaida?: number): AsyncGenerator<StreamChunk> {
+    async *streamChat(messages: LLMMessage[], tools?: ToolDefinition[], customTimeoutMs?: number, externalSignal?: AbortSignal, reasoningIntensive?: boolean, raciocinio?: PedidoDeRaciocinio, saidaJson?: boolean, limiteDeSaida?: number): AsyncGenerator<StreamChunk> {
         if (!this.model) throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
         const streamId = `str-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -299,8 +347,7 @@ export class OllamaProvider implements ILLMProvider {
             model: this.model,
             messages: messages.map(m => ({ role: m.role, content: m.content, images: m.images })),
             stream: true,
-            // ADR-014: tipo de validação que declara raciocínio desligado → o Ollama não raciocina antes de responder.
-            ...(raciocinio === 'desligado' ? { think: false } : {}),
+            ...campoThink(raciocinio),
             ...(saidaJson ? { format: 'json' } : {}),   // saída estruturada (ver ChatFallbackOptions.saidaJson)
             // ADR-024: limite de tokens de saída, quando quem chama declara (o modelo para sozinho, sem relógio).
             options: { num_ctx: numCtx, ...(limiteDeSaida && limiteDeSaida > 0 ? { num_predict: Math.round(limiteDeSaida) } : {}) },
@@ -447,7 +494,7 @@ export class OllamaProvider implements ILLMProvider {
      * Consume the streaming generator and collect full response.
      * On stream failure, throws — caller handles retries and fallback.
      */
-    private async _consumeStream(messages: LLMMessage[], tools?: ToolDefinition[], customTimeoutMs?: number, externalSignal?: AbortSignal, reasoningIntensive?: boolean, telemetry?: AttemptTelemetry, raciocinio?: 'desligado' | 'livre', saidaJson?: boolean, limiteDeSaida?: number): Promise<LLMResponse> {
+    private async _consumeStream(messages: LLMMessage[], tools?: ToolDefinition[], customTimeoutMs?: number, externalSignal?: AbortSignal, reasoningIntensive?: boolean, telemetry?: AttemptTelemetry, raciocinio?: PedidoDeRaciocinio, saidaJson?: boolean, limiteDeSaida?: number): Promise<LLMResponse> {
         let content = '';
         let thinking = '';
         const toolCalls: RawToolCall[] = [];
@@ -560,7 +607,7 @@ export class OllamaProvider implements ILLMProvider {
      * Fallback: non-streaming request when streaming fails.
      * Only safe to call as last resort from chatWithFallback.
      */
-    public async fallbackNonStreaming(messages: LLMMessage[], tools?: ToolDefinition[], customTimeoutMs?: number, externalSignal?: AbortSignal, raciocinio?: 'desligado' | 'livre', saidaJson?: boolean, limiteDeSaida?: number, tele?: AttemptTelemetry): Promise<LLMResponse> {
+    public async fallbackNonStreaming(messages: LLMMessage[], tools?: ToolDefinition[], customTimeoutMs?: number, externalSignal?: AbortSignal, raciocinio?: PedidoDeRaciocinio, saidaJson?: boolean, limiteDeSaida?: number, tele?: AttemptTelemetry): Promise<LLMResponse> {
         if (!this.model) throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
         const numCtx = this.numCtx;
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -583,7 +630,7 @@ export class OllamaProvider implements ILLMProvider {
                     model: this.model,
                     messages,
                     stream: false,
-                    ...(raciocinio === 'desligado' ? { think: false } : {}),   // ADR-014
+                    ...campoThink(raciocinio),
                     ...(saidaJson ? { format: 'json' } : {}),
                     options: { num_ctx: numCtx, ...(limiteDeSaida && limiteDeSaida > 0 ? { num_predict: Math.round(limiteDeSaida) } : {}) },
                     tools: tools ? tools.map(t => ({

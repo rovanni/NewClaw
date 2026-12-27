@@ -40,6 +40,7 @@ import { traceManager, ExecutionTrace } from '../core/ExecutionTrace';
 import { AgentFSM, AgentFSMEvent, type AgentFSMState } from './AgentFSM';
 import { FSMHistoryStore } from './FSMHistoryStore';
 import { descreverArgumentos, semSigilosos } from '../shared/argumentosDaChamada';
+import type { GoalAttempt } from '../shared/domainTypes';
 import { ToolRegistry, DIRECT_DELIVERABLE_TOOLS } from '../core/ToolRegistry';
 import { comSegredos, validateToolArgs } from '../core/ToolRegistry';
 import { isReadOnlyExecCommand } from '../tools/exec_command';
@@ -54,7 +55,8 @@ import { comecoEFim, limiteComum } from '../shared/orcamentoDeTexto';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
 import type { WorkflowEngine } from './WorkflowEngine';
-import { MENSAGEM_PEDIDO_FECHADO, soRespondeAoPedido, type ContinuationContext, type WorkflowStepResult, type AuthDecision } from './WorkflowTypes';
+import { sinalDoTurno } from '../shared/turnCancellation';
+import { mensagemDaAcaoCancelada, MENSAGEM_PEDIDO_FECHADO, soRespondeAoPedido, type ContinuationContext, type WorkflowStepResult, type AuthDecision } from './WorkflowTypes';
 
 import {
     ToolResult, ToolExecutor, LoopMetrics, ChannelContext,
@@ -567,6 +569,7 @@ export class AgentLoop {
         this.skillLearner = skillLearner as SkillLearner;
         this.skillLoader = skillLoader as SkillLoader;
         this.profileRegistry = new ModelProfileRegistry(config.modelRouter, providerFactory);
+        providerFactory.definirNiveis?.(config.modelRouter);   // ADR-062
         this.intentRouter = new UnifiedIntentRouter(this.skillLearner, providerFactory);
         this.stateManager = new AgentStateManager(memory);
         this.protocolParser = new ProtocolParser();
@@ -642,6 +645,7 @@ export class AgentLoop {
                 cfg.modelRouter as Partial<import('./ModelProfileRegistry').ProfileRegistryConfig> & Record<string, string>,
                 this.providerFactory
             );
+            this.providerFactory.definirNiveis?.(cfg.modelRouter);   // ADR-062
             log.info('[updateConfig] ModelProfileRegistry reloaded with updated modelRouter');
 
             const { observerModel, plannerModel, riskModel, classifierModel } = cfg.modelRouter;
@@ -738,10 +742,19 @@ export class AgentLoop {
         const alteracoesAntes = ctx.alteracoesAntes ?? [];
         const recibo = [...alteracoesAntes, ...(result.alteracao ? [result.alteracao] : [])];
         const comRecibo = (texto: string) => AgentLoop.comAlteracoes(texto, recibo);
+        // Cancelado: não há resposta a escrever, só o fato e o que a ação fez antes de parar.
+        const cancelado = (): boolean => sinalDoTurno()?.aborted === true;
+        const encerradoPeloCancelamento = () => {
+            log.info(`[WF] cancelado pelo usuário conv=${conversationId} decision=${result.decision} success=${result.success}`);
+            return isApproved
+                ? AgentLoop.reciboDoObjetivo(mensagemDaAcaoCancelada(result.success), [{ alteracoes: recibo, execucoes: result.acao?.execucao ? [result.acao.execucao] : [] }], true, 'no pedido anterior')
+                : comRecibo('❌ Ação cancelada.');
+        };
 
         log.info(`[WF] resume conv=${conversationId} decision=${result.decision} success=${result.success} workflow=${ctx.workflow}`);
         // Limpa o safety net legado — o WorkflowEngine já resolveu, authManager não deve disparar
         this.authManager.removePending(conversationId);
+        if (cancelado()) return encerradoPeloCancelamento();
 
         const systemInstruction = isApproved
             ? result.success
@@ -838,10 +851,12 @@ export class AgentLoop {
             const response = await this.callLLMWithFallback(
                 messages, [], profile, new AbortController().signal, 'workflow-synthesis'
             );
+            if (cancelado()) return encerradoPeloCancelamento();
             const text = extractFinalText(response, null);
             log.info(`[WF] synthesis done conv=${conversationId} chars=${text.length}`);
             return comRecibo(text || `${desfecho}\n\n⚠️ Sem resposta do modelo.`);
         } catch (err) {
+            if (cancelado()) return encerradoPeloCancelamento();
             log.error('[WF] resumeFromWorkflow LLM error:', err);
             return comRecibo(`${desfecho}\n\n⚠️ Erro ao gerar resposta.`);
         }
@@ -1296,18 +1311,40 @@ export class AgentLoop {
      * bloqueou a resposta de um turno que tinha mesclado, atualizado e apagado nós da memória, e ela nunca soube das
      * mudanças. Texto fixo do núcleo em pt-BR (mesmo débito de idioma do relato de progresso, ADR-027).
      */
-    static comAlteracoes(texto: string, alteracoes: readonly string[], onde: 'neste turno' | 'neste objetivo' = 'neste turno'): string {
+    static comAlteracoes(texto: string, alteracoes: readonly string[], onde: 'neste turno' | 'neste objetivo' | 'no pedido anterior' = 'neste turno'): string {
         if (alteracoes.length === 0) return texto;
         // D4 (18/12/2026): linhas iguais viram uma, com a contagem. Caso real (17/12): 7 linhas, 3 delas o mesmo
         // "Atualizou". A linha leva só o nome, não o id: dois nós de mesmo nome dão linhas iguais — a contagem mostra que
         // foram duas alterações, em vez de esconder uma.
-        const vezes = new Map<string, number>();
-        for (const a of alteracoes) vezes.set(a, (vezes.get(a) ?? 0) + 1);
-        const lista = [...vezes].map(([a, n]) => (n > 1 ? `${a} (${n} vezes)` : a));
+        const lista = AgentLoop.semLinhasRepetidas(alteracoes);
         const MOSTRAR = 20;
         const linhas = lista.slice(0, MOSTRAR).map(a => `• ${textoOuLiteral(a)}`);
         if (lista.length > MOSTRAR) linhas.push(`• …e mais ${lista.length - MOSTRAR}`);
         return `${texto.trimEnd()}\n\n📝 O que foi alterado ${onde}:\n${linhas.join('\n')}`;
+    }
+
+    private static semLinhasRepetidas(linhas: readonly string[]): string[] {
+        const vezes = new Map<string, number>();
+        for (const l of linhas) vezes.set(l, (vezes.get(l) ?? 0) + 1);
+        return [...vezes].map(([l, n]) => (n > 1 ? `${l} (${n} vezes)` : l));
+    }
+
+    /**
+     * O recibo no fim de um objetivo (ADR-028): o que mudou nos dados da pessoa e, quando ele termina sem concluir, também o que
+     * rodou e pode ter mudado algo. Decisão da operadora (26/12/2026): concluído, a resposta já conta o que foi feito. Caso real:
+     * cancelado depois de um comando que já tinha trocado as faixas de uma playlist, o recibo citou só a memória.
+     */
+    static reciboDoObjetivo(texto: string, tentativas: ReadonlyArray<Pick<GoalAttempt, 'alteracoes' | 'execucoes'>>, terminouSemConcluir: boolean, onde: 'neste objetivo' | 'no pedido anterior' = 'neste objetivo'): string {
+        const alteracoes = tentativas.flatMap(t => t.alteracoes ?? []);
+        const comLista = AgentLoop.comAlteracoes(texto, alteracoes, onde);
+        // De trás para a frente: a linha repetida vale no lugar da última vez que rodou.
+        const execucoes = terminouSemConcluir ? AgentLoop.semLinhasRepetidas(tentativas.flatMap(t => t.execucoes ?? []).reverse()).reverse() : [];
+        if (execucoes.length === 0) return comLista;
+        // As últimas: é nelas que está o que foi interrompido.
+        const MOSTRAR = 10;
+        const linhas = execucoes.slice(-MOSTRAR).map(e => `• ${textoOuLiteral(e)}`);
+        if (execucoes.length > MOSTRAR) linhas.unshift(`• …e mais ${execucoes.length - MOSTRAR} antes destas`);
+        return `${comLista.trimEnd()}\n\n⚙️ ${alteracoes.length > 0 ? 'Também foi executado' : 'Foi executado'}, e pode ter alterado algo:\n${linhas.join('\n')}`;
     }
 
     /** ADR-028: guarda o que uma chamada bem-sucedida mudou, para o fim do turno contar (ver `comAlteracoes`). */
@@ -2442,7 +2479,7 @@ export class AgentLoop {
         // Sem histórico deste modelo no tipo, o ponto de partida declarado (ADR-024, decisão 2): sem ele, um modelo local cortado
         // sempre aos ~210 s nunca formaria o próprio orçamento (validação real com o modelo local, 21/10/2026).
         const medido = typeof this.providerFactory.orcamentoPeloTrabalho === 'function'
-            ? this.providerFactory.orcamentoPeloTrabalho(chatProfile?.model, undefined, `AgentLoop:${phase}`, totalChars, { pontoDePartida: true })
+            ? this.providerFactory.orcamentoPeloTrabalho(chatProfile?.model, await this.providerFactory.raciocinioDaFuncao?.(chatProfile?.category, chatProfile?.model, chatProfile?.provider), `AgentLoop:${phase}`, totalChars, { pontoDePartida: true })
             : null;
         if (medido && medido.prazoMs > timeoutMs) {
             log.info(`[${this.ts()}] [TIMEOUT] pelo trabalho medido: ${medido.tokens} tokens (${medido.origem === 'historico' ? `histórico, n=${medido.amostras}` : 'ponto de partida declarado — sem histórico deste modelo'}) a ${medido.geracao.toFixed(1)} tok/s (modelo=${medido.modelo}) → ${Math.round(medido.prazoMs / 1000)}s (era ${Math.round(timeoutMs / 1000)}s)`);
@@ -2452,7 +2489,7 @@ export class AgentLoop {
         const callStart = Date.now();
         try {
             const result = await generationQueue.add(
-                () => this.providerFactory.chatWithFallback(messages, toolDefs, chatProfile?.provider, timeoutMs, signal, chatProfile?.model, { diag: { component: 'AgentLoop', role: chatProfile?.category, phase, respostaDaConversa: true } }),
+                () => this.providerFactory.chatWithFallback(messages, toolDefs, chatProfile?.provider, timeoutMs, signal, chatProfile?.model, { funcao: chatProfile?.category, diag: { component: 'AgentLoop', role: chatProfile?.category, phase, respostaDaConversa: true } }),
                 { priority: TaskPriority.INTERACTIVE }
             );
 

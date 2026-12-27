@@ -112,6 +112,14 @@ export class PerfilDoJuiz {
         } catch { /* arquivo ilegível: começa do zero */ }
     }
 
+    /** ADR-062: a chave do que se aprende de um modelo num nível escolhido no painel, à parte do que ele faz no próprio padrão. */
+    static chaveComNivel(modelo: string, nivel: string): string { return `${modelo} (${nivel})`; }
+
+    /** Tudo o que se registrou de um modelo, em qualquer nível: é o que a tela do juiz mostra. */
+    private chavesDoModelo(modelo: string): string[] {
+        return [...this.porModelo.keys()].filter(c => c === modelo || c.startsWith(`${modelo} (`));
+    }
+
     private perfil(chave: string): PerfilDoModelo {
         let p = this.porModelo.get(chave);
         if (!p) { p = novoPerfil(); this.porModelo.set(chave, p); }
@@ -153,8 +161,15 @@ export class PerfilDoJuiz {
      * Sem `tipo` (tela do juiz), vale o histórico do modelo inteiro.
      */
     estadoDoDisjuntor(chave: string, tipo?: string): { aberto: boolean; reabreEmMs: number } {
-        const p = this.perfil(chave);
-        const falhas: Record<ModoDoJuiz, { falhasSeguidas: number; ultimaFalha?: number }> | undefined = tipo ? p.porTipo?.[tipo] : p;
+        if (!tipo) {
+            // A tela pergunta pelo modelo: basta ele estar parado num dos níveis em uso.
+            const estados = this.chavesDoModelo(chave).map(c => this.disjuntorDe(this.perfil(c)));
+            return { aberto: estados.some(e => e.aberto), reabreEmMs: Math.max(0, ...estados.map(e => e.reabreEmMs)) };
+        }
+        return this.disjuntorDe(this.perfil(chave).porTipo?.[tipo]);
+    }
+
+    private disjuntorDe(falhas: Record<ModoDoJuiz, { falhasSeguidas: number; ultimaFalha?: number }> | undefined): { aberto: boolean; reabreEmMs: number } {
         if (!falhas) return { aberto: false, reabreEmMs: 0 };
         const todosFalhando = MODOS.every(m => (falhas[m]?.falhasSeguidas ?? 0) >= FALHAS_PARA_DISJUNTOR);
         if (!todosFalhando) return { aberto: false, reabreEmMs: 0 };
@@ -189,17 +204,18 @@ export class PerfilDoJuiz {
      * vezes foi testado. Sem nenhuma chamada registrada devolve `undefined` — a tela não inventa número.
      */
     desempenho(chave: string): { msTipico?: number; amostras: number; sucessos: number; disjuntorAberto: boolean; sondagem?: Sondagem; classe: 'rapido' | 'lento' | 'sem_medicao' } | undefined {
-        if (!this.porModelo.has(chave)) return undefined;
-        const p = this.perfil(chave);
-        const amostras = MODOS.reduce((a, m) => a + p[m].n, 0);
-        if (amostras === 0 && !p.sondagem) return undefined;
-        const tempos = MODOS.map(m => p[m].msOk).filter((v): v is number => v !== undefined);
+        const perfis = this.chavesDoModelo(chave).map(c => this.perfil(c));
+        const modos = perfis.flatMap(p => MODOS.map(m => p[m]));
+        const sondagem = this.porModelo.get(chave)?.sondagem;
+        const amostras = modos.reduce((a, m) => a + m.n, 0);
+        if (amostras === 0 && !sondagem) return undefined;
+        const tempos = modos.map(m => m.msOk).filter((v): v is number => v !== undefined);
         return {
             msTipico: tempos.length ? Math.min(...tempos) : undefined,
             amostras,
-            sucessos: MODOS.reduce((a, m) => a + p[m].ok, 0),
+            sucessos: modos.reduce((a, m) => a + m.ok, 0),
             disjuntorAberto: this.estadoDoDisjuntor(chave).aberto,
-            sondagem: p.sondagem,
+            sondagem,
             classe: this.classeDoJuiz(chave),
         };
     }

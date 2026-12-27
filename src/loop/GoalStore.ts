@@ -10,7 +10,7 @@
 
 import { createLogger } from '../shared/AppLogger';
 import { podeMudarOAmbiente } from '../tools/exec_command';
-import { semSigilosos } from '../shared/argumentosDaChamada';
+import { argumentosParaMostrar, linhaDaExecucao, semSigilosos } from '../shared/argumentosDaChamada';
 import { quandoParaOUsuario } from '../shared/horaLocal';
 import { Goal, GoalStatus, GoalBlocker, GoalAttempt, PlanStep, SuccessCriterion } from './GoalTypes';
 
@@ -803,6 +803,8 @@ export class GoalStore {
                     id: `att_${agora}_${Math.random().toString(36).slice(2, 5)}`, planStepId: passo.id, toolName: ferramenta, args,
                     result: 'failure', acaoAprovada: true, semResultado: true, pedidoId, planGeneration: goal.planGeneration ?? 0,
                     error: `a ação foi aprovada e começou ${quandoParaOUsuario(new Date(iniciadaEm), new Date(agora))}, mas o NewClaw parou antes de receber o resultado: ela pode ter acontecido`,
+                    // ADR-028: ela começou; o recibo do objetivo conta o que pode ter alterado algo.
+                    execucoes: [linhaDaExecucao(ferramenta, argumentosParaMostrar(ferramenta, args), 'começou e ficou sem resultado')],
                     durationMs: 0, executedAt: iniciadaEm,
                 });
             }

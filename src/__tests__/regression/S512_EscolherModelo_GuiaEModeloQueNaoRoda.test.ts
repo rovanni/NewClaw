@@ -57,7 +57,7 @@ console.log('\n=== S512-1 — o catálogo marca o modelo local que não roda ===
             if (req.url === '/api/show') {
                 const nome = JSON.parse(corpo).model as string;
                 consultados.push(nome);
-                if (nome === 'modelo-sem-arquivos') { res.statusCode = 500; res.end(JSON.stringify({ error: ERRO_DO_OLLAMA })); return; }
+                if (nome === 'modelo-sem-arquivos' || nome === 'modelo-da-nuvem') { res.statusCode = 500; res.end(JSON.stringify({ error: ERRO_DO_OLLAMA })); return; }
                 if (nome === 'modelo-servidor-caiu') { req.socket.destroy(); return; }
                 res.end(JSON.stringify({ capabilities: ['completion'] }));
                 return;
@@ -81,7 +81,8 @@ console.log('\n=== S512-1 — o catálogo marca o modelo local que não roda ===
     assert(por['modelo-sem-arquivos']?.unavailableReason === ERRO_DO_OLLAMA, 'o motivo é a resposta do servidor, nas palavras dele', por['modelo-sem-arquivos']?.unavailableReason);
     assert(por['modelo-local-ok']?.status === 'available' && !por['modelo-local-ok']?.unavailableReason, 'modelo que abre segue disponível');
     assert(por['modelo-servidor-caiu']?.status === 'available', 'sem resposta do servidor não há evidência: o modelo segue como listado');
-    assert(por['modelo-da-nuvem']?.status === 'available' && !consultados.includes('modelo-da-nuvem'), 'modelo de nuvem não tem arquivo aqui e não é consultado', consultados);
+    // Desde a ADR-062 o modelo de nuvem também é consultado (níveis de raciocínio), mas a resposta não decide se ele roda.
+    assert(por['modelo-da-nuvem']?.status === 'available' && !por['modelo-da-nuvem']?.unavailableReason, 'modelo de nuvem não tem arquivo aqui: erro no /api/show não o torna indisponível', por['modelo-da-nuvem']);
 }
 
 console.log('\n=== S512-2 — Medir recusa o modelo que não roda ===');

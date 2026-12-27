@@ -23,6 +23,7 @@ if (avisoDaChave) envCarregado.avisos.push(avisoDaChave);
 import { AgentController } from './core/AgentController';
 import { AgentLoop } from './loop/AgentLoop';
 import { modelosNativosDoAmbiente } from './core/ProviderFactory';
+import { niveisDoAmbiente } from './core/providerTypes';
 import { autoRecoverDatabase, replaceDatabaseFile } from './core/dbRecovery';
 import { applyUncaughtExceptionDecision } from './core/UncaughtExceptionPolicy';
 import { DashboardServer } from './dashboard/DashboardServer';
@@ -135,6 +136,7 @@ const config = {
         plannerModel:  process.env.PLANNER_MODEL,
         riskModel:     process.env.RISK_MODEL,
         observerModel: process.env.OBSERVER_MODEL,
+        ...niveisDoAmbiente(),   // ADR-062: nível de raciocínio por função
     }
 };
 

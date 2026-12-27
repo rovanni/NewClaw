@@ -9,7 +9,7 @@ import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import { circuitRegistry } from './CircuitBreaker';
 import { getLocalRuntimeLifecycle } from './localRuntimeState';
-import { LLMMessage, LLMResponse, ToolDefinition, LLMResult, AttemptInfo, FallbackReason, ToolCall, ILLMProvider, ChatOptions, CustomProviderConfig, ChatFallbackOptions, LlmCallDiag, REASONING_INTENSIVE_TIMEOUT_FLOOR_MS, AttemptTelemetry, CallTelemetry, ehModeloDaNuvemDoOllama, mensagemSemModeloEscolhido, caracteresQueCabem, DECISION_PROMPT_MAX_CHARS } from './providerTypes';
+import { LLMMessage, LLMResponse, ToolDefinition, LLMResult, AttemptInfo, FallbackReason, ToolCall, ILLMProvider, ChatOptions, CustomProviderConfig, ChatFallbackOptions, LlmCallDiag, REASONING_INTENSIVE_TIMEOUT_FLOOR_MS, AttemptTelemetry, CallTelemetry, ehModeloDaNuvemDoOllama, mensagemSemModeloEscolhido, caracteresQueCabem, DECISION_PROMPT_MAX_CHARS, FUNCOES_COM_NIVEL, chaveDoNivel, lerNivelEscolhido, type FuncaoComNivel, type PedidoDeRaciocinio } from './providerTypes';
 import { GeminiProvider } from './GeminiProvider';
 import { DeepSeekProvider } from './DeepSeekProvider';
 import { GroqProvider } from './GroqProvider';
@@ -17,7 +17,7 @@ import { getBudgetAuxiliar, PerfilAuxiliar, OrcamentoAuxiliar } from '../shared/
 import { OpenAIProvider, OpenRouterProvider } from './OpenAIProvider';
 import { OllamaProvider, NO_MODEL_CONFIGURED_MESSAGE } from './OllamaProvider';
 import { mascararProfundo, mascararSegredos } from '../shared/segredos';
-import { medidorDoProcesso, observacaoDaChamada, CHARS_POR_TOKEN_PTBR, pontoDePartidaEmTokens } from './medidorDeTrabalho';
+import { medidorDoProcesso, observacaoDaChamada, CHARS_POR_TOKEN_PTBR, pontoDePartidaEmTokens, type ModoDeRaciocinio } from './medidorDeTrabalho';
 
 /** Folga sobre o tempo que o orçamento em tokens dá na velocidade medida (ADR-024): a velocidade varia entre chamadas. */
 const FOLGA_DE_TEMPO = 1.25;
@@ -348,7 +348,7 @@ export class ProviderFactory {
      * prompt + geração). `null` sem histórico suficiente ou sem velocidade medida: quem chama segue com o prazo de sempre.
      * ADR-027: sem teto do objetivo — este prazo só corta provedor sem streaming (sem sinal de progresso).
      */
-    orcamentoPeloTrabalho(modelo: string | undefined, modo: 'livre' | 'desligado' | undefined, tipo: string, charsDeEntrada: number,
+    orcamentoPeloTrabalho(modelo: string | undefined, modo: ModoDeRaciocinio | undefined, tipo: string, charsDeEntrada: number,
         opcoes?: { pontoDePartida?: boolean }):
         { modelo: string; tokens: number; prazoMs: number; amostras: number; geracao: number; leitura?: number; origem: 'historico' | 'ponto_de_partida' } | null {
         const nome = modelo || this.modeloPadraoDe(this.defaultProvider);
@@ -405,6 +405,65 @@ export class ProviderFactory {
         }
     }
 
+    /** ADR-062: o nível que a pessoa escolheu para cada função, com o modelo para o qual escolheu. */
+    private readonly niveisEscolhidos = new Map<FuncaoComNivel, { nivel: string; modelo: string }>();
+    /** Níveis já avisados como não aplicados: o log diz uma vez por escolha, não a cada chamada. */
+    private readonly nivelNaoAplicadoAvisado = new Set<string>();
+
+    /** Recebe as escolhas do painel (chaves `nivel_*` do roteador de modelos), na partida e a cada mudança. */
+    definirNiveis(roteador: Record<string, unknown> | undefined): void {
+        this.niveisEscolhidos.clear();
+        this.nivelNaoAplicadoAvisado.clear();
+        for (const funcao of FUNCOES_COM_NIVEL) {
+            const escolha = lerNivelEscolhido(roteador?.[chaveDoNivel(funcao)]);
+            if (escolha) this.niveisEscolhidos.set(funcao, escolha);
+        }
+        if (this.niveisEscolhidos.size) log.info(`[RACIOCINIO] níveis escolhidos: ${[...this.niveisEscolhidos].map(([f, e]) => `${f}=${e.nivel} (${e.modelo})`).join(', ')}`);
+    }
+
+    /**
+     * ADR-062: o que pedir de raciocínio numa chamada desta função a este modelo. undefined = o padrão do modelo: ninguém escolheu
+     * nível, a escolha foi feita para outro modelo, ou o servidor não declara esse nível para ele (o Ollama o trocaria pelo padrão
+     * sem avisar, por isso ele nem é enviado). É a única regra: a chamada, o motor dos juízes e o medidor perguntam aqui.
+     */
+    async raciocinioDaFuncao(funcao: FuncaoComNivel | undefined, modelo?: string, provedor?: string): Promise<PedidoDeRaciocinio | undefined> {
+        const escolha = funcao && this.niveisEscolhidos.get(funcao);
+        if (!escolha) return undefined;
+        const nomeDoProvedor = provedor || this.defaultProvider;
+        const nome = modelo || this.modeloPadraoDe(nomeDoProvedor);
+        const naoAplicar = (motivo: string): undefined => {
+            const aviso = `[RACIOCINIO] nível "${escolha.nivel}" de ${funcao} não aplicado: ${motivo}. A chamada usa o padrão do modelo`;
+            if (!this.nivelNaoAplicadoAvisado.has(aviso)) { this.nivelNaoAplicadoAvisado.add(aviso); log.warn(aviso); }
+            return undefined;
+        };
+        if (escolha.modelo !== nome) return naoAplicar(`foi escolhido para ${escolha.modelo}, e o modelo em uso é ${nome}`);
+        const ollama = nomeDoProvedor === 'ollama' ? this.getOllamaProvider() : undefined;
+        if (!ollama) return naoAplicar(`o provedor "${nomeDoProvedor}" não informa os níveis do modelo`);
+        const declarados = await ollama.niveisDeclarados(nome);
+        if (declarados === undefined) return naoAplicar(`o servidor não respondeu quais níveis ${nome} aceita`);
+        if (!declarados?.niveis.includes(escolha.nivel)) return naoAplicar(`o servidor declara para ${nome}: ${declarados?.niveis.join(', ') ?? 'nenhum nível'}`);
+        return escolha.nivel === 'false' ? 'desligado' : `nivel:${escolha.nivel}`;
+    }
+
+    /**
+     * O nome certo de pedir "sem raciocínio" a este modelo: o que não desliga vai para o menor nível dele (ADR-062). `jaPedido` é o
+     * nível que acabou de não dar veredito: num modelo que não desliga, o menor nível pode ser esse mesmo, e a chamada se repetiria
+     * igual. Vai então o padrão do modelo, que é outro.
+     */
+    async pedidoSemRaciocinio(modelo?: string, provedor?: string, jaPedido?: PedidoDeRaciocinio): Promise<'desligado' | 'menor_nivel' | 'livre'> {
+        const nomeDoProvedor = provedor || this.defaultProvider;
+        const nome = modelo || this.modeloPadraoDe(nomeDoProvedor);
+        const declarados = nome && nomeDoProvedor === 'ollama' ? await this.getOllamaProvider()?.niveisDeclarados(nome) : undefined;
+        if (!declarados || declarados.niveis.includes('false')) return 'desligado';
+        return jaPedido && jaPedido !== `nivel:${declarados.padrao}` ? 'livre' : 'menor_nivel';
+    }
+
+    /** O pedido de uma tentativa: quem já pede menos raciocínio (a segunda tentativa do juiz) vence o nível da função. */
+    private async raciocinioDaTentativa(opts: ChatFallbackOptions | undefined, modelo: string, provedor: string): Promise<PedidoDeRaciocinio | undefined> {
+        if (!opts?.funcao || opts.raciocinio === 'desligado' || opts.raciocinio === 'menor_nivel') return opts?.raciocinio;
+        return (await this.raciocinioDaFuncao(opts.funcao, modelo, provedor)) ?? opts.raciocinio;
+    }
+
     getBudgetAuxiliar(perfil: PerfilAuxiliar, tamanhoDoTrabalhoChars?: number): OrcamentoAuxiliar {
         return getBudgetAuxiliar(perfil, this.defaultProvider, {
             getLatenciaTipicaMs: (provedor: string) =>
@@ -455,7 +514,7 @@ export class ProviderFactory {
             if (ultima || result.usage) {
                 const obs = observacaoDaChamada({
                     modelo: ultima?.model ?? modelOverride ?? '(padrão do provedor)',
-                    modo: opts?.raciocinio ?? 'padrao',
+                    modo: ultima?.raciocinio ?? opts?.raciocinio ?? 'padrao',
                     tipo: `${opts?.diag?.component ?? 'sem_rotulo'}:${opts?.diag?.phase ?? opts?.diag?.role ?? '-'}`,
                     status: result.status, tentativa: ultima, usage: result.usage,
                     charsDeEntrada: messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0), 0),
@@ -669,10 +728,11 @@ export class ProviderFactory {
                     log.info(`[${attemptId}] START provider=${providerName}/${modelUsed} timeout=${timeoutMs || 'none'}ms`);
 
                     const mensagensDoProvider = messages;
+                    const raciocinio = await this.raciocinioDaTentativa(opts, modelUsed, providerName);
 
                     // Gravador de voo (ADR-013): uma entrada por tentativa; o provider preenche o que observou no streaming.
                     if (opts?.telemetry) {
-                        tentativaTele = { provider: providerName, model: modelUsed, startedAt: new Date().toISOString(), raciocinio: opts?.raciocinio };
+                        tentativaTele = { provider: providerName, model: modelUsed, startedAt: new Date().toISOString(), raciocinio };
                         opts.telemetry.attempts.push(tentativaTele);
                     }
                     // O que sobra do prazo de quem chamou (na primeira tentativa, o próprio `timeoutMs`). Provedor que vigia o
@@ -680,7 +740,7 @@ export class ProviderFactory {
                     const restanteDaTentativa = vigiaSilencio ? undefined : restanteDoPrazo();
                     const timeoutDaTentativa = vigiaSilencio ? undefined
                         : (timeoutMs && restanteDaTentativa !== undefined) ? Math.min(timeoutMs, Math.max(1, restanteDaTentativa)) : timeoutMs;
-                    const chatOptions: ChatOptions = { signal: currentAbort.signal, timeoutMs: timeoutDaTentativa, reasoningIntensive: opts?.reasoningIntensive, telemetry: tentativaTele, raciocinio: opts?.raciocinio, saidaJson: opts?.saidaJson, limiteDeSaidaTokens: opts?.limiteDeSaidaTokens };
+                    const chatOptions: ChatOptions = { signal: currentAbort.signal, timeoutMs: timeoutDaTentativa, reasoningIntensive: opts?.reasoningIntensive, telemetry: tentativaTele, raciocinio, saidaJson: opts?.saidaJson, limiteDeSaidaTokens: opts?.limiteDeSaidaTokens };
                     const chatPromise = provider.chat(mensagensDoProvider, tools, chatOptions);
                     let result: LLMResponse;
 
@@ -908,11 +968,12 @@ export class ProviderFactory {
                     // tem sinal de progresso, recebe o prazo pelo trabalho inteiro de quem chamou.
                     const restanteNaoStreaming = this.providers.get('ollama')?.vigiaSilencio === true ? undefined : restanteDoPrazo();
                     const effectiveNonStreamingTimeoutMs = restanteNaoStreaming !== undefined ? Math.max(1, restanteNaoStreaming) : prazoTotalMs;
+                    const raciocinio = await this.raciocinioDaTentativa(opts, ollamaProvider.getModel(), 'ollama');
                     const teleNaoStreaming: AttemptTelemetry | undefined = opts?.telemetry
-                        ? { provider: 'ollama', model: `${ollamaProvider.getModel()} (sem streaming)`, startedAt: new Date().toISOString() } : undefined;
+                        ? { provider: 'ollama', model: `${ollamaProvider.getModel()} (sem streaming)`, startedAt: new Date().toISOString(), raciocinio } : undefined;
                     if (teleNaoStreaming) opts!.telemetry!.attempts.push(teleNaoStreaming);
                     const t0NaoStreaming = Date.now();
-                    const result = await ollamaProvider.fallbackNonStreaming(mensagensNaoStreaming, tools, effectiveNonStreamingTimeoutMs, undefined, opts?.raciocinio, opts?.saidaJson, opts?.limiteDeSaidaTokens, teleNaoStreaming)
+                    const result = await ollamaProvider.fallbackNonStreaming(mensagensNaoStreaming, tools, effectiveNonStreamingTimeoutMs, undefined, raciocinio, opts?.saidaJson, opts?.limiteDeSaidaTokens, teleNaoStreaming)
                         .catch((e) => { if (teleNaoStreaming) Object.assign(teleNaoStreaming, { status: 'error', errorMessage: errorMessage(e), durationMs: Date.now() - t0NaoStreaming }); throw e; });
                     if (teleNaoStreaming) Object.assign(teleNaoStreaming, { status: result.content?.trim() ? 'success' : 'empty', durationMs: Date.now() - t0NaoStreaming, contentChars: (result.content || '').length, contentText: result.content || '' });
                     if (result.content && result.content.trim()) {

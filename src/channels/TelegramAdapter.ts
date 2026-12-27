@@ -19,9 +19,11 @@ import {
     ChannelConfig,
     ResponseAttachment,
     ErroDeEnvio,
+    DownloadRecusado,
 } from './ChannelAdapter';
 import { MessageBus } from './MessageBus';
 import { mdToTelegramHTML } from '../shared/TelegramFormatter';
+import { partesDaMensagem } from '../shared/orcamentoDeTexto';
 import { createLogger } from '../shared/AppLogger';
 import { TelegramPollingSupervisor, SupervisorStatus } from './TelegramPollingSupervisor';
 import type { WorkflowCallbackFn, AuthDecision } from '../loop/WorkflowTypes';
@@ -43,8 +45,11 @@ type TelegramChatAction = "typing" | "upload_photo" | "record_video" | "record_v
 
 interface TelegramMsg {
     photo?: Array<{ file_id: string; width?: number; height?: number }>;
-    audio?: { file_id: string; file_name?: string; duration?: number; file_size?: number; mime_type?: string };
+    audio?: { file_id: string; file_name?: string; title?: string; performer?: string; duration?: number; file_size?: number; mime_type?: string };
     document?: { file_id: string; file_name?: string; mime_type?: string; file_size?: number };
+    video?: { file_id: string; file_name?: string; mime_type?: string; duration?: number; width?: number; height?: number };
+    /** Vídeo redondo gravado no próprio Telegram: sem nome, sem tipo e sem legenda. */
+    video_note?: { file_id: string; duration?: number; length?: number };
     caption?: string;
     /** Presente quando a mídia faz parte de um álbum — o Telegram entrega um update por item. */
     media_group_id?: string;
@@ -159,7 +164,13 @@ export class TelegramAdapter implements ChannelAdapter {
 
     /** Baixar arquivo do Telegram por fileId (token confinado ao adapter) */
     async downloadFile(fileId: string): Promise<Buffer> {
-        const file = await this.bot.api.getFile(fileId);
+        const file = await this.bot.api.getFile(fileId).catch((err) => {
+            // Um bot só baixa arquivos de até 20 MB (core.telegram.org/bots/api#getfile), e a recusa é definitiva.
+            if (err instanceof GrammyError && err.error_code === 400 && /file is too big/i.test(err.description)) {
+                throw new DownloadRecusado('O Telegram só deixa um bot baixar arquivos de até 20 MB, e este é maior. Reenviar o mesmo arquivo não resolve.');
+            }
+            throw err;
+        });
         if (!file.file_path) throw new Error(`File path not available for fileId=${fileId}`);
         const response = await fetch(
             `https://api.telegram.org/file/bot${this.config.botToken}/${file.file_path}`,
@@ -264,8 +275,8 @@ export class TelegramAdapter implements ChannelAdapter {
         }
 
         pending.msg.attachments = [...(pending.msg.attachments || []), ...(msg.attachments || [])];
-        // A legenda costuma vir na primeira mídia, mas se vier em outra, aproveita.
-        if (!pending.msg.text && msg.text) pending.msg.text = msg.text;
+        // A legenda costuma vir na primeira mídia (em músicas e documentos, na última). Se mais de uma tem, todas contam.
+        if (msg.text) pending.msg.text = pending.msg.text ? `${pending.msg.text}\n${msg.text}` : msg.text;
 
         // Teto atingido: não há motivo para continuar esperando — o Core não processaria mais que
         // isso de qualquer forma, e o excedente viraria fato de excedente.
@@ -327,7 +338,14 @@ export class TelegramAdapter implements ChannelAdapter {
                     });
                 }
 
-                if (html.length <= maxLen) {
+                if (html.length > maxLen && response.options) {
+                    // Um pedido de aprovação que passa do limite (cada `<` e `&` do comando cresce no HTML) sai como texto puro,
+                    // com os botões na última parte: `splitIntoChunks` mantém um bloco de código inteiro até 1,5 vez o limite, o
+                    // Telegram recusaria a parte e a pessoa nunca receberia o pedido.
+                    const partes = partesDaMensagem(response.text, maxLen);
+                    for (const parte of partes.slice(0, -1)) await ctx.reply(parte);
+                    await ctx.reply(partes[partes.length - 1], { reply_markup: keyboard });
+                } else if (html.length <= maxLen) {
                     try {
                         await ctx.reply(html, { parse_mode: 'HTML', reply_markup: keyboard });
                     } catch {
@@ -568,7 +586,7 @@ export class TelegramAdapter implements ChannelAdapter {
                 userId,
                 userName: ctx.from!.first_name,
                 type: 'voice',
-                text: '',
+                text: (ctx.message as unknown as TelegramMsg)?.caption || '',
                 attachments: [{
                     type: 'voice',
                     fileId: voice.file_id,
@@ -608,12 +626,13 @@ export class TelegramAdapter implements ChannelAdapter {
                 userId,
                 userName: ctx.from!.first_name,
                 type: 'audio',
-                text: '',
+                text: (ctx.message as unknown as TelegramMsg)?.caption || '',
                 attachments: [{
                     type: 'audio',
                     fileId: audio.file_id,
                     duration: audio.duration,
-                    fileName: audio.file_name,
+                    // Música encaminhada de outro bot costuma vir sem nome de arquivo, só com título e artista.
+                    fileName: audio.file_name || [audio.performer, audio.title].filter(Boolean).join(' - ') || undefined,
                     mimeType: audio.mime_type,
                 }],
                 rawContext: ctx,
@@ -621,11 +640,8 @@ export class TelegramAdapter implements ChannelAdapter {
                 metadata: {},
             };
 
-            if (this.bus) {
-                this.bus.processMessage(msg).catch(err =>
-                    log.error('process_message_error', err instanceof Error ? err : undefined, String(err))
-                );
-            }
+            // Álbum de músicas chega como o de fotos: um update por faixa.
+            this.dispatchOrGroup((ctx.message as unknown as TelegramMsg)?.media_group_id, msg);
         });
 
         // Documents
@@ -662,6 +678,48 @@ export class TelegramAdapter implements ChannelAdapter {
 
             // Álbum de documentos existe no Telegram tanto quanto álbum de fotos — mesmo caminho.
             this.dispatchOrGroup((ctx.message as unknown as TelegramMsg)?.media_group_id, msg);
+        });
+
+        // Vídeos, inclusive o redondo. GIF não entra aqui: a Bot API preenche também `document`, e ele chega pelo handler acima.
+        this.bot.on(['message:video', 'message:video_note'], async (ctx) => {
+            const userId = ctx.from!.id.toString();
+            const recebida = ctx.message as unknown as TelegramMsg;
+            log.info('video_received', `userId=${userId} duration=${(recebida.video ?? recebida.video_note)?.duration}s`);
+            if (!isSenderAllowed(this.config.allowedUserIds, userId)) return;
+
+            const videoAgeMs = Date.now() - ctx.message!.date * 1000;
+            if (videoAgeMs > TelegramAdapter.PENDING_MAX_AGE_MS) {
+                ctx.reply(`⏳ Vi seu vídeo de ${Math.round(videoAgeMs / 60000)} min atrás. Me manda de novo se ainda precisar! 😊`).catch(() => {});
+                return;
+            }
+
+            const video = recebida.video ?? recebida.video_note;
+            if (!video) return;
+
+            const msg: NormalizedMessage = {
+                messageId: ctx.message!.message_id.toString(),
+                channel: 'telegram',
+                userId,
+                userName: ctx.from!.first_name,
+                type: 'video',
+                text: recebida.caption || '',
+                attachments: [{
+                    type: 'video',
+                    fileId: video.file_id,
+                    duration: video.duration,
+                    width: recebida.video?.width,
+                    height: recebida.video?.height,
+                    fileName: recebida.video?.file_name,
+                    // O vídeo redondo vem sem tipo; a Bot API diz que ele é sempre MPEG-4.
+                    mimeType: recebida.video ? recebida.video.mime_type : 'video/mp4',
+                }],
+                rawContext: ctx,
+                chatId: ctx.chat!.id.toString(),
+                metadata: {},
+            };
+
+            // Álbum do Telegram mistura fotos e vídeos: mesmo caminho.
+            this.dispatchOrGroup(recebida.media_group_id, msg);
         });
 
         // Callback queries (Button clicks)

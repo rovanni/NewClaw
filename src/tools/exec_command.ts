@@ -7,7 +7,7 @@
  */
 
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
-import { spawn, execFile } from 'child_process';
+import { spawn, execFile, type SpawnOptions } from 'child_process';
 import fs from 'fs';
 import { resolveHost, isDestructive } from './server_config';
 import path from 'path';
@@ -19,6 +19,7 @@ import { amostradorDaPlataforma, AmostraDeAtividade } from './atividadeDoProcess
 import { sinalDoTurno, aguardarComandos } from '../shared/turnCancellation';
 import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import { mascararSegredos } from '../shared/segredos';
+import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { registroDeProcessos, ProcessoRegistrado } from './registroDeProcessos';
 import { fatosDoAmbiente, shellsDisponiveis, decodificarSaidaDoConsole, type ShellDeclaravel } from '../shared/ambienteDeExecucao';
 
@@ -462,6 +463,38 @@ export function comandoNoPowerShell(command: string, executavel: 'powershell' | 
     return `${executavel} -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
 }
 
+/** O maior tamanho de linha que o Windows aceita: no cmd.exe, contando a chamada dele mesmo, e ao abrir um programa direto. O S568 confere os dois na máquina. */
+const LINHA_DO_CMD = 8191;
+const LINHA_DE_UM_PROGRAMA = 32766;
+
+/** Quantos caracteres de comando cabem na chamada ao cmd.exe que o `spawn` monta com `shell: true`. */
+export function maximoNoCmd(): number {
+    return LINHA_DO_CMD - `${process.env.ComSpec || 'cmd.exe'} /d /s /c ""`.length;
+}
+
+/**
+ * Um comando que não cabe no cmd.exe do Windows (ele recusa a linha inteira e nada roda).
+ *
+ * O PowerShell não precisa do cmd: chamado direto, com a MESMA linha, cabe quatro vezes mais. Codificado, um script ocupa 2,7
+ * vezes o próprio tamanho, então pelo cmd só passavam uns 2.800 caracteres — caso real de 19/12/2026: um script de 85 linhas,
+ * aprovado pelo usuário, voltou com "Linha de comando muito longa". Passar o script por arquivo não serve: medido em 25/12/2026,
+ * um `return` depois de um comando que falhou terminava com código 0, e a falha chegaria ao agente como sucesso.
+ *
+ * Os outros shells não têm outro caminho com o mesmo efeito (num arquivo .cmd o `%` muda de sentido): volta o fato, com os números.
+ */
+export function comandoLongoNoWindows(command: string): { programa: string; argumentos: string[] } | { fato: string } | null {
+    if (command.length <= maximoNoCmd()) return null;
+    const doPowerShell = /^(?:powershell|pwsh) -NoProfile -NonInteractive -EncodedCommand [A-Za-z0-9+/=]+$/.test(command);
+    if (doPowerShell && command.length <= LINHA_DE_UM_PROGRAMA) {
+        const [programa, ...argumentos] = command.split(' ');
+        return { programa, argumentos };
+    }
+    const medida = doPowerShell
+        ? `o script do PowerShell, codificado, ocupa ${command.length} caracteres e o Windows aceita no máximo ${LINHA_DE_UM_PROGRAMA}`
+        : `o comando tem ${command.length} caracteres e o cmd.exe do Windows aceita no máximo ${maximoNoCmd()}`;
+    return { fato: `[não executado: ${medida} numa linha de comando. Um texto grande cabe num arquivo (ferramenta write), e o comando passa a só executar esse arquivo.]` };
+}
+
 /**
  * ADR-026 (etapa 1): como o comando roda no shell DECLARADO por quem o escreveu — exatamente nele, sem tradução. `shellDoSpawn`
  * vai para o `spawn`: `true` é o shell padrão do sistema (cmd.exe no Windows, /bin/sh no Unix), um nome é o executável que
@@ -833,6 +866,9 @@ export class ExecCommandTool implements ToolExecutor {
         // rodava para planos "complexos" (isComplexPlan(): >=3 steps, ou exec_command+write/send
         // juntos). Um plano de 1 step só com exec_command — o caso mais comum — pulava essa
         // análise inteira e o fix nunca era aplicado.
+        // Codificado, o comando é ilegível: quem precisa mostrá-lo ao agente usa este. Mascarado antes do corte, como a saída.
+        const escrito = mascararSegredos(command);
+        const comandoLegivel = escrito.length > 500 ? `${escrito.slice(0, 500)}… (${escrito.length} caracteres)` : escrito;
         command = applyFixup('wrap_powershell', command, fixupCtx);
         // ADR-026: shell declarado → o comando vai exatamente para ele (o encaminhamento acima não se aplica).
         let shellDoSpawn: true | string = true;
@@ -841,6 +877,9 @@ export class ExecCommandTool implements ToolExecutor {
             command = preparo.comando;
             shellDoSpawn = preparo.shellDoSpawn;
         }
+        const longo = process.platform === 'win32' && shellDoSpawn === true ? comandoLongoNoWindows(command) : null;
+        if (longo) log.info(`[EXEC-LINHA-LONGA] ${command.length} caracteres (cmd.exe aceita ${maximoNoCmd()}): ${'fato' in longo ? 'não executado' : `${longo.programa} chamado direto`}`);
+        if (longo && 'fato' in longo) return { success: false, output: longo.fato, error: longo.fato };
 
         // O prazo é controlado AQUI, não pelo `timeout` do exec: o do Node mata só o shell (cmd.exe / sh) e deixa os filhos
         // vivos — medido no Windows (16/10/2026: `ping` continuou rodando depois do shell morto; o `npm install` do teste
@@ -859,7 +898,8 @@ export class ExecCommandTool implements ToolExecutor {
                 // Entrada FECHADA (ADR-023): o exec_command não tem como digitar nada, então uma entrada aberta e vazia só servia
                 // para o programa que pergunta algo ficar esperando para sempre. Fechada, ele recebe "fim da entrada" e termina
                 // na hora — medido nos dois sistemas: node, python, `set /p`, `Read-Host` e `read` em 0–2 s, contra travar.
-                const filho = spawn(command, { ...execOptions, shell: shellDoSpawn, stdio: ['ignore', 'pipe', 'pipe'], ...(process.platform === 'win32' ? {} : { detached: true }) });
+                const opcoes: SpawnOptions = { ...execOptions, stdio: ['ignore', 'pipe', 'pipe'], ...(process.platform === 'win32' ? {} : { detached: true }) };
+                const filho = longo ? spawn(longo.programa, longo.argumentos, opcoes) : spawn(command, { ...opcoes, shell: shellDoSpawn });
                 const saidaPadrao: Buffer[] = [];
                 const saidaDeErro: Buffer[] = [];
                 let bytes = 0;
@@ -947,7 +987,7 @@ export class ExecCommandTool implements ToolExecutor {
                     // Preserve stdout/stderr in combinedOutput so GoalEvaluator can classify it.
                     // exitCode também propagado como dado estruturado (ToolResult.exitCode) —
                     // GoalEvaluator não precisa mais fazer regex sobre "[exit code: N]" no texto.
-                    const fullOutput = (combined.trim() || `O comando não escreveu nada na saída: ${command}`) + `
+                    const fullOutput = (combined.trim() || `O comando não escreveu nada na saída: ${comandoLegivel}`) + `
 [exit code: ${exitCode}]`;
                     reject(Object.assign(new Error(fullOutput), {
                         combinedOutput: fullOutput.trim(),
@@ -1050,6 +1090,14 @@ export class ExecCommandTool implements ToolExecutor {
         }
         })();
 
+        // ADR-028: para o recibo do objetivo. Sem PID o processo nem começou; só leitura não muda nada.
+        const comExecucao = (res: ToolResult): ToolResult => {
+            if (acesso?.pid === undefined || !podeMudarOAmbiente('exec_command', args)) return res;
+            const fimDele = res.processoEmAndamento !== undefined ? 'foi para segundo plano' : res.success ? ''
+                : res.exitCode !== undefined ? `terminou com código ${res.exitCode}` : 'interrompido antes do fim';
+            return { ...res, execucao: linhaDaExecucao('Comando', String(args.command ?? ''), fimDele) };
+        };
+
         // ADR-025: o comando fica no registro (o resultado de quem terminou continua disponível para "acompanhar").
         const reg = acesso
             ? registroDeProcessos.registrar({ comando: command, inicio: t0, pid: acesso.pid, saida: acesso.saida, ultimoSinal: acesso.ultimoSinal, fim, encerrar: acesso.encerrar })
@@ -1059,17 +1107,17 @@ export class ExecCommandTool implements ToolExecutor {
             let relogioDaEspera: NodeJS.Timeout | undefined;
             const aTempo = await Promise.race([fim, new Promise<null>(r => { relogioDaEspera = setTimeout(() => r(null), espera); })]);
             if (relogioDaEspera) clearTimeout(relogioDaEspera);
-            if (aTempo) { registroDeProcessos.remover(reg.numero); return aTempo; }
+            if (aTempo) { registroDeProcessos.remover(reg.numero); return comExecucao(aTempo); }
             emSegundoPlano = true;
             log.info(`[EXEC-SEGUNDO-PLANO] nº ${reg.numero} segue rodando após ${Math.round(espera / 1000)} s — pid=${reg.pid} comando="${command.slice(0, 120)}"`);
-            return estadoDoProcesso(reg, 'segue rodando em segundo plano');
+            return comExecucao(estadoDoProcesso(reg, 'segue rodando em segundo plano'));
         }
         const r = await fim;
         if (reg) registroDeProcessos.remover(reg.numero);
         if (reg && !segundoPlanoLigado() && Date.now() - t0 > espera) {
             log.info(`[EXEC-SEGUNDO-PLANO-SOMBRA] este comando TERIA ido para segundo plano após ${Math.round(espera / 1000)} s (rodou ${Math.round((Date.now() - t0) / 1000)} s; EXEC_EM_SEGUNDO_PLANO desligado)`);
         }
-        return r;
+        return comExecucao(r);
     }
 }
 

@@ -310,5 +310,9 @@ Rodada com modelo local (Qwen4-35B-A3B, app real em instância isolada, 25/12/20
 - **Fluxo.** Vencimento, "sim" atrasado, mudança, reinício e queda no meio da ação terminaram certos, com uma publicação só e sempre
   com aprovação nova. A queda mostrou que o pedido feito de dentro da etapa do agente não avisava que a ação podia já ter
   acontecido; o aviso passou para o ponto por onde todo pedido passa (`handleNeedsAuthOutcome`).
+- **Encontro com a ADR-005 §13 e a ADR-028 (27/12/2026).** A ação interrompida entra no recibo do objetivo, e o aviso sobre ela
+  oculta credenciais, como o resto do pedido. "Vai haver pedido de aprovação?" é perguntado com os argumentos já resolvidos, os mesmos
+  que o portão julga. E uma etapa com pedido aberto espera a pessoa em qualquer modo: no DEVELOPER, a que apagaria dado do usuário era
+  dada como feita sem rodar.
 - **Fora desta emenda.** Numa das rodadas, o juiz final respondeu fora do formato, o objetivo replanejou e pediu de novo a aprovação
   de uma ação que já tinha dado certo. Nada rodou sem aprovação, mas quem aprovasse publicaria duas vezes. Vale para qualquer objetivo.

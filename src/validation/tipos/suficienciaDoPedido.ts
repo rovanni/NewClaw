@@ -93,6 +93,8 @@ export const descritorSuficienciaDoPedido: DescritorDeValidacao<DecisaoDeSuficie
     preVerificacoes: ['citacao_existe_na_fonte'],
     // O dado pode estar no próprio pedido ("previsão do tempo em X").
     fontesDaCitacao: ['objeto', 'fonte_de_verdade'],
+    // Aqui "nao" é "não está escrito em nenhum desses lugares": não existe trecho para citar.
+    citacaoExigidaEm: ['sim'],
     camposExtras: [{
         nome: 'pergunta_ao_usuario',
         instrucao: 'Escreva sempre que houver itens: a pergunta curta e cordial que pediria ao usuário exatamente os dados listados, no MESMO IDIOMA do pedido do usuário. O sistema só a usa se algum dado não estiver comprovado. Vazio quando não há itens.',

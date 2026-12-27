@@ -116,15 +116,7 @@ async function main(): Promise<void> {
     assert(lerSaidaDoModelo('{"estado":"aprovado","itens":[]}') !== null, 'relatos opcionais omitidos → saída válida');
     assert(lerSaidaDoModelo('{"estado":"aprovado","itens":[],"faltou":"faltou a saída da ferramenta e ela é necessária para conferir o resultado"}') !== null,
         'relato incluído com descrição → saída válida');
-    assert(lerSaidaDoModelo('{"estado":"aprovado","itens":[],"faltou":""}') === null, 'faltou incluído vazio → saída inválida');
-    assert(lerSaidaDoModelo('{"estado":"aprovado","itens":[],"dificuldade":null}') === null, 'dificuldade incluída sem texto → saída inválida');
-    const diagnostico: { motivo?: string } = {};
-    assert(lerSaidaDoModelo('{"estado":"aprovado","itens":[],"dificuldade":""}', [], diagnostico) === null && /dificuldade/.test(diagnostico.motivo ?? ''),
-        'saída inválida informa qual relato foi selecionado sem descrição');
-    const saidaRelatoVazio = JSON.stringify({ estado: 'aprovado', itens: [], faltou: '' });
-    const r5b = await quiet(() => new ValidationEngine(fabrica(saidaRelatoVazio, []), reg).validar('dados_contra_ferramenta', { pedido: 'p', resposta: 'r', evidencia: 'e' }));
-    assert(r5b.veredito.estado === 'nao_avaliavel' && /faltou/.test(r5b.veredito.naoAvaliavelPorque ?? ''),
-        `motor registra o relato selecionado sem descrição como saída inválida (${r5b.veredito.naoAvaliavelPorque})`);
+    // Relato vazio não descarta o veredito: S581.
     const reg2 = new RegistroDeValidacoes();
     reg2.registrar({ ...DADOS, tipo: 'com_adaptador', agregacao: 'modelo', preVerificacoes: [], adaptador: (v) => ({ aprovado: v.estado === 'aprovado' }) } as DescritorDeValidacao<unknown>);
     const r6 = await quiet(() => new ValidationEngine(fabrica('{"estado":"aprovado","itens":[]}', []), reg2).validar<{ aprovado: boolean }>('com_adaptador', { pedido: 'p', resposta: 'r', evidencia: 'e' }));

@@ -278,6 +278,9 @@ está em `docs/ARCHITECTURE/README.md`:
   no repositório e avaliar sua adequação. Ordem de preferência: (1) reutilizar; (2) adaptar;
   (3) refatorar com justificativa técnica; (4) desenvolver novo apenas quando as alternativas forem
   insuficientes ou houver superioridade demonstrada por evidências. Incorporado à Regra 12 de `AGENTS.md`.
+- **Tratamento de Defeitos** (`docs/ARCHITECTURE/TRATAMENTO_DE_DEFEITOS.md`) — todo defeito encontrado é investigado, de
+  qualquer gravidade, e corrigido na origem; adiar exige motivo técnico e plano de resolução; nada que falhou, foi ignorado ou
+  não foi executado é relatado como aprovado. Incorporado à Regra 13 de `AGENTS.md`.
 
 ## Filosofia do projeto
 

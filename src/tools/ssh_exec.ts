@@ -13,6 +13,9 @@ import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import { mascararSegredos } from '../shared/segredos';
+import { linhaDaExecucao } from '../shared/argumentosDaChamada';
+import { podeMudarOAmbiente } from './exec_command';
+import { sinalDoTurno } from '../shared/turnCancellation';
 
 const log = createLogger('SshExecTool');
 
@@ -34,6 +37,7 @@ function saidaParaOAgente(bruta: string, interrompida = false): { output: string
 function fatoDaInterrupcao(error: ExecFileException, timeout: number, chegouSaida: boolean): string | undefined {
     const resto = 'a saída abaixo é só o que chegou até ali, e o comando pode continuar rodando no servidor.]';
     if (error.code as unknown === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return `[interrompido pelo NewClaw: a saída passou de ${MAX_SAIDA_BYTES} bytes e a conexão foi encerrada; ${resto}`;
+    if (error.code as unknown === 'ABORT_ERR') return `[interrompido pelo NewClaw: o usuário cancelou o pedido ("Parar") e a conexão foi encerrada; ${resto}`;
     if (error.killed) return `[interrompido pelo NewClaw: o comando remoto passou do limite de ${timeout} ms (parâmetro "timeout" do ssh_exec) e a conexão foi encerrada; ${resto}`;
     if (error.signal) return `[a conexão foi encerrada pelo sinal ${error.signal}; ${resto}`;
     // 255 é do próprio ssh, mas um comando remoto também pode sair com ele: com saída recebida, só se afirma o que se sabe.
@@ -115,11 +119,15 @@ export class SshExecTool implements ToolExecutor {
             command,
         ];
 
+        // ADR-028: para o recibo do objetivo. Só leitura não muda nada.
+        const execucao = (fimDele: string): Pick<ToolResult, 'execucao'> =>
+            podeMudarOAmbiente(this.name, args) ? { execucao: linhaDaExecucao(`Comando em ${hostAlias}`, command, fimDele) } : {};
+
         log.info(`[SSH] Executing on ${sshTarget}: ${command.slice(0, 80)}${command.length > 80 ? '...' : ''}`);
 
         try {
             const output = await new Promise<string>((resolve, reject) => {
-                execFile('ssh', sshArgs, { timeout, windowsHide: true, maxBuffer: MAX_SAIDA_BYTES }, (error, stdout, stderr) => {
+                execFile('ssh', sshArgs, { timeout, windowsHide: true, maxBuffer: MAX_SAIDA_BYTES, signal: sinalDoTurno() }, (error, stdout, stderr) => {
                     const combined = (stdout ? stdout.toString() : '') + (stderr ? stderr.toString() : '');
                     if (error) {
                         // Sprint 0.10 (achado L31): exit code ≠ 0 é sempre falha, mesmo com
@@ -147,7 +155,7 @@ export class SshExecTool implements ToolExecutor {
                 });
             });
 
-            return { success: true, ...saidaParaOAgente(output.trim()), exitCode: 0 };
+            return { success: true, ...saidaParaOAgente(output.trim()), exitCode: 0, ...execucao('') };
         } catch (error) {
             const e = error as NodeJS.ErrnoException & { combinedOutput?: string; interrompida?: true; motivoDaConexao?: string };
             const msg = errorMessage(error) || String(error);
@@ -182,7 +190,10 @@ export class SshExecTool implements ToolExecutor {
             // sucesso silencioso (Sprint 0.10, achado L31).
             if (e.combinedOutput) {
                 const saida = saidaParaOAgente(e.combinedOutput, e.interrompida);
-                return { success: false, ...saida, error: saida.output };
+                // Com código do próprio ssh (255) e sem saída, a conexão não chegou a abrir: nada rodou lá.
+                const codigo = (error as ExecFileException).code;
+                const rodou = e.interrompida || (typeof codigo === 'number' && e.motivoDaConexao === undefined);
+                return { success: false, ...saida, error: saida.output, ...(rodou ? execucao(e.interrompida ? 'interrompido antes do fim' : `terminou com código ${codigo}`) : {}) };
             }
 
             return { success: false, output: '', error: `SSH to ${sshTarget} failed: ${msg}` };

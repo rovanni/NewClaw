@@ -244,7 +244,7 @@ async function main(): Promise<void> {
         assert(desvio > bloco.indexOf('const classificationMs') && /classification\.respondeAoEsclarecimento !== false/.test(bloco.slice(0, desvio + 200)),
             'a retomada vem DEPOIS do veredito "responde ao esclarecimento?" e só quando ele não é false');
         const aposOGoal = src.slice(src.indexOf('[USER-MESSAGE] goal=${goal.id}'));
-        assert(/const paradoNaPergunta = this\.parouParaPerguntar\(goal\.id, result\);\s*if \(paradoNaPergunta\) return paradoNaPergunta;/.test(aposOGoal)
+        assert(/const paradoNaPergunta = this\.parouParaPerguntar\(goal\.id, result\);\s*if \(paradoNaPergunta\) return comAviso\(paradoNaPergunta\);/.test(aposOGoal)
             && aposOGoal.indexOf('const paradoNaPergunta') < aposOGoal.indexOf('this.recentCompletedGoals.set(sessionKey'),
             'goal novo que parou para perguntar não é registrado como concluído');
     }

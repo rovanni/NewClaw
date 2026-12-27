@@ -673,7 +673,7 @@ export class RiskAnalyzer {
      * decidida aqui (timeout vs. error), não dentro do ProviderFactory.
      */
     private async callRiskLLM(messages: LLMMessage[], timeoutMs: number, goalId?: string, phase?: string, telemetry?: CallTelemetry): Promise<{ status: string; content: string }> {
-        const result = await this.providerFactory.chatWithFallback(messages, undefined, undefined, timeoutMs, undefined, this.model, { diag: { component: 'RiskAnalyzer', role: 'risk', goalId, phase }, telemetry });
+        const result = await this.providerFactory.chatWithFallback(messages, undefined, undefined, timeoutMs, undefined, this.model, { funcao: 'riskModel', diag: { component: 'RiskAnalyzer', role: 'risk', goalId, phase }, telemetry });
         if (result.status === 'success') return { status: 'success', content: result.content };
         if (result.status === 'timeout') return { status: 'timeout', content: '' };
         return { status: 'error', content: '' };
@@ -808,9 +808,9 @@ OU
             // 60 s; cortada, o plano original seguia e os riscos apontados pelo juiz eram ignorados. Agora o prazo também
             // respeita o trabalho medido do modelo (ADR-024; ponto de partida declarado sem histórico) — só ESTENDE os 60 s.
             sink.prompt = prompt;
-            const pf = this.providerFactory as unknown as Partial<Pick<ProviderFactory, 'orcamentoPeloTrabalho'>>;
+            const pf = this.providerFactory as unknown as Partial<Pick<ProviderFactory, 'orcamentoPeloTrabalho' | 'raciocinioDaFuncao'>>;
             const pelaTarefa = typeof pf.orcamentoPeloTrabalho === 'function'
-                ? pf.orcamentoPeloTrabalho(this.model || undefined, undefined, 'RiskAnalyzer:risk', prompt.length, { pontoDePartida: true })
+                ? pf.orcamentoPeloTrabalho(this.model || undefined, await pf.raciocinioDaFuncao?.('riskModel', this.model || undefined), 'RiskAnalyzer:risk', prompt.length, { pontoDePartida: true })
                 : null;
             const prazoDoRevisor = Math.max(60_000, pelaTarefa?.prazoMs ?? 0);
             if (prazoDoRevisor > 60_000) log.info(`${tag} prazo do revisor pelo trabalho medido: ${Math.round(prazoDoRevisor / 1000)} s (${pelaTarefa?.origem === 'historico' ? `histórico n=${pelaTarefa?.amostras}` : 'ponto de partida declarado'})`);
@@ -844,22 +844,6 @@ OU
 
             const detectedRisks: string[] = Array.isArray(parsed.risks) && parsed.risks.length > 0 ? parsed.risks : riscosDoJuiz;
             if (sink) sink.detectedRisks = detectedRisks.length;
-
-            const relatoInvalido = (['faltou', 'dificuldade'] as const).find(campo =>
-                Object.prototype.hasOwnProperty.call(parsed, campo) && (typeof parsed[campo] !== 'string' || !parsed[campo].trim()),
-            );
-            if (relatoInvalido) {
-                const motivo = `Saída do revisor inválida: o campo "${relatoInvalido}" foi incluído sem descrição do problema.`;
-                if (sink) { sink.outcome = 'invalid_observation'; sink.rejectionReason = motivo; }
-                const temPlanoProposto = Array.isArray(parsed.plan) && parsed.plan.length > 0;
-                return {
-                    risks: [...detectedRisks, motivo],
-                    adjustedPlan: plan,
-                    planAdjusted: false,
-                    planRejected: temPlanoProposto || undefined,
-                    rejectionReason: temPlanoProposto ? motivo : undefined,
-                };
-            }
 
             if (!parsed.plan || !Array.isArray(parsed.plan) || parsed.plan.length === 0) {
                 if (sink) sink.outcome = 'confirmed';

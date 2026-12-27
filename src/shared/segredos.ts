@@ -22,6 +22,7 @@ export const NOME_SENSIVEL = /(pass(word|wd)?|senha|secret|segredo|token|api[_-]
 /** Formatos inconfundíveis de credencial. */
 export const FORMATOS_DE_CREDENCIAL: RegExp[] = [
     /\bsk-[A-Za-z0-9_-]{16,}/, /\bghp_[A-Za-z0-9]{20,}/, /\bgithub_pat_[A-Za-z0-9_]{20,}/, /\bAKIA[0-9A-Z]{16}\b/,
+    /(?<!\d)\d{6,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/,   // token de bot do Telegram, também colado no endereço (`/bot<token>/`)
     /\bxox[abprs]-[A-Za-z0-9-]{10,}/, /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/,
 ];
 
@@ -79,6 +80,8 @@ const VALOR_COLADO_NO_ROTULO = /\b(?:senhas?|password|passwd|pwd|contrase(?:ñ|n
  */
 const TOKEN_EM_LINK = [
     /\/private-([A-Za-z0-9_-]{16,})/g,
+    /\/services\/T[A-Z0-9]{6,20}\/B[A-Z0-9]{6,20}\/([A-Za-z0-9]{16,})/g,   // webhook do Slack
+    /\/webhooks\/\d{15,22}\/([A-Za-z0-9_-]{16,})/g,   // webhook do Discord
     /[?&](?:access_token|token|api_?key|apikey|key|secret|signature|sig|password|pwd|auth)=([A-Za-z0-9._~%-]{16,})/gi,
 ];
 
@@ -188,6 +191,17 @@ const CABECALHO_DE_COOKIE = /\b((?:set-)?cookie["']?[ \t]{0,4}:[ \t]{0,4}["']?)(
 /** `usuario:senha@host` na autoridade de um endereço de qualquer esquema (http, postgres, ftp…). */
 const SENHA_NO_ENDERECO = /(:\/\/[^\s/:@"']{1,200}:)([^\s/@"']{1,200})(?=@)/g;
 /**
+ * A senha no argumento de um programa, onde só a letra da opção a identifica: `curl -u usuario:senha`, `mysql -psenha`,
+ * `sshpass -p senha`, `redis-cli -a senha`. `-u 1000:1000` é usuário e grupo (docker), não senha. Fora de `curl`, a opção só conta
+ * depois do nome do programa: `mkdir -p pasta` e `-p8080` são comuns.
+ */
+const SENHA_EM_ARGUMENTO = [
+    /((?<=\s)(?:-u|--user)[ \t=]{0,4}["'](?:<SEGREDO:\w{1,80}>|[^"'\n:<]{1,100}):)([^"'\n]{1,200})/g,
+    /((?<=\s)(?:-u|--user)[ \t=]{0,4}(?!\d+:\d+(?:\s|$))(?:<SEGREDO:\w{1,80}>|[^\s:"'<]{1,100}):)(?!\/\/)([^\s"']{1,200})/g,
+    /(\b(?:mysql|mariadb)(?:-?(?:dump|admin))?(?:\.exe)?[ \t](?:[^\n|;&]{0,500}?[ \t])?-p)("[^"\n]{1,200}"|'[^'\n]{1,200}'|[^\s"']{1,200})/g,
+    /(\b(?:sshpass(?:\.exe)?[ \t]{1,4}-p|redis-cli(?:\.exe)?[ \t](?:[^\n|;&]{0,500}?[ \t])?-a)[ \t]{0,4})("[^"\n]{1,200}"|'[^'\n]{1,200}'|[^\s"']{1,200})/g,
+];
+/**
  * `DB_PASSWORD=x`, `"api_key": "x"`: o rótulo colado a outras palavras ou entre aspas, que `VALOR_ROTULADO` não alcança. Sem o
  * `<` antes do campo: `<SEGREDO:nome>` tem esse formato, e o marcador do cofre seria trocado.
  */
@@ -241,7 +255,7 @@ export function ocultarCredenciais(texto: string): { texto: string; ocultadas: n
         r = r.replace(new RegExp(f.source, f.flags.includes('g') ? f.flags : f.flags + 'g'), ocultar);
     }
     for (const f of TOKEN_EM_LINK) r = r.replace(f, (m: string, v: string) => trocarValor(m.slice(0, m.length - v.length), v));
-    for (const f of [CABECALHO_DE_AUTORIZACAO, PORTADOR, CABECALHO_DE_COOKIE, SENHA_NO_ENDERECO]) {
+    for (const f of [CABECALHO_DE_AUTORIZACAO, PORTADOR, CABECALHO_DE_COOKIE, SENHA_NO_ENDERECO, ...SENHA_EM_ARGUMENTO]) {
         r = r.replace(f, (_m, antes: string, v: string) => trocarValor(antes, v));
     }
     for (const f of [CAMPO_E_VALOR, CAMPO_EM_XML]) r = r.replace(f, (m, campo: string, sinal: string, bruto: string) => {

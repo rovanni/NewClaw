@@ -175,3 +175,29 @@ export function linhasDoFiltro(texto: string, filtro: FiltroDeLinhas, max: numbe
     for (let i = texto.indexOf('\n'); i >= 0; i = texto.indexOf('\n', i + 1)) linhasDoTexto++;
     return `[${total} trecho(s) ${pedido}${aPartir}, num texto de ${linhasDoTexto} linha(s)${resto}]\n${achados.join('\n')}`;
 }
+
+/**
+ * Divide uma mensagem no limite do canal sem perder nada. Um bloco de código que a divisão corta é fechado no fim da parte e
+ * reaberto na seguinte: sem isso, o resto do comando seria formatado como markdown e a pessoa leria outro texto.
+ */
+export function partesDaMensagem(texto: string, limite: number): string[] {
+    const ABRE = '```\n', FECHA = '\n```';
+    const partes: string[] = [];
+    let resto = texto;
+    let dentro = false;
+    while ((dentro ? ABRE.length : 0) + resto.length > limite) {
+        const cabe = limite - ABRE.length - FECHA.length;
+        // De preferência no fim de uma linha próxima: corta fora de um trecho de código curto, que ocupa uma linha.
+        const fimDeLinha = resto.lastIndexOf('\n', cabe - 1) + 1;
+        let corte = fimDeLinha > cabe / 2 ? fimDeLinha : cabe;
+        // Nunca no meio de uma cerca nem de um caractere de dois códigos (emoji).
+        while (corte > 1 && ((resto[corte - 1] === '`' && resto[corte] === '`') || /[\uD800-\uDBFF]/.test(resto[corte - 1]))) corte--;
+        const pedaco = resto.slice(0, corte);
+        const continuaDentro: boolean = dentro !== ((pedaco.match(/```/g)?.length ?? 0) % 2 === 1);
+        partes.push((dentro ? ABRE : '') + pedaco + (continuaDentro ? FECHA : ''));
+        resto = resto.slice(corte);
+        dentro = continuaDentro;
+    }
+    partes.push((dentro ? ABRE : '') + resto);
+    return partes;
+}
