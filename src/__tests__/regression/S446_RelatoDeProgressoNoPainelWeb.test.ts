@@ -35,10 +35,11 @@ async function main(): Promise<void> {
     assert(final?.text === 'O script concluiu 48 etapas.', 'a resposta final sai limpa, sem "Entrega pendente" nem relatos colados', final?.text);
     assert(web.progressoAtual('conversa-1') === undefined, 'o relato some quando a resposta final sai');
 
-    console.log('\n=== S446-1b — resposta final pelo caminho da requisição já expirada: o relato também some ===');
-    const espera = web.waitForResponse('req-exp', 'conversa-exp', 50).catch(() => 'expirou');
+    console.log('\n=== S446-1b — resposta final pelo caminho da requisição já encerrada: o relato também some ===');
+    const espera = web.waitForResponse('req-exp', 'conversa-exp').catch(() => 'encerrada');
     await web.sendToChat('conversa-exp', { text: '⏳ relato', format: 'markdown', progresso: true });
-    assert(await espera === 'expirou', 'a espera HTTP expirou antes do fim do goal');
+    web.encerrarEspera('req-exp');
+    assert(await espera === 'encerrada', 'a espera HTTP acabou sem resposta');
     await web.send({ text: 'Resposta atrasada', format: 'markdown' }, 'req-exp');
     assert(web.progressoAtual('conversa-exp') === undefined, 'a resposta atrasada também limpa o relato da conversa');
 

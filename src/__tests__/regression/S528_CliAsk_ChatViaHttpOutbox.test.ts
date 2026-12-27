@@ -309,8 +309,8 @@ async function main(): Promise<void> {
 
         console.log('\n=== S528-8 — Autenticação protegida (401 + login automático) ===');
         requireAuth = true;
-        const r8NoAuth = await runCliAsync(['perguntar', '--url', baseUrl, '--intervalo', '30', 'sem senha'], ptEnv);
-        assert(r8NoAuth.code === 1 && /401|senha|token/i.test(r8NoAuth.stderr), '401 sem senha sai com código 1 em pt-BR', r8NoAuth);
+        const r8SemSenha = await runCliAsync(['perguntar', '--url', baseUrl, '--intervalo', '30', 'sem senha'], ptEnv);
+        assert(r8SemSenha.code === 1 && /401|senha|token/i.test(r8SemSenha.stderr), '401 sem senha sai com código 1 em pt-BR', { code: r8SemSenha.code, stderr: r8SemSenha.stderr });
 
         const r8WithPass = await runCliAsync(['perguntar', '--url', baseUrl, '--intervalo', '30', '--senha', expectedPassword, 'autenticado'], ptEnv);
         assert(r8WithPass.code === 0 && r8WithPass.stdout.trim() === 'Eco: autenticado', 'login automático com --senha funciona em pt-BR', r8WithPass);

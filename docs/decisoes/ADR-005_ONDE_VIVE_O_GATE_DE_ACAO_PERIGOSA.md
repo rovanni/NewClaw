@@ -338,11 +338,29 @@ objetivo vencido só é encerrado quando chega alguma mensagem: sem ela, o cliqu
 - A aprovação é de uso único; a ação, não. Se ela falhar, o agente pode propor outra, com novo pedido.
 - O aviso do botão antigo fala só daquela resposta ("não executou nada"): depois de uma queda, a ação pode ter rodado em parte.
 - Um "sim" de até duas palavras recebe o mesmo aviso. Uma mensagem maior que começa igual ("faz um resumo…") segue como nova.
-- Um "não" ou "cancela" escrito enquanto a ação aprovada roda encerra o objetivo. A ação em curso pode terminar; o resto não é feito.
+- Um "não" ou "cancela" escrito enquanto a ação aprovada roda encerra o objetivo e interrompe a ação (emenda de 26/12/2026, abaixo).
 - Se outra mensagem já encerrou o objetivo vencido, um "sim" posterior é uma mensagem comum: não há mais pedido a que responder.
 - Pedidos gravados com validade de 30 dias passam ao prazo atual na primeira partida.
 
 **Cobertura:** `S565` (60 asserções; 29 mutações, todas reprovadas pelo teste).
+
+**Emenda de 26/12/2026 — cancelar para a ação aprovada.** A primeira versão desta seção deixava a ação em curso terminar. Na prática
+isso dependia do caminho: a aprovada por texto roda no turno e era interrompida, e a aprovada pelo botão rodava fora dele, sem sinal
+de cancelamento, e ia até o fim. No teste real, um comando de 90 s terminou inteiro depois do `/cancelar`. A pedido da operadora, os
+dois caminhos passam a parar.
+
+- O clique roda em `GoalOrchestrator.executarAprovacao`, com um sinal próprio que o `/cancelar` e a recusa escrita alcançam. Vale para
+  a ação e para o que vem depois dela: a resposta do modelo e o objetivo retomado.
+- Esse registro é separado do dos turnos. Uma mensagem que chega durante a ação não é complemento de um turno, e o `MessageBus` não a
+  buscaria de volta.
+- A resposta do cancelamento diz que a ação recebeu a ordem de parar. Quando ela para, outra mensagem diz o que rodou (ADR-028). Se a
+  ação acabou antes da ordem, a mensagem diz que ela terminou. Nenhum modelo é chamado para escrever isso.
+- O que a ação já fez não é desfeito.
+- Param no meio: `exec_command` (com os processos que abriu) e `ssh_exec`. No `ssh_exec` só a conexão daqui é encerrada, e o comando
+  pode continuar no servidor; o resultado diz isso. As outras ferramentas terminam a operação em curso, e nada roda depois dela.
+- Um pedido novo que encerra o objetivo não é um cancelamento: a ação em curso continua, e o aviso diz isso.
+
+Cobertura: `S577`.
 
 ## 12. Emenda de 24/12/2026 — o que conta como comando de leitura
 

@@ -41,6 +41,7 @@ import { RiskAnalyzer } from './RiskAnalyzer';
 import { CapabilityRegistry } from '../core/CapabilityRegistry';
 import { ProactiveRecovery, ToolExecutorLike } from './ProactiveRecovery';
 import { ToolRegistry, producesUserReadableText, TERMINAL_DELIVERY_TOOLS } from '../core/ToolRegistry';
+import { etapaDaVez, etapaDeEntrega } from '../shared/etapaDaVez';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { CaseMemory } from '../memory/CaseMemory';
 import { OperationalKnowledge, currentPlatform } from '../memory/OperationalKnowledge';
@@ -66,7 +67,7 @@ import { mascararSegredos, ocultarCredenciais } from '../shared/segredos';
 import { computeToolInputKey } from '../shared/computeToolInputKey';
 import { mudaArquivos, podeMudarOAmbiente } from '../tools/exec_command';
 import { resolveInstallCommand } from './planning/resolveInstallCommand';
-import { inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
+import { arquivosRecebidos, inferExpectedExtensions, isExpectedDeliverableFile } from './planning/inferExpectedExtensions';
 import { MIN_DELIVERABLE_SIZE, resolveArtifactPathFromEvidence } from './planning/artifactContract';
 import { GOAL_LIMITS } from './GoalLimits';
 import { AcaoJaExecutada, avisoDoTrecho, comFimDoComando, fimDoComando, ChannelContext, ContextAwareTool, GroundingBlock, ProviderFailure } from './agentLoopTypes';
@@ -112,6 +113,8 @@ const ATTEMPT_OUTPUT_EVIDENCE_LIMIT = 300;
 const ATTEMPT_OUTPUT_DELIVERABLE_LIMIT = 8000;
 /** Orçamento (caracteres) dos resultados de ferramentas que o juiz de conclusão recebe: deixa folga para o resto do prompt (teto do motor: 60 mil). */
 const ORCAMENTO_RESULTADOS_PARA_O_JUIZ = 30_000;
+/** Um arquivo alterado até este tanto antes do objetivo ainda conta como feito por ele: o relógio do disco arredonda. */
+const TOLERANCIA_DO_RELOGIO_DO_DISCO_MS = 2_000;
 /** Orçamento (caracteres) do que outras etapas obtiveram, para o juiz de uma etapa que respondeu sem chamar nada. */
 const ORCAMENTO_OBTIDO_ANTES = 6_000;
 /** Orçamento (caracteres) do conteúdo dos artefatos em disco que o juiz de conclusão recebe, divididos entre eles. */
@@ -300,6 +303,14 @@ export function alteracoesFromTrace(steps: Array<{ type: string; data?: Record<s
     return steps
         .filter(s => s.type === 'tool_result' && s.data?.success === true && typeof s.data?.alteracao === 'string')
         .map(s => s.data!.alteracao as string);
+}
+
+/** O que um passo fez, para o recibo do objetivo (ADR-028). */
+type FeitoNoPasso = Pick<GoalAttempt, 'alteracoes' | 'execucoes'>;
+
+/** ADR-028 — o que rodou num sub-turno e pode ter mudado algo (`ToolResult.execucao` no rastro), tenha dado certo ou não. */
+export function execucoesFromTrace(steps: Array<{ type: string; data?: Record<string, any> }>): string[] {
+    return steps.filter(s => s.type === 'tool_result' && typeof s.data?.execucao === 'string').map(s => s.data!.execucao as string);
 }
 
 /**
@@ -545,7 +556,7 @@ export class GoalExecutionLoop {
         const { timeoutMs } = this.providerFactory.getBudgetAuxiliar('validacao', pedido.length);
         const r = await this.providerFactory.chatWithFallback(
             [{ role: 'user', content: pedido }], undefined, undefined, timeoutMs, undefined, this.planner.getModel() || undefined,
-            { reasoningIntensive: true, diag: { component: 'SkillLearner', role: 'skill_writer', phase: 'aprender_com_trajetoria', goalId } },
+            { funcao: 'plannerModel', reasoningIntensive: true, diag: { component: 'SkillLearner', role: 'skill_writer', phase: 'aprender_com_trajetoria', goalId } },
         );
         return r.status === 'success' && r.content ? r.content : null;
     }
@@ -752,7 +763,7 @@ export class GoalExecutionLoop {
     ): Promise<GoalResult> {
         log.info(`[GoalLoop] resuming goal=${goal.id} after auth${falhaDaAcaoAprovada ? ' (a ação aprovada falhou)' : ''}`);
 
-        const passoAguardando = this.getPendingSteps(goal.currentPlan)[0];
+        const passoAguardando = etapaDaVez(goal.currentPlan);
         if (falhaDaAcaoAprovada && passoAguardando) {
             this.goalStore.update(goal.id, { status: 'executing', pendingTxnId: undefined, requiresAuth: false });
             this.goalStore.addAttempt(goal.id, {
@@ -764,6 +775,7 @@ export class GoalExecutionLoop {
                 error: falhaDaAcaoAprovada.error,
                 ...(acaoAprovada?.resultado ? { resultado: acaoAprovada.resultado } : {}),
                 ...(acaoAprovada?.entradaAlterada ? { entradaAlterada: acaoAprovada.entradaAlterada } : {}),
+                ...(acaoAprovada?.execucao ? { execucoes: [acaoAprovada.execucao] } : {}),
                 durationMs: 0,
                 executedAt: Date.now(),
                 planGeneration: goal.planGeneration ?? 0,
@@ -798,7 +810,7 @@ export class GoalExecutionLoop {
         // não é a mesma classe de duplicação do achado residual 2 (Sprint 0.8.2/0.8.3): o
         // attempt 'failure' anterior (bloqueio de permissão) e este 'success' (pós-aprovação)
         // representam duas execuções genuinamente distintas do step.
-        const blockedStep = this.getPendingSteps(goal.currentPlan)[0];
+        const blockedStep = etapaDaVez(goal.currentPlan);
         // ADR-005 §8 (rodada SAFE da pergunta da Selic, 19/12/2026): numa etapa do agente (sem `toolName`), a ação aprovada
         // é UMA chamada que o modelo pediu no meio da etapa, não a etapa. Marcar a etapa concluída com a saída crua dessa
         // chamada pulava o resto do trabalho dela: a etapa final "apresentar a resposta ao usuário" pediu de novo o script,
@@ -823,6 +835,7 @@ export class GoalExecutionLoop {
                 acaoAprovada: true,
                 ...(acaoAprovada.pedidoId ? { pedidoId: acaoAprovada.pedidoId } : {}),
                 ...(authStepAlteracao ? { alteracoes: [authStepAlteracao] } : {}),
+                ...(acaoAprovada.execucao ? { execucoes: [acaoAprovada.execucao] } : {}),
             });
             log.info(`[GoalLoop] [ACAO-APROVADA] goal=${goal.id} step=${blockedStep.id} tool=${acaoAprovada.tool} outputLen=${authStepOutput.length} — a etapa do agente roda de novo com o resultado`);
         } else if (blockedStep) {
@@ -2165,7 +2178,7 @@ export class GoalExecutionLoop {
         if (!goal.strategiesTried.includes('deliverable_check_done')) {
             const expectedExts = inferExpectedExtensions(goal.userIntent);
             if (expectedExts.length > 0) {
-                const foundFiles = await this.checkDeliverables(expectedExts, goal.createdAt);
+                const foundFiles = await this.checkDeliverables(expectedExts, goal.createdAt, arquivosRecebidos(goal.userIntent));
                 // Fix #2: ignora arquivos já enviados nesta sessão de execução do goal
                 // Fix S1: ignora arquivos menores que MIN_DELIVERABLE_SIZE — stubs/placeholders
                 // não devem ser enviados ao usuário nem consumir replanBudget com sends inúteis.
@@ -2643,16 +2656,12 @@ export class GoalExecutionLoop {
                 event: 'cycle_start',
             });
 
-            const allPending = this.getPendingSteps(currentGoal.currentPlan);
-            const pendingStep = allPending.find(s => s.toolName !== 'send_document' && s.toolName !== 'send_audio') ?? allPending[0];
+            const pendingStep = etapaDaVez(currentGoal.currentPlan);
 
             // Fix #1 + UX Fase 3.2: considera o plano "pronto para validar" quando todos os steps
             // pendentes são entregas finais (send_document ou send_audio). A validação ocorre ANTES
             // da entrega — documentos e áudio só são enviados ao usuário após achieved=true.
-            const readyToValidate = !pendingStep || (
-                (pendingStep.toolName === 'send_document' || pendingStep.toolName === 'send_audio') &&
-                allPending.every(s => s.toolName === 'send_document' || s.toolName === 'send_audio')
-            );
+            const readyToValidate = !pendingStep || etapaDeEntrega(pendingStep);
 
             if (readyToValidate) {
                 const replansAntesValidacao = totalReplans;
@@ -2793,7 +2802,7 @@ export class GoalExecutionLoop {
         // no mesmo ciclo em que MAX_CYCLES é atingido (a iteração de validação nunca roda).
         // Envio adiado pendente não é passo por fazer: só sai depois do veredito (mesma regra do readyToValidate). Com o envio
         // levado de um marco para o seguinte (S540), contá-lo deixava a validação final sem rodar (code-review de 18/12/2026).
-        const allStepsDone = this.getPendingSteps(currentGoal.currentPlan).every(s => s.toolName === 'send_document' || s.toolName === 'send_audio');
+        const allStepsDone = this.getPendingSteps(currentGoal.currentPlan).every(etapaDeEntrega);
         if (!motivoInterrupcaoEstrutural && allStepsDone) {
             log.info(`[GoalLoop] goal=${currentGoal.id} MAX_CYCLES=${GOAL_LIMITS.MAX_CYCLES} reached but all steps done — running final validation`);
             const activeMilestone = currentGoal.isConstruction && currentGoal.roadmap && currentGoal.roadmap.length > 0
@@ -2967,7 +2976,7 @@ export class GoalExecutionLoop {
                 agentloopSubToolHistory: agentloopResult.agentloopSubToolHistory,
                 agentloopSubToolFailures: agentloopResult.agentloopSubToolFailures,
                 agentloopSubToolWrites: agentloopResult.agentloopSubToolWrites,
-                agentloopAlteracoes: agentloopResult.agentloopAlteracoes,
+                agentloopFeito: agentloopResult.agentloopFeito,
                 deferredSendArgs,
                 deferredAudioArgs: deferredAudioArgsRef.current,
             });
@@ -2978,11 +2987,21 @@ export class GoalExecutionLoop {
                 error: errorMsg,
                 toolName: step.toolName ?? 'unknown',
                 args: step.toolArgs ?? {},
+                // O turno do agente que parou com erro já pode ter rodado alguma coisa.
+                ...(step.toolName ? {} : { feito: this.feitoNoPasso(goal, startMs) }),
             });
             const cycleResult = this.evaluator.evaluate(goal, step, { success: false, output: '', error: errorMsg });
             log.warn(`[GoalStep] goal=${goal.id} step=${step.id} tool=${step.toolName ?? 'unknown'} EXCEPTION durationMs=${Date.now() - startMs} error="${errorMsg.slice(0, 100)}"`);
             return cycleResult;
         }
+    }
+
+    /** O que o turno do agente DESTE passo fez. O rastro mais recente da conversa pode ser o do passo anterior: vale o que começou nele. */
+    private feitoNoPasso(goal: Goal, startMs: number): FeitoNoPasso {
+        const passos = traceManager.getRecentTraces(10).find(t => t.sessionId === goal.conversationId && t.startTime >= startMs)?.steps ?? [];
+        const alteracoes = alteracoesFromTrace(passos);
+        const execucoes = execucoesFromTrace(passos);
+        return { ...(alteracoes.length ? { alteracoes } : {}), ...(execucoes.length ? { execucoes } : {}) };
     }
 
     /**
@@ -3001,7 +3020,7 @@ export class GoalExecutionLoop {
         step: PlanStep,
         cycle: number,
         startMs: number,
-        opts: { output?: string; error?: string; toolName?: string; args?: Record<string, unknown>; alteracoes?: string[]; subToolWrites?: string[]; subToolHistory?: SubToolExecution[] },
+        opts: { output?: string; error?: string; toolName?: string; args?: Record<string, unknown>; feito?: FeitoNoPasso; subToolWrites?: string[]; subToolHistory?: SubToolExecution[] },
     ): void {
         this.goalStore.addAttempt(goal.id, {
             id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -3016,7 +3035,7 @@ export class GoalExecutionLoop {
             cycle,
             planGeneration: goal.planGeneration ?? 0,
             // ADR-028: passo que falhou (ou teve a resposta bloqueada) pode ter mudado dados antes — continua contado.
-            ...(opts.alteracoes?.length ? { alteracoes: opts.alteracoes } : {}),
+            ...opts.feito,
             ...(opts.subToolWrites?.length ? { subToolWrites: opts.subToolWrites } : {}),
             ...(opts.subToolHistory?.length ? { subToolHistory: opts.subToolHistory } : {}),
         });
@@ -3045,14 +3064,14 @@ export class GoalExecutionLoop {
         cycle: number,
         startMs: number,
         block: GroundingBlock,
-        alteracoes?: string[],
+        feito?: FeitoNoPasso,
     ): CycleResult {
         const MARKER = ' [VERIFICAÇÃO —';
         const description = step.description ?? '';
         const alreadyHinted = description.includes(MARKER);
         const cleanDesc = description.split(MARKER)[0].split(' [ATENÇÃO —')[0];
 
-        this.recordFailedAttempt(goal, step, cycle, startMs, { error: `grounding_blocked:${block.state}`, alteracoes });
+        this.recordFailedAttempt(goal, step, cycle, startMs, { error: `grounding_blocked:${block.state}`, feito });
 
         // Correção dirigida (14/10/2026): com o trecho da fonte que o juiz citou, o retry sabe o valor certo — não só o que estava errado.
         const claims = block.unconfirmedClaims.slice(0, 5)
@@ -3123,13 +3142,13 @@ export class GoalExecutionLoop {
         startMs: number,
         failure: ProviderFailure,
         userMessage: string,
-        alteracoes?: string[],
+        feito?: FeitoNoPasso,
     ): CycleResult {
         const ERROR_PREFIX = 'provider_unavailable:';
         const previous = goal.attempts.findLast(a => a.planStepId === step.id);
         const repeated = previous?.result === 'failure' && (previous.error ?? '').startsWith(ERROR_PREFIX);
 
-        this.recordFailedAttempt(goal, step, cycle, startMs, { error: `${ERROR_PREFIX}${failure.status}${failure.reason ? `:${failure.reason}` : ''}`, alteracoes });
+        this.recordFailedAttempt(goal, step, cycle, startMs, { error: `${ERROR_PREFIX}${failure.status}${failure.reason ? `:${failure.reason}` : ''}`, feito });
         log.warn(
             `[PROVIDER-FAILURE] goal=${goal.id} step=${step.id} status=${failure.status} reason=${failure.reason ?? '-'}` +
             ` repeated=${repeated} retryBudget=${goal.retryBudget}`
@@ -3284,7 +3303,7 @@ export class GoalExecutionLoop {
             agentloopSubToolHistory?: SubToolExecution[];
             agentloopSubToolFailures?: Array<{ tool: string; error?: string }>;
             agentloopSubToolWrites?: string[];
-            agentloopAlteracoes?: string[];
+            agentloopFeito?: FeitoNoPasso;
         }
     > {
         // Sem tool específica → chama AgentLoop com prompt focado no step
@@ -3496,8 +3515,7 @@ export class GoalExecutionLoop {
         // conta. Depois da recusa concorrente: aquela chamada não executou nada. Só o trace que começou NESTE passo: se o
         // sub-turno voltar sem trace próprio, o mais recente da conversa é o do passo anterior, e as mudanças dele contariam
         // duas vezes (code-review do PR #17).
-        const traceDoPasso = traceManager.getRecentTraces(10).find(t => t.sessionId === goal.conversationId && t.startTime >= startMs);
-        const alteracoesDoPasso = alteracoesFromTrace(traceDoPasso?.steps ?? []);
+        const feito = this.feitoNoPasso(goal, startMs);
 
         // Issue 049: a barreira de groundedness (ADR-010 C1) não autorizou a entrega — `text` é a
         // mensagem fixa de bloqueio, escrita para o usuário, não o produto do step. Antes disto ela
@@ -3507,7 +3525,7 @@ export class GoalExecutionLoop {
         // bloqueio pertence a esta camada (ADR-010 §10): o veredito chega como fato e decide o rumo
         // aqui, sem passar pelo validador semântico.
         if (typeof response !== 'string' && response.groundingBlock) {
-            return { earlyReturn: true, cycleResult: this.handleGroundingBlock(goal, step, cycle, startMs, response.groundingBlock, alteracoesDoPasso) };
+            return { earlyReturn: true, cycleResult: this.handleGroundingBlock(goal, step, cycle, startMs, response.groundingBlock, feito) };
         }
 
         // Issue 053: o provedor de LLM não respondeu (depois de toda a cadeia de fallback) e `text` é a
@@ -3515,7 +3533,7 @@ export class GoalExecutionLoop {
         // nuvem em HTTP 429, um goal queimou 12 ciclos e 5 replans em 1,3 s, cada step "concluído" com a
         // frase de indisponibilidade do ProviderFactory.
         if (typeof response !== 'string' && response.providerFailure) {
-            return { earlyReturn: true, cycleResult: this.handleProviderFailure(goal, step, cycle, startMs, response.providerFailure, text, alteracoesDoPasso) };
+            return { earlyReturn: true, cycleResult: this.handleProviderFailure(goal, step, cycle, startMs, response.providerFailure, text, feito) };
         }
 
         // Sprint 0.10 (achado L22): correlaciona o attempt com o ExecutionTrace real do
@@ -3570,7 +3588,7 @@ export class GoalExecutionLoop {
         if (invalidPath) {
             log.warn(`[GoalStep] step-name-as-path detected: "${invalidPath}" step=${step.id} — marking failure`);
             const errorMsg = `Path inválido na resposta: "${invalidPath}" é um identificador de step, não um arquivo.`;
-            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), error: errorMsg, alteracoes: alteracoesDoPasso });
+            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), error: errorMsg, feito });
             return { earlyReturn: true, cycleResult: this.evaluator.evaluate(goal, step, { success: false, output: text, error: errorMsg }) };
         }
 
@@ -3580,7 +3598,7 @@ export class GoalExecutionLoop {
             // ADR-005 §8: se a aprovação vier, esta etapa roda de novo — e precisa saber o que este turno já gravou antes de
             // parar, para não repetir (memória criada, arquivo escrito). O histórico das chamadas diz se algo pode ter mudado
             // desde uma ação já aprovada (§9).
-            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), alteracoes: alteracoesDoPasso, subToolWrites: agentloopSubToolWrites, subToolHistory: agentloopSubToolHistory });
+            this.recordFailedAttempt(goal, step, cycle, startMs, { output: text.slice(0, 300), feito, subToolWrites: agentloopSubToolWrites, subToolHistory: agentloopSubToolHistory });
             return { earlyReturn: true, cycleResult: { outcome: 'needs_auth' as const, confidence: 0.9, output: text, authOptions: authOpts } };
         }
 
@@ -3596,7 +3614,7 @@ export class GoalExecutionLoop {
         const stepEvalForAttempt = { confidence: stepEval.confidence, reason: stepEval.reason };
         const toolResult = { success: stepEval.success, output: text };
 
-        return { earlyReturn: false, toolResult, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolHistory, agentloopSubToolFailures, agentloopSubToolWrites, agentloopAlteracoes: alteracoesDoPasso };
+        return { earlyReturn: false, toolResult, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolHistory, agentloopSubToolFailures, agentloopSubToolWrites, agentloopFeito: feito };
     }
 
     /**
@@ -3613,7 +3631,7 @@ export class GoalExecutionLoop {
         channelContext: ChannelContext,
         cycle: number,
         startMs: number,
-        toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; alteracao?: string; argumentosRecusados?: true; resultado?: ReferenciaDoResultado; exitCode?: number },
+        toolResult: { success: boolean; output: string; error?: string; artifactPaths?: string[]; alteracao?: string; execucao?: string; argumentosRecusados?: true; resultado?: ReferenciaDoResultado; exitCode?: number },
         opts: {
             stepMutations?: import('./GoalTypes').ToolMutation[];
             /** O que a entrada desta tentativa tinha de diferente do original (ADR-061). */
@@ -3625,14 +3643,17 @@ export class GoalExecutionLoop {
             agentloopSubToolHistory?: SubToolExecution[];
             agentloopSubToolFailures?: Array<{ tool: string; error?: string }>;
             agentloopSubToolWrites?: string[];
-            agentloopAlteracoes?: string[];
+            agentloopFeito?: FeitoNoPasso;
             deferredSendArgs: Array<Record<string, unknown>>;
             deferredAudioArgs?: Record<string, unknown>;
         },
     ): CycleResult {
         const { stepMutations, stepEvalForAttempt, stepSuccessConfident, agentloopTraceId, agentloopSubToolCalls, agentloopSubToolHistory, agentloopSubToolFailures, agentloopSubToolWrites, deferredSendArgs } = opts;
         // ADR-028: passo de tool direta → a alteração do próprio resultado; passo do agente → as do sub-turno.
-        const alteracoes = opts.agentloopAlteracoes ?? (toolResult.success && toolResult.alteracao ? [toolResult.alteracao] : []);
+        const feito: FeitoNoPasso = opts.agentloopFeito ?? {
+            ...(toolResult.success && toolResult.alteracao ? { alteracoes: [toolResult.alteracao] } : {}),
+            ...(toolResult.execucao ? { execucoes: [toolResult.execucao] } : {}),
+        };
 
         // ADR-061: o texto da etapa do agente não passa pela fronteira das ferramentas. Só o que não cabe no registro é guardado.
         const resultado = toolResult.resultado ?? (!step.toolName && (toolResult.output?.length ?? 0) > attemptOutputLimit(undefined)
@@ -3670,7 +3691,7 @@ export class GoalExecutionLoop {
             producedArtifactPaths: toolResult.artifactPaths,
             planGeneration: goal.planGeneration ?? 0,
             ...(GoalExecutionLoop.etapaEscreveARespostaFinal(goal.currentPlan ?? [], step) ? { respostaAoUsuario: true as const } : {}),
-            ...(alteracoes.length ? { alteracoes } : {}),
+            ...feito,
             ...(toolResult.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
         };
         this.goalStore.addAttempt(goal.id, attempt);
@@ -4015,6 +4036,7 @@ export class GoalExecutionLoop {
                 ...(acao?.resultado ? { resultado: acao.resultado } : {}),
                 ...(acao?.exitCode !== undefined ? { exitCode: acao.exitCode } : {}),
                 ...(acao?.entradaAlterada ? { entradaAlterada: acao.entradaAlterada } : {}),
+                ...(acao?.execucao ? { execucoes: [acao.execucao] } : {}),
             });
         } else if (attemptRecording === 'finalize') {
             this.goalStore.finalizeLastAttemptAsSuccess(goal.id, step.id, output);
@@ -5242,7 +5264,7 @@ export class GoalExecutionLoop {
                             if (
                                 hasProducerAttempt &&
                                 typeof goal.createdAt === 'number' &&
-                                st.mtimeMs < goal.createdAt - 2000
+                                st.mtimeMs < goal.createdAt - TOLERANCIA_DO_RELOGIO_DO_DISCO_MS
                             ) {
                                 staleAfterProducer = true;
                                 return false;
@@ -6090,14 +6112,15 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
      * goalCreatedAt garante que arquivos pré-existentes no workspace não sejam
      * enviados como entregáveis do goal atual (ex: imagens promocionais do sistema).
      */
-    private async checkDeliverables(extensions: string[], goalCreatedAt: number): Promise<string[]> {
+    private async checkDeliverables(extensions: string[], goalCreatedAt: number, recebidos: ReadonlySet<string>): Promise<string[]> {
         // S9: scan nativo Node.js em vez de exec_command + find.
         // Motivo: exec_command pode estar indisponível e, quando disponível, retorna caminhos
         // relativos ao CWD do shell (diferente do CWD do Node.js) — fs.statSync falha com ENOENT
         // e todos os arquivos aparecem como < 200B mesmo tendo 8KB+ de conteúdo real.
         const workspaceDir = process.env.WORKSPACE_DIR || path.join(process.cwd(), 'workspace');
-        // 1 min de buffer para clock skew / arquivos iniciados antes do timestamp do goal
-        const cutoff = goalCreatedAt - 60_000;
+        // A tolerância da outra conferência de arquivo do laço (`hasProducerAttempt`): cobre a precisão do relógio do disco. Era
+        // 1 min, e alcançava o vídeo mandado sem legenda numa mensagem e pedido na seguinte ("corte os 10 primeiros segundos").
+        const cutoff = goalCreatedAt - TOLERANCIA_DO_RELOGIO_DO_DISCO_MS;
         const found: string[] = [];
 
         const scan = (dir: string, depth: number) => {
@@ -6110,7 +6133,13 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                         scan(fullPath, depth + 1);
                     } else if (extensions.some(ext => entry.name.endsWith(ext))) {
                         try {
-                            if (fs.statSync(fullPath).mtimeMs >= cutoff) {
+                            const alteradoEm = fs.statSync(fullPath).mtimeMs;
+                            // O arquivo que a pessoa enviou chega logo antes do objetivo, às vezes dentro da tolerância acima: sem isto,
+                            // o vídeo a cortar era "achado" como resultado e devolvido a ela. Editado depois, volta a contar.
+                            if (recebidos.has(entry.name) && alteradoEm <= goalCreatedAt) continue;
+                            // O workspace pode ficar dentro de /tmp (comum no Linux): a segunda varredura passa por ele de novo, e o mesmo
+                            // arquivo, achado duas vezes, era enviado duas vezes.
+                            if (alteradoEm >= cutoff && !found.includes(fullPath)) {
                                 found.push(fullPath);
                             }
                         } catch { /* arquivo desapareceu — ignorar */ }
@@ -6119,8 +6148,8 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
             } catch { /* diretório inacessível — ignorar */ }
         };
 
-        scan(workspaceDir, 0);
-        if (found.length < 5) scan('/tmp', 0);
+        scan(path.resolve(workspaceDir), 0);
+        if (found.length < 5) scan(path.resolve('/tmp'), 0);
         return found;
     }
 
@@ -6609,8 +6638,9 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
         // ADR-028: o que os passos mudaram (fato gravado em cada attempt), junto de qualquer mensagem final do objetivo —
         // o consolidador escreve prosa, a lista é o recibo.
         // Lidas do store: o `goal` recebido pode ser um retrato anterior aos últimos attempts gravados.
-        const tentativas = this.goalStore?.getById?.(goal.id)?.attempts ?? goal.attempts;
-        const finalOutput = AgentLoop.comAlteracoes(textoFinal, tentativas.flatMap(a => a.alteracoes ?? []), 'neste objetivo');
+        const atual = this.goalStore?.getById?.(goal.id) ?? goal;
+        // Parado à espera da pessoa (aprovação ou pergunta), o objetivo ainda não terminou.
+        const finalOutput = AgentLoop.reciboDoObjetivo(textoFinal, atual.attempts, !success && !atual.pendingTxnId && !atual.perguntaPendente);
 
         // H1 observabilidade: resultado final estruturado para correlacionar com [USER-MESSAGE]
         log.info(

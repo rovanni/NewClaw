@@ -21,7 +21,6 @@ function assert(c: boolean, m: string, d?: unknown): void {
     if (c) { console.log(`  ✅ ${m}`); passed++; } else { console.error(`  ❌ FALHOU: ${m}`, d ?? ''); failed++; }
 }
 
-const wait = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
 
 async function comAdaptador(corpo: (adapter: WebChannelAdapter) => Promise<void>): Promise<void> {
     const adapter = new WebChannelAdapter();
@@ -82,10 +81,10 @@ await comAdaptador(async (adapter) => {
     assert(consumed?.text === 'Orphaned Outbox', 'turno nunca registrado também entrega pela outbox', consumed);
 });
 
-console.log('\n=== S382-7 — fluxo síncrono legado: resposta atrasada após o timeout vira entrega órfã da sessão ===');
+console.log('\n=== S382-7 — fluxo síncrono legado: resposta que chega depois do fim da espera vira entrega órfã da sessão ===');
 await comAdaptador(async (adapter) => {
-    const espera = adapter.waitForResponse('turn-orphaned', 'session-orphaned', 10).catch(() => undefined);
-    await wait(30); // o timeout de 10 ms expira nativamente
+    const espera = adapter.waitForResponse('turn-orphaned', 'session-orphaned').catch(() => undefined);
+    adapter.encerrarEspera('turn-orphaned');
     await adapter.send({ text: 'Late Response', format: 'plain' }, 'turn-orphaned');
     await espera;
     const orfas = (adapter as unknown as { orphanedDeliveries: Map<string, Array<{ text: string }>> }).orphanedDeliveries.get('session-orphaned');

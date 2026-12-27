@@ -15,7 +15,7 @@
  */
 import { Agent } from 'undici';
 import { silencioDoModeloMs, TELEMETRY_SAMPLE_MS, type AttemptTelemetry, type LLMMessage, type RawApiChunk } from './providerTypes';
-import { medidorDoProcesso, CHARS_POR_TOKEN_PTBR, FOLGA, type ModoDeRaciocinio } from './medidorDeTrabalho';
+import { medidorDoProcesso, CHARS_POR_TOKEN_PTBR, FOLGA } from './medidorDeTrabalho';
 
 interface LogDoVigia {
     info(msg: string): void;
@@ -30,8 +30,6 @@ interface LogDoVigia {
  * do transporte cortaria a leitura de um prompt longo ou uma janela de silêncio configurada acima de 300 s.
  */
 export const TRANSPORTE_SEM_PRAZO_PROPRIO = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
-
-const MODOS: ModoDeRaciocinio[] = ['padrao', 'livre', 'desligado'];
 
 /**
  * Prazo do PRIMEIRO pedaço: o tempo que o servidor pode passar lendo o prompt sem mandar nada.
@@ -48,7 +46,7 @@ export function prazoDoPrimeiroPedaco(messages: LLMMessage[], modelo: string): {
     // Uma conversão só de caracteres em tokens (a do medidor, medida em pt-BR) para a base e para o prazo medido.
     const tokensDeEntrada = Math.ceil(chars / CHARS_POR_TOKEN_PTBR);
     const base = Math.max(150_000, Math.min(300_000, Math.ceil(tokensDeEntrada / 30) * 1000));
-    const leituras = MODOS.map(modo => medidorDoProcesso.velocidade(modelo, modo).leitura).filter((v): v is number => typeof v === 'number' && v > 0);
+    const leituras = medidorDoProcesso.leiturasMedidas(modelo);
     if (leituras.length === 0) return { ms: base, tokensDeEntrada, origem: 'base pelo tamanho do prompt' };
     const leitura = Math.min(...leituras);
     const medido = Math.ceil(tokensDeEntrada / leitura * FOLGA * 1000);

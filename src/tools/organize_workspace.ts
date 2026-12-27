@@ -20,6 +20,7 @@ import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import fs from 'fs';
 import path from 'path';
 import { createLogger } from '../shared/AppLogger';
+import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { scanWorkspace, discoverGroups } from './analyze_workspace_groups';
 import type { MemoryManager } from '../memory/MemoryManager';
 
@@ -242,6 +243,6 @@ export class OrganizeWorkspaceTool implements ToolExecutor {
             }
         }
 
-        return { success: true, output: execLines.join('\n') };
+        return { success: true, output: execLines.join('\n'), ...(moved > 0 ? { execucao: linhaDaExecucao('Pasta de trabalho', `${moved} arquivo(s) movido(s) para subpastas`) } : {}) };
     }
 }

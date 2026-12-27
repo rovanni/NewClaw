@@ -63,10 +63,12 @@ console.log('\n=== S332-3 — OBSERVER_MODEL / setModel configurados: nunca toca
 {
     const models: Array<string | undefined> = [];
     await quiet(() => new ObserverValidator(factory('bonsai', models), 'meu-juiz').validateGrounding('x', ev));
-    const v = new ObserverValidator(factory('bonsai', models));
+    const doPainel: Array<string | undefined> = [];
+    const v = new ObserverValidator(factory('bonsai', doPainel));
     v.setModel('juiz-do-painel');
     await quiet(() => v.validateGrounding('x', ev));
-    assert(models[0] === 'meu-juiz' && models[1] === 'juiz-do-painel', 'configurado vale em qualquer provedor', models);
+    // S569: o juiz simulado não cita a fonte e é perguntado de novo — toda chamada, a segunda também, usa o modelo configurado.
+    assert(models.length > 0 && models.every(m => m === 'meu-juiz') && doPainel.length > 0 && doPainel.every(m => m === 'juiz-do-painel'), 'configurado vale em qualquer provedor', [models, doPainel]);
 }
 
 console.log('\n=== S332-4 — sem como saber o provedor: mesmo contrato ===');

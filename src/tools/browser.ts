@@ -23,6 +23,7 @@ import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import { mascararSegredos } from '../shared/segredos';
+import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { probeCommand } from '../utils/crossPlatform';
 
 const log = createLogger('BrowserTool');
@@ -157,6 +158,11 @@ const LER_PAGINA_NO_NAVEGADOR = `(() => {
     return { texto, elementos, totalDeElementos: total };
 })()`;
 
+/** Só o site: o endereço inteiro pode levar o que foi digitado. */
+function siteDe(url: string): string {
+    try { return new URL(url).host || url.slice(0, 40); } catch { return 'página sem endereço'; }
+}
+
 export class BrowserTool implements ToolExecutor {
     name = 'browser';
     argumentosSigilosos = ['value'] as const;   // pode ser uma senha: nenhum registro guarda o valor (ADR-019, S564)
@@ -205,18 +211,22 @@ export class BrowserTool implements ToolExecutor {
         const acao = String(args.action).trim() as AcaoDoNavegador;
         const chave = this.chaveDaConversa;
         const maxChars = Math.max(500, Math.min(12_000, Number(args.max_chars) || 4000));
+        // ADR-028: o que já foi feito na página, também quando a leitura depois do clique falha.
+        let feito: string | undefined;
+        const execucao = () => (feito === undefined ? {} : { execucao: this.mascarar(chave, feito) });
 
         try {
-            const r = await this.executarAcao(acao, args, chave, maxChars);
+            const r = await this.executarAcao(acao, args, chave, maxChars, (oQue, pagina) => { feito = linhaDaExecucao('Página', `${oQue} em ${siteDe(pagina.url())}`); });
             return {
                 ...r, output: this.mascarar(chave, r.output), error: r.error === undefined ? undefined : this.mascarar(chave, r.error),
                 // O que vai para o banco (ADR-061) também é resultado: sem isto, o valor voltava pela leitura do texto guardado.
                 ...(r.textoInteiro ? { textoInteiro: { ...r.textoInteiro, texto: this.mascarar(chave, r.textoInteiro.texto) } } : {}),
+                ...execucao(),
             };
         } catch (err) {
             const msg = this.mascarar(chave, errorMessage(err) || 'falha sem mensagem no navegador');
             log.warn(`acao=${acao} conversa=${chave} erro=${msg}`);
-            return { success: false, output: '', error: `browser action=${acao}: ${msg}` };
+            return { success: false, output: '', error: `browser action=${acao}: ${msg}`, ...execucao() };
         } finally {
             this.rearmarOcioso();
         }
@@ -239,7 +249,7 @@ export class BrowserTool implements ToolExecutor {
         return saida;
     }
 
-    private async executarAcao(acao: AcaoDoNavegador, args: Record<string, unknown>, chave: string, maxChars: number): Promise<ToolResult> {
+    private async executarAcao(acao: AcaoDoNavegador, args: Record<string, unknown>, chave: string, maxChars: number, anotar: (oQue: string, pagina: PaginaLike) => void): Promise<ToolResult> {
         {
             if (acao === 'close') return { success: true, output: await this.fecharConversa(chave) };
 
@@ -262,6 +272,7 @@ export class BrowserTool implements ToolExecutor {
                 const alvo = seletor || `::-p-text(${String(args.text).trim()})`;
                 const el = await pagina.waitForSelector(alvo, { timeout: TEMPO_PARA_ACHAR_ELEMENTO_MS, visible: true });
                 if (!el) return { success: false, output: '', error: `elemento não encontrado: ${alvo}` };
+                anotar(`clique em "${seletor || String(args.text).trim()}"`, pagina);
                 await el.click();
                 const assentou = await this.esperarAssentar(pagina);
                 return { success: true, ...this.formatar(await this.ler(pagina, maxChars), `Clique em: ${alvo}. ${assentou}`) };
@@ -275,6 +286,7 @@ export class BrowserTool implements ToolExecutor {
                 await pagina.locator(seletor).setTimeout(TEMPO_PARA_ACHAR_ELEMENTO_MS).fill(valor);
                 let nota = `Digitados ${valor.length} caracteres em ${seletor}.`;
                 if (args.submit === true) {
+                    anotar(`envio do campo "${seletor}"`, pagina);
                     await pagina.keyboard.press('Enter');
                     nota += ` Enter enviado. ${await this.esperarAssentar(pagina)}`;
                 }

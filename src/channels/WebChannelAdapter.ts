@@ -20,33 +20,15 @@
  * send_document pro fim do goal) — o anexo chega perto do texto final de qualquer forma.
  *
  * ── Entrega órfã (texto, anexos, áudio) ─────────────────────────────────────────────
- * O ciclo de vida do Goal e o ciclo de vida da requisição HTTP são independentes: um Goal
- * pode legitimamente levar mais tempo que o teto de espera do HTTP (AGENT_RESPONSE_TIMEOUT_MS
- * em chat.ts) — ele continua rodando em background (fire-and-forget, ver MessageBus.
- * processMessage) mesmo depois do `pending` daquela requisição já ter expirado. Quando isso
- * acontece, `send()`/`sendDocument()`/`sendVoice()` não têm mais nenhum `pending` vivo pra
- * resolver. Em vez de descartar o resultado (perda silenciosa, reproduzida ao vivo em
- * 10-11/07/2026 com o texto final de um goal de .pptx sendo jogado fora depois de 21min),
- * TODA entrega sem `pending` — texto, anexos de documento, áudio — cai numa única fila
- * `orphanedDeliveries` por chatId, e é entregue (mesclada) automaticamente na resposta da
- * PRÓXIMA mensagem dessa mesma sessão, qualquer que seja o assunto dela. Um único mecanismo
- * cobre os dois casos que antes eram tratados de formas diferentes (anexo tinha fallback,
- * texto não tinha nenhum).
+ * O trabalho e a requisição HTTP têm vidas independentes. Toda entrega que não tem mais uma requisição esperando — texto,
+ * documento, áudio — cai na fila `orphanedDeliveries` da conversa e chega, mesclada, na próxima resposta dela. Antes era
+ * descartada: em 10-11/07/2026 o texto final de um goal de 21 min se perdeu, e em 26/07/2026 o anexo já acumulado sumiu
+ * junto com a espera que expirou.
  *
- * ── Anexo acumulado ANTES do timeout (gap fechado em 26/07/2026) ────────────────────
- * O caso acima cobre sendDocument()/send() chamados DEPOIS que o timeout já disparou. Havia
- * uma lacuna diferente: send_document chamado enquanto o `pending` AINDA estava vivo (goal
- * em andamento, dentro do teto de 10min) acumulava o buffer em `p.attachments` — mas se o
- * MESMO goal só terminasse (e chamasse send() com o texto final) depois que o timeout já
- * tivesse disparado, o `pending` inteiro — junto com `p.attachments`, que já tinha o arquivo
- * pronto — era descartado no callback do timer, sem que ninguém olhasse seu conteúdo. Perda
- * real reproduzida ao vivo em 26/07/2026: send_document de um aula.pptx teve sucesso ~4min
- * após a requisição (bem dentro do teto de 10min), mas o goal só terminou ~8min depois disso
- * — quando send() finalmente rodou, o texto "arquivo entregue com sucesso" virou entrega órfã
- * (mergeOrphaned, ver acima) normalmente, mas o anexo já tinha sumido junto com o `pending`
- * expirado. Fix: o callback do timeout agora resgata `p.attachments` (se houver) e os enfileira
- * como entrega órfã imediatamente, antes de descartar o `pending` — mesmo mecanismo de sempre,
- * só chamado um passo mais cedo.
+ * ── Fim da espera (26/12/2026) ──────────────────────────────────────────────────────
+ * A espera síncrona (hoje só a da decisão de aprovação) não tem teto de relógio: quem a abre a encerra quando o trabalho
+ * acaba (`encerrarEspera`). Com o teto de 10 min, a ação aprovada que passava dele virava erro 500 no painel, rejeição sem
+ * dono no processo e resposta atrasada (ADR-027).
  */
 import { ChannelAdapter, ChannelType, NormalizedResponse, ResponseAttachment } from './ChannelAdapter';
 import type { WorkflowCallbackFn } from '../loop/WorkflowTypes';
@@ -62,24 +44,15 @@ const MAX_ORPHANED_SESSIONS = 200;
 // enquanto está órfão). Descarta a mais antiga dessa sessão ao estourar, mantendo as mais
 // recentes — mesma política de eviction usada no cap global acima.
 const MAX_ORPHANED_DELIVERIES_PER_SESSION = 10;
-// Tempo que o adapter lembra qual chatId pertencia a um requestId que já estourou o timeout
-// de waitForResponse — precisa sobreviver o suficiente pra que, quando o Goal finalmente
-// terminar (fire-and-forget, sem relação com esse timeout), send() ainda saiba pra qual
-// sessão rotear a entrega órfã. TTL generoso só para não vazar caso o Goal nunca chame
-// send() de volta (ex.: trava numa exceção não tratada em algum outro ponto).
-const TIMED_OUT_REQUEST_TTL_MS = 30 * 60_000;
+// Tempo que o adapter lembra de um turno encerrado, para levar à conversa certa o que ainda chegar por ele. Generoso: só evita
+// acumular para sempre.
+const TURNO_ENCERRADO_TTL_MS = 30 * 60_000;
 
 interface PendingRequest {
     resolve: (response: NormalizedResponse) => void;
     reject: (err: Error) => void;
-    timer: NodeJS.Timeout;
     chatId: string;
     attachments: ResponseAttachment[];
-}
-
-interface TimedOutRequest {
-    chatId: string;
-    cleanupTimer: NodeJS.Timeout;
 }
 
 /** Turno que já saiu da espera (assíncrona ou síncrona): a conversa dele e se o cliente já recebeu a resposta final. */
@@ -108,9 +81,6 @@ export class WebChannelAdapter implements ChannelAdapter {
     workflowCallback?: WorkflowCallbackFn;
 
     private pending: Map<string, PendingRequest> = new Map();
-    // Requisições cujo waitForResponse já expirou, mas cujo Goal correspondente pode ainda
-    // terminar e chamar send()/sendDocument()/sendVoice() depois — ver nota de classe.
-    private timedOutRequests: Map<string, TimedOutRequest> = new Map();
     // Entregas (texto + anexos) sem requisição HTTP viva pra receber — guardadas por chatId e
     // mescladas na PRÓXIMA resposta dessa mesma sessão. Cobre os clientes do canal web (painel e integrações
     // opcionais pelo contrato do turno), que não têm um canal próprio para entregas assíncronas.
@@ -144,7 +114,7 @@ export class WebChannelAdapter implements ChannelAdapter {
     private lembrarTurno(requestId: string, chatId: string, respondido: boolean): void {
         const atual = this.turnosEncerrados.get(requestId);
         if (atual) clearTimeout(atual.cleanupTimer);
-        const cleanupTimer = setTimeout(() => this.turnosEncerrados.delete(requestId), TIMED_OUT_REQUEST_TTL_MS);
+        const cleanupTimer = setTimeout(() => this.turnosEncerrados.delete(requestId), TURNO_ENCERRADO_TTL_MS);
         cleanupTimer.unref?.();
         this.turnosEncerrados.set(requestId, { chatId, respondido: (atual?.respondido ?? false) || respondido, cleanupTimer });
     }
@@ -215,13 +185,10 @@ export class WebChannelAdapter implements ChannelAdapter {
 
     async stop(): Promise<void> {
         for (const [, p] of this.pending) {
-            clearTimeout(p.timer);
             p.reject(new Error('WebChannelAdapter stopped'));
         }
         this.pending.clear();
         this.asyncTurns.clear();
-        for (const [, t] of this.timedOutRequests) clearTimeout(t.cleanupTimer);
-        this.timedOutRequests.clear();
         for (const [, t] of this.turnosEncerrados) clearTimeout(t.cleanupTimer);
         this.turnosEncerrados.clear();
         this.orphanedDeliveries.clear();
@@ -242,28 +209,29 @@ export class WebChannelAdapter implements ChannelAdapter {
      * que sendDocument()/sendVoice() — chamados por chatId, não por requestId — encontrem a
      * requisição HTTP em aberto certa e acumulem o anexo nela.
      *
-     * Se o timeout disparar antes do Goal terminar, o chatId é preservado em
-     * `timedOutRequests` (ver nota de classe) — o Goal não é cancelado, só a esperança de
-     * entrega síncrona é.
+     * Sem prazo (ADR-027): quem chama encerra a espera com `encerrarEspera` quando o trabalho termina.
      */
-    waitForResponse(requestId: string, chatId: string, timeoutMs: number): Promise<NormalizedResponse> {
-        return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                const timedOutPending = this.pending.get(requestId);
-                this.pending.delete(requestId);
-                const cleanupTimer = setTimeout(() => this.timedOutRequests.delete(requestId), TIMED_OUT_REQUEST_TTL_MS);
-                cleanupTimer.unref?.();
-                this.timedOutRequests.set(requestId, { chatId, cleanupTimer });
-                // Anexos já acumulados via sendDocument()/sendVoice() ANTES deste timeout (tool
-                // chamada no meio de um goal ainda em execução) não podem se perder junto com o
-                // `pending` acima — ver nota de classe "Anexo acumulado ANTES do timeout".
-                if (timedOutPending && timedOutPending.attachments.length > 0) {
-                    this.queueOrphaned(chatId, { text: '', format: 'plain', attachments: timedOutPending.attachments });
-                }
-                reject(new Error('Timeout aguardando resposta do agente'));
-            }, timeoutMs);
-            this.pending.set(requestId, { resolve, reject, timer, chatId, attachments: [] });
+    waitForResponse(requestId: string, chatId: string): Promise<NormalizedResponse> {
+        const espera = new Promise<NormalizedResponse>((resolve, reject) => {
+            this.pending.set(requestId, { resolve, reject, chatId, attachments: [] });
         });
+        // Quem espera só lê a promessa depois do trabalho: se ela falhar antes (stop), a rejeição não pode ficar sem dono.
+        espera.catch(() => {});
+        return espera;
+    }
+
+    /**
+     * O trabalho que responderia a esta requisição acabou. Se a resposta já saiu, não há nada a fazer; se não saiu, a espera
+     * falha agora, e o que ela tinha acumulado (ou ainda chegar por ela) vai para a próxima resposta da conversa.
+     */
+    encerrarEspera(requestId: string): void {
+        const p = this.pending.get(requestId);
+        if (!p) return;
+        this.pending.delete(requestId);
+        this.lembrarTurno(requestId, p.chatId, true);
+        this.relatosPorConversa.delete(p.chatId);
+        if (p.attachments.length > 0) this.queueOrphaned(p.chatId, { text: '', format: 'plain', attachments: p.attachments });
+        p.reject(new Error('O trabalho terminou sem produzir resposta'));
     }
 
     async send(response: NormalizedResponse, context: unknown): Promise<NormalizedResponse | void> {
@@ -298,7 +266,6 @@ export class WebChannelAdapter implements ChannelAdapter {
         // Fluxo Síncrono (Original / Auth-decision)
         const p = this.pending.get(requestId);
         if (p) {
-            clearTimeout(p.timer);
             this.pending.delete(requestId);
             const withTurnAttachments: NormalizedResponse = p.attachments.length > 0
                 ? { ...response, attachments: [...(response.attachments ?? []), ...p.attachments] }
@@ -309,42 +276,10 @@ export class WebChannelAdapter implements ChannelAdapter {
             return final;
         }
 
-        // Se timeout do fluxo síncrono (orphaned deliveries)
-        const timedOut = this.timedOutRequests.get(requestId);
-        if (timedOut) {
-            this.handleOrphanedSend(requestId, response);
-            return response;
-        }
-
         // Caso 6: sem conexão HTTP original. A resposta ainda deve chegar à Outbox. É também o caminho de toda resposta do
         // turno depois da primeira (aviso de fila, aviso de segredo guardado), enquanto o cliente não leu a Outbox.
         this.storeOutbox(requestId, response);
         return response;
-    }
-
-    /**
-     * send() sem pending vivo: ou a requisição nunca existiu neste adapter (canal errado —
-     * não deveria acontecer em uso normal), ou o waitForResponse dela já estourou o timeout
-     * e o Goal só terminou depois (ver nota de classe). Nesse segundo caso, a resposta inteira
-     * — texto e anexos — vira uma entrega órfã em vez de ser descartada.
-     */
-    private handleOrphanedSend(requestId: string, response: NormalizedResponse): void {
-        const timedOut = this.timedOutRequests.get(requestId);
-        if (!timedOut) {
-            log.warn('send_no_pending', `Nenhuma requisição HTTP pendente nem registro de timeout para requestId=${requestId} — resposta descartada`);
-            return;
-        }
-        clearTimeout(timedOut.cleanupTimer);
-        this.timedOutRequests.delete(requestId);
-        // A requisição HTTP já desistiu: o que vier depois por este requestId também é entrega tardia.
-        this.lembrarTurno(requestId, timedOut.chatId, !response.provisoria);
-        // A resposta final desta conversa chegou (atrasada): o relato de andamento deixa de valer, como em mergeOrphaned.
-        this.relatosPorConversa.delete(timedOut.chatId);
-        this.queueOrphaned(timedOut.chatId, response);
-        log.info(
-            'response_queued_orphaned',
-            `chatId=${timedOut.chatId} requestId=${requestId} reason=http_wait_already_timed_out has_attachments=${(response.attachments?.length ?? 0) > 0}`
-        );
     }
 
     /** Acumula uma entrega (texto e/ou anexos) sem HTTP pendente, respeitando os caps de memória. */

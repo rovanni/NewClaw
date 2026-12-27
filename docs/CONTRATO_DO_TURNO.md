@@ -137,9 +137,11 @@ Leitura em memória, feita para consulta periódica.
   - `estado`: `executando` | `aguardando_aprovacao` | `aguardando_resposta` | `replanejando` | `concluido` | `falhou` |
     `cancelado`. `aguardando_resposta` (ADR-057): o objetivo parou porque falta algo que só o usuário pode dar (uma senha
     recusada, uma autorização, uma escolha); a pergunta já foi entregue como resposta do turno, e a próxima mensagem do
-    usuário retoma o mesmo objetivo.
+    usuário retoma o mesmo objetivo. Com a ação aprovada já rodando, o estado é `executando`, e a conversa aparece em `active`
+    (também quando a ação não é de um objetivo): `/cancelar` a interrompe.
   - `etapas[].estado`: `pendente` | `executando` | `concluida` | `pulada` | `falhou`. `descricao` é o texto que o
-    planejador escreveu para a etapa, inteiro.
+    planejador escreveu para a etapa, inteiro. `executando` é a etapa da vez: só com o objetivo executando ou a ação aprovada
+    rodando. O envio de arquivo ou áudio que espera a conferência do objetivo fica `pendente`.
   - `plano`: quando muda, o plano foi substituído e o cliente descarta as etapas que tinha.
   - `revisao`: cresce a cada mudança de etapa, estado, plano ou relato. Com `&desdeRevisao=<revisao>` igual à atual, o
     servidor omite `etapas` e `relatos`. A revisão vive na memória do servidor: depois de reiniciar, recomeça, e o cliente
@@ -197,11 +199,14 @@ entrega. A outra deve ler o histórico.
 
 - **Corpo:** `{ sessionId, txnId, decision: "approved" | "rejected" }`. O `txnId` vem de `pendingAuth`.
 - **Respostas:**
-  - `200 { success: true, response, attachments }`: o texto que a decisão produziu. A rota espera por ele até 10 min. Se o
-    pedido não está mais aberto, `response` diz isso e nada é executado.
+  - `200 { success: true, response, attachments }`: o texto que a decisão produziu. A rota espera o trabalho aprovado terminar,
+    sem prazo; o cliente também não deve pôr um. A cada 30 s de espera sai um espaço em branco antes do JSON, para a conexão
+    não ser derrubada por ociosidade. Se o pedido não está mais aberto, `response` diz isso e nada é executado.
   - `400`: falta campo ou a decisão é inválida.
   - `503`: agente não inicializado.
-  - `500`: falha.
+  - `500 { success: false, error }`: falha. Se ela acontece depois do primeiro espaço em branco, o status já saiu como `200`:
+    quem lê decide pelo `success` do corpo.
+- Se a conexão cair, o trabalho continua, e a resposta fica no histórico da conversa.
 - Não existe outro caminho para aprovar. Por voz ou por texto livre, não aprova.
 
 ### 6a. (v2) Contexto da conversa — `GET /api/chat/context?sessionId=<conversa>`
@@ -280,7 +285,7 @@ São comportamentos reais da versão 1, cobertos pelo `S457`. Não são erros do
 
 | Consumidor | Como acompanha hoje | Diferenças para este contrato |
 |---|---|---|
-| Painel (`index.html`: `startTurnPolling`, `fetchAndRenderOutbox`) | `/active` a cada 1,5 s; depois a outbox, com 5 tentativas a cada 500 ms; avisa perda de conexão após 3 falhas seguidas | Na falta da própria conversa em `active`, usa a primeira conversa ativa que houver |
+| Painel (`index.html`: `startTurnPolling`, `fetchAndRenderOutbox`) | `/active` a cada 1,5 s; depois a outbox, com 5 tentativas a cada 500 ms; avisa perda de conexão após 3 falhas seguidas | Acompanha só a própria conversa (até 26/12/2026, na falta dela usava a primeira que houvesse) |
 | Suplemento do PowerPoint (`turnPolling.ts`, repositório newclaw-powerpoint desde 04/11/2026) | Só a outbox, a cada 3 s, até 45 min | Não lê `active`, então não vê aprovação pendente nem progresso |
 | Cliente público (`turn-client.js`) | `/active` a cada 1,5 s; depois a outbox, com 3 novas tentativas; até 45 min | Implementa este documento |
 

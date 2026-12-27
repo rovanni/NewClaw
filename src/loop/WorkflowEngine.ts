@@ -36,6 +36,8 @@ export class WorkflowEngine {
     private readonly db?: SqliteDb;
     /** Fallback in-memory quando db não está disponível */
     private readonly mem = new Map<string, AuthTransaction>();
+    /** Ações aprovadas que ESTE processo está executando agora: pedido → conversa. O banco não serve: guarda `executing` de um processo que caiu. */
+    private readonly rodando = new Map<string, string>();
 
     constructor(db?: SqliteDb) {
         this.db = db;
@@ -160,6 +162,16 @@ export class WorkflowEngine {
             .sort((a, b) => a.createdAt - b.createdAt);
     }
 
+    /** Uma ação aprovada desta conversa, ou a deste pedido, está rodando agora? */
+    acaoRodando(conversationId: string, txnId?: string): boolean {
+        return this.pedidoRodando(txnId) || [...this.rodando.values()].includes(conversationId);
+    }
+
+    /** A ação aprovada deste pedido está rodando agora? */
+    pedidoRodando(txnId?: string): boolean {
+        return !!txnId && this.rodando.has(txnId);
+    }
+
     // ── Execução ─────────────────────────────────────────────────────────────
 
     /**
@@ -199,6 +211,7 @@ export class WorkflowEngine {
             return { success: false, output: '', decision: 'approved', error: `A ferramenta "${txn.tool}" não está disponível.`, continuationCtx: txn.continuationCtx };
         }
 
+        this.rodando.set(txnId, txn.conversationId);
         try {
             // 19/11/2026: a ação aprovada passa pela mesma validação de esquema dos outros despachos (campo desconhecido
             // recusa a chamada, em vez de ser ignorado sem aviso).
@@ -221,7 +234,7 @@ export class WorkflowEngine {
                 ...('argumentosRecusados' in result && result.argumentosRecusados ? { argumentosRecusados: true as const } : {}),
                 artifactPaths: result.artifactPaths,
                 ...(result.alteracao ? { alteracao: result.alteracao } : {}),
-                acao: { tool: txn.tool, args: txn.params as Record<string, unknown>, pedidoId: txnId, ...(result.resultado ? { resultado: result.resultado } : {}), ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
+                acao: { tool: txn.tool, args: txn.params as Record<string, unknown>, pedidoId: txnId, ...(result.resultado ? { resultado: result.resultado } : {}), ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}), ...(result.execucao ? { execucao: result.execucao } : {}),
                     ...(txn.continuationCtx.entradaAlterada ? { entradaAlterada: txn.continuationCtx.entradaAlterada } : {}) },
                 continuationCtx: {
                     ...txn.continuationCtx,
@@ -244,6 +257,8 @@ export class WorkflowEngine {
                 error: msg,
                 continuationCtx: txn.continuationCtx,
             };
+        } finally {
+            this.rodando.delete(txnId);
         }
     }
 

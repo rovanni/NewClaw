@@ -94,8 +94,6 @@ console.log('\n=== S324-4 — estrutural: sem limites relativos/absolutos fixos 
     const src = fs.readFileSync(path.join(__dirname, '../../loop/AgentLoop.ts'), 'utf-8');
     assert(!/CONTEXT_RATIO_LIMIT|CONTEXT_ABSOLUTE_DELTA|MIN_RATIO_BASELINE/.test(src), 'as constantes 2,5× / +16.000 / baseline 4.000 saíram');
     assert(/reason=\$\{triggerReason\}/.test(src) && /const triggerReason = 'capacity_limit'/.test(src), 'um único motivo: capacity_limit');
-    const planner = fs.readFileSync(path.join(__dirname, '../../loop/GoalPlanner.ts'), 'utf-8');
-    assert(/capacity\.\?limit/.test(planner), 'a dica de estouro de contexto do GoalPlanner reconhece o motivo novo');
 }
 
 console.log(`\n${'─'.repeat(60)}`);

@@ -11,6 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import { resolvePath, selfEditError } from '../utils/crossPlatform';
 import { errorMessage } from '../shared/errors';
+import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { lerArquivoDeTexto } from '../shared/arquivoDeTexto';
 import { createLogger } from '../shared/AppLogger';
 import { PLACEHOLDER_ARG_PATTERN as PATH_PLACEHOLDER_PATTERN } from '../shared/placeholderPatterns';
@@ -172,6 +173,7 @@ export class WriteTool implements ToolExecutor {
                     'Se o objetivo desta etapa foi gerar este arquivo, prossiga para a próxima ferramenta sem reescrever.',
                 ].join('\n'),
                 ...(isSubstantive ? { artifactPaths: [finalPath] } : {}),
+                execucao: linhaDaExecucao('Arquivo gravado', finalPath),
             };
         } catch (error) {
             return { success: false, output: '', error: errorMessage(error) };

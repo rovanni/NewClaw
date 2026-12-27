@@ -76,3 +76,25 @@ Adotada (a). Etapa 1 autorizada e implementada em 04/11/2026:
 Fora da etapa 1, de propósito: nenhuma sonda de `bash` no Windows. O `bash` do PATH do Windows costuma ser o do WSL, que roda
 noutro sistema de arquivos; medi-lo como "bash desta máquina" seria um fato enganoso. Fica para quando houver evidência de
 uso.
+
+## Emenda de 25/12/2026 — script do PowerShell que não cabe na linha de comando
+
+**Achado.** Em teste real (19/12/2026), um script de 85 linhas aprovado pelo usuário não rodou: "Linha de comando muito longa". O
+comando do PowerShell vai codificado, ocupa 2,7 vezes o próprio tamanho e ainda passa pelo cmd.exe, que aceita 8.191 caracteres.
+Medido: só cabiam 2.828 caracteres de script.
+
+**Decisão.** Acima desse limite, o NewClaw chama o PowerShell direto, sem o cmd.exe, com a mesma linha. O Windows aceita 32.766
+caracteres nesse caso, o que dá uns 12 mil de script. Saída e código de saída são os mesmos, porque a chamada é a mesma. Abaixo do
+limite nada muda. Vale para o shell declarado e para o encaminhamento antigo.
+
+Acima de 32.766 caracteres, ou em outro shell acima do limite do cmd.exe, o comando não roda e o agente recebe o tamanho e o limite.
+Um arquivo `.cmd` não substitui a linha porque nele o `%` tem outro efeito.
+
+**Alternativas recusadas.**
+
+- Script num arquivo temporário, lido e executado pelo PowerShell: implementado e descartado no mesmo dia. O texto lido perde o
+  estado do último comando. Um `return` depois de uma falha, ou um script terminado em `|` ou em crase, falhava no caminho direto e
+  terminava com código 0 por arquivo: a falha chegaria ao agente como sucesso.
+- Script pela entrada padrão: contraria a ADR-023, que a mantém fechada.
+
+**Cobertura:** `S568`.

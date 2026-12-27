@@ -354,7 +354,8 @@ export class DiscordAdapter implements ChannelAdapter {
                     } else if (contentType.startsWith('audio/')) {
                         type = 'audio';
                         attachments.push({
-                            type: contentType.includes('ogg') || contentType.includes('opus') ? 'voice' : 'audio',
+                            // Só a mensagem de voz do Discord traz a forma de onda; música em .ogg é arquivo.
+                            type: attachment.waveform ? 'voice' : 'audio',
                             fileId: attachment.id,
                             url: attachment.url,
                             fileName: attachment.name || undefined,
@@ -362,9 +363,9 @@ export class DiscordAdapter implements ChannelAdapter {
                             duration: undefined,
                         });
                     } else {
-                        type = 'document';
+                        type = contentType.startsWith('video/') ? 'video' : 'document';
                         attachments.push({
-                            type: 'document',
+                            type,
                             fileId: attachment.id,
                             url: attachment.url,
                             fileName: attachment.name || undefined,

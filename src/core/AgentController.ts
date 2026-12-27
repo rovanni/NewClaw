@@ -90,6 +90,7 @@ import { registerCommands } from './agentControllerCommands';
 import { horaLocalComFuso } from '../shared/horaLocal';
 import {
     transcribeAttachment,
+    handleMediaFileAttachment,
     handleDocumentAttachment,
     handlePhotoAttachment,
     refreshWorkspaceIndex,
@@ -500,7 +501,9 @@ export class AgentController {
         this.messageBus.registerMediaHandler('voice', async (msg, attachment) =>
             transcribeAttachment(msg, attachment, this.messageBus, tmpDir));
         this.messageBus.registerMediaHandler('audio', async (msg, attachment) =>
-            transcribeAttachment(msg, attachment, this.messageBus, tmpDir));
+            handleMediaFileAttachment(msg, attachment, this.messageBus, tmpDir, this.memory));
+        this.messageBus.registerMediaHandler('video', async (msg, attachment) =>
+            handleMediaFileAttachment(msg, attachment, this.messageBus, tmpDir, this.memory));
         this.messageBus.registerMediaHandler('document', async (msg, attachment) => {
             const profile = this.agentLoop.getProfileRegistry().getProfileByCategory('vision');
             return handleDocumentAttachment(msg, attachment, this.messageBus, this.memory, profile ?? null, this.providerFactory);
@@ -950,7 +953,7 @@ export class AgentController {
             const sid = composeSessionKey(sessionKey);
 
             registrarDiaDeUso();   // ADR-061: responder a um pedido de aprovação também é usar o NewClaw
-            await this.sessionManager.withMutex(sid, () => executarNaConversa(sid, async () => {
+            await this.sessionManager.withMutex(sid, () => this.goalOrchestrator.executarAprovacao(sid, async () => {
                 const executar = () => this.workflowEngine.resume(txnId, decision, (name) => ToolRegistry.get(name));
                 // ADR-061: o resultado da ação aprovada é do objetivo que a pediu, e a limpeza não o apaga enquanto ele estiver vivo.
                 const dono = this.goalOrchestrator.getGoalStore().getByTxnId(txnId)?.id;

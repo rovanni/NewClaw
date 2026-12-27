@@ -26,6 +26,7 @@ import * as os from 'node:os';
 import { nomeDoNo, IDS_DOS_NOS_DO_SISTEMA, PROTECTED_NODE_IDS } from '../../memory/MemoryFacade';
 import { DOMAIN_DEFINITIONS } from '../../memory/DomainRegistry';
 import Database from 'better-sqlite3';
+import { etapaDeEntrega } from '../../shared/etapaDaVez';
 import { GoalExecutionLoop } from '../../loop/GoalExecutionLoop';
 import { GoalStore } from '../../loop/GoalStore';
 import { ToolRegistry } from '../../core/ToolRegistry';
@@ -205,7 +206,9 @@ async function main(): Promise<void> {
             && fonte.includes("criteriosDoPlanoNovo(goal.successCriteria ?? [], planResult.successCriteria ?? [], 'marco_novo', initialPlan)"),
             'replano e marco novo comparam com o plano que vão adotar');
         // Code-review: no limite de ciclos, envio adiado pendente não é passo por fazer, e o que sobrou sai pela conclusão normal.
-        assert(/const allStepsDone = this\.getPendingSteps\(currentGoal\.currentPlan\)\.every\(s => s\.toolName === 'send_document' \|\| s\.toolName === 'send_audio'\);/.test(fonte),
+        assert(/const allStepsDone = this\.getPendingSteps\(currentGoal\.currentPlan\)\.every\(etapaDeEntrega\);/.test(fonte)
+            && etapaDeEntrega({ toolName: 'send_document' }) && etapaDeEntrega({ toolName: 'send_audio' })
+            && !etapaDeEntrega({ toolName: 'exec_command' }) && !etapaDeEntrega({}),
             'limite de ciclos: envio pendente não impede a validação final');
         assert(/if \(isLastMilestone && this\.getPendingSteps\(currentGoal\.currentPlan\)\.length > 0\) \{[\s\S]{0,200}this\.runValidationAchievedPhase\(/.test(fonte),
             'limite de ciclos aprovado com envios pendentes: eles saem pelo caminho da conclusão normal');

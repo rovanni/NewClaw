@@ -207,6 +207,21 @@ export function activeChatModel(store) {
 }
 
 /**
+ * ADR-062: a situação do nível de raciocínio de uma função. `valor` é o que está guardado (`<nível>@<modelo>`), `modelo` é o que a
+ * função usa agora e `info` é a linha dele no catálogo. O nível só vale para o modelo para o qual foi escolhido e só se o servidor
+ * o declara: fora disso `escolhido` fica vazio (o modelo usa o padrão) e `aviso` diz o porquê.
+ */
+export function situacaoDoNivel({ valor, modelo, info }) {
+  const guardado = String(valor || '');
+  const corte = guardado.indexOf('@');
+  const nivel = corte > 0 ? guardado.slice(0, corte).trim() : '';
+  const para = corte > 0 ? guardado.slice(corte + 1).trim() : '';
+  const niveis = info?.raciocinio?.niveis || [];
+  const aviso = !nivel || !para ? '' : para !== modelo ? 'outro_modelo' : !niveis.includes(nivel) ? 'nao_declarado' : '';
+  return { niveis, padrao: info?.raciocinio?.padrao || '', nivel, para, aviso, escolhido: nivel && para && !aviso ? nivel : '' };
+}
+
+/**
  * Onde o modelo roda — 'cloud', 'local' ou '' (não se sabe) — só pelo FATO do catálogo: o Ollama informa `remote_host` nos
  * modelos de nuvem. Pelo nome não dá: o Dashboard testava ':cloud' e marcava "local" um modelo de nuvem chamado
  * "deepseek-v4.1-flash:1017-cloud" (08/12/2026). Modelo fora do catálogo, ou de outro provedor, fica sem rótulo.

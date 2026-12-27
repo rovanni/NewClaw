@@ -99,8 +99,8 @@ const PERFIS: Record<PerfilAuxiliar, DefinicaoPerfil> = {
     // consistente — só mais devagar. Só muda de comportamento quando a latência medida do provedor
     // já ultrapassa 30s por chamada (120_000 / fator=4); não afeta provedores rápidos.
     //
-    // Não foi para 600_000 (10 min) como sugerido inicialmente: `AGENT_RESPONSE_TIMEOUT_MS` (lado
-    // do servidor) já limita o TURNO INTEIRO a 10 minutos, e grounding é só a ÚLTIMA etapa depois
+    // Não foi para 600_000 (10 min) como sugerido inicialmente: na época o
+    // servidor limitava o TURNO INTEIRO a 10 minutos (teto que não existe mais, ADR-027), e grounding é só a ÚLTIMA etapa depois
     // de tool calls + síntese — reservar o orçamento inteiro só para essa etapa deixaria zero
     // margem para o resto do turno num provedor genuinamente lento. 300_000 (5 min) dá bastante
     // folga sobre os ~120s antigos sem consumir sozinho o teto do turno. Ajustável se, na prática

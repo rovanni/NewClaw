@@ -92,7 +92,7 @@ console.log('\n=== S271-4 — teto subiu de 120000ms para 300000ms (modelos loca
     assert(provedorLocalLento.timeoutMs === 160_000, 'provedor com latência medida de 40s recebe orçamento de 160s (40s×4) — agora cabe sob o novo teto de 300s', provedorLocalLento);
 }
 
-console.log('\n=== S271-5 — o teto novo não é ilimitado: AGENT_RESPONSE_TIMEOUT_MS (10min, todo o turno) continua maior que o teto de grounding (5min) sozinho ===');
+console.log('\n=== S271-5 — o teto novo não é ilimitado: 10 min continuam maiores que o teto de grounding (5 min) sozinho ===');
 {
     const orcTeto = getBudgetAuxiliar('validacao', 'ollama', fonteFixa(999_999));
     const turnoInteiroMs = 10 * 60 * 1000;

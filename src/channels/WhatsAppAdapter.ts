@@ -397,8 +397,9 @@ export class WhatsAppAdapter implements ChannelAdapter {
             const data = await this.materializeAttachment(msg, declaredLength);
             if (data) attachments[0].data = data;
             // `data` ausente (teto excedido, sem socket, ou download falhou): attachment segue só
-            // com metadados — agentMediaHandlers.ts trata como "falha ao baixar" hoje mesmo, fato
-            // honesto para o Core, nunca decisão de encerrar o turno (RFC-004).
+            // com metadados. O tamanho declarado vai junto, para o Core separar "grande demais" de
+            // "não chegou" — fato honesto, nunca decisão de encerrar o turno (RFC-004).
+            attachments[0].size = toDeclaredBytes(declaredLength);
         }
 
         // ── Rota estruturada: protocolo "auth:<decision>:<txnId>" ─────────────

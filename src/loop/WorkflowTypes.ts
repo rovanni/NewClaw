@@ -108,6 +108,8 @@ export interface AcaoAprovada {
     exitCode?: number;
     /** Do pedido (`ContinuationContext.entradaAlterada`), para a tentativa registrar como no passo sem aprovação. */
     entradaAlterada?: string;
+    /** ADR-028: a linha da chamada no recibo do objetivo (`ToolResult.execucao`), também quando ela falhou. */
+    execucao?: string;
 }
 
 /**
@@ -126,8 +128,15 @@ export function falhaDaAcaoAprovada(result: Pick<WorkflowStepResult, 'success' |
 export const MENSAGEM_PEDIDO_FECHADO = '⚠️ Este pedido de aprovação não está mais aberto: já foi respondido, o prazo venceu ou a tarefa foi encerrada. '
     + 'Esta resposta não executou nada. Se ainda quiser a ação, faça o pedido de novo.';
 
-/** Recusa escrita com o pedido já fechado e o objetivo ainda aberto: a ação aprovada pode estar rodando, e não há como desfazê-la. */
-export const MENSAGEM_TAREFA_CANCELADA = '⏹ Tarefa cancelada. Se a ação aprovada já tinha começado, ela pode ir até o fim, mas nada mais será feito depois dela.';
+/** Cancelamento de um objetivo com a ação aprovada já começada (ou talvez começada): ela é interrompida, e o que já fez fica. */
+export const MENSAGEM_TAREFA_CANCELADA = '⏹ Tarefa cancelada. Se a ação aprovada já tinha começado, ela recebeu a ordem de parar. O que ela já fez não é desfeito, e nada mais será feito depois dela.';
+
+/** `/cancelar` com uma ação aprovada rodando fora de um objetivo. */
+export const MENSAGEM_ACAO_APROVADA_RODANDO = '⏹ A ação que você aprovou já tinha começado e recebeu a ordem de parar. O que ela já fez não é desfeito. Quando ela parar, eu aviso nesta conversa.';
+
+/** A ação aprovada acabou depois de o pedido dela ter sido cancelado. */
+export const mensagemDaAcaoCancelada = (terminou: boolean): string =>
+    `⏹ A ação aprovada ${terminou ? 'terminou antes de parar' : 'parou'}, e o pedido dela já tinha sido encerrado: nada mais será feito.`;
 
 /**
  * Com o pedido já fechado, só uma resposta de até duas palavras ("sim", "pode fazer") é tratada como resposta a ele. "Faz um

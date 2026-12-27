@@ -440,7 +440,7 @@
           <div class="composer" id="inputArea">
             <div class="listening-bar" id="listeningBar">🎤 Ouvindo...</div>
             <div class="attach-preview" id="attachPreview"></div>
-            <input type="file" id="fileInput" style="display:none" multiple accept="image/*,audio/*,.pdf,.txt,.md,.doc,.docx,.csv,.json,.js,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.go,.rs,.rb,.php,.html,.css,.yml,.yaml,.xml,.sh,.log">
+            <input type="file" id="fileInput" style="display:none" multiple accept="image/*,audio/*,video/*,.pdf,.txt,.md,.doc,.docx,.csv,.json,.js,.ts,.tsx,.jsx,.py,.java,.c,.cpp,.h,.go,.rs,.rb,.php,.html,.css,.yml,.yaml,.xml,.sh,.log">
             <textarea id="messageInput" data-i18n-placeholder="msg_placeholder" placeholder="Pergunte ao NewClaw…" rows="1"></textarea>
             <div class="composer-toolbar">
               <button class="composer-icon-btn attach" id="attachBtn" onclick="document.getElementById('fileInput').click()" title="Anexar arquivo">＋</button>
@@ -713,6 +713,7 @@
       } catch { return undefined; }
     }
     function newConversation() {
+      sairDaConversa();
       const c = { id: 'conv_' + Date.now(), title: 'Nova conversa', messages: [], createdAt: Date.now(), updatedAt: Date.now() };
       conversations.unshift(c); currentConvId = c.id; save(); renderSidebar(); renderChat();
     }
@@ -820,8 +821,10 @@
     function loadConversation(id) { currentConvId = id; localStorage.setItem(SKEY + SKEY_VERSION + 'current_conv', id); renderSidebar(); renderChat(); }
     function deleteConversation(id) {
       conversations = conversations.filter(c => c.id !== id);
-      if (currentConvId === id) currentConvId = conversations[0]?.id || null;
+      const aberta = currentConvId === id;
+      if (aberta) { sairDaConversa(); currentConvId = conversations[0]?.id || null; }
       save(); renderSidebar(); renderChat();
+      if (aberta) restoreActiveTurn();
     }
     async function clearAllHistory() {
       if (!confirm('Apagar TODO o histórico de conversas? Essa ação não pode ser desfeita.')) return;
@@ -836,7 +839,7 @@
         showToast('🧹 Histórico apagado');
       } catch (e) { showToast('❌ Erro ao limpar histórico: ' + e.message); }
     }
-    function getConv() { return conversations.find(c => c.id === currentConvId); }
+    function getConv(id = currentConvId) { return conversations.find(c => c.id === id); }
     function save() {
       try {
         localStorage.setItem(SKEY + SKEY_VERSION + 'conversations', JSON.stringify(conversations));
@@ -1183,9 +1186,10 @@
       } catch (err) { hideStatus(); }
     }
 
-    function addMsg(role, content, attachments) {
+    /** `convId`: a conversa dona da mensagem. A resposta demora, e outra conversa pode estar aberta quando ela chega. */
+    function addMsg(role, content, attachments, convId) {
       if (!currentConvId) newConversation();
-      const conv = getConv(); if (!conv) return;
+      const conv = getConv(convId || currentConvId); if (!conv) return;
       conv.messages.push({role, content, timestamp: Date.now(), attachments: attachments && attachments.length ? attachments : undefined});
       conv.updatedAt = Date.now();
       if (role === 'user' && conv.messages.filter(m => m.role === 'user').length === 1) {
@@ -1212,8 +1216,30 @@
       }
     }
 
-    function setPendingTurn(turnId) {
-      const conv = getConv();
+    // Conversas com uma decisão de aprovação enviada e ainda sem resposta: quem libera a tela delas é `decideAuth`.
+    const decisoesEmAndamento = new Set();
+
+    function naTela(sessionId) { return (currentConvId || 'web-session') === sessionId; }
+
+    /** O trabalho desta conversa acabou: tira o status e devolve o botão de enviar, se ela é a que está aberta. */
+    function liberarTela(sessionId) {
+      if (!naTela(sessionId) || decisoesEmAndamento.has(sessionId)) return;
+      hideStatus();
+      setSendBtnBusy(false);
+      currentChatSessionId = null;
+    }
+
+    /** Antes de abrir outra conversa: o que a tela mostra é da que está saindo. Voltar a ela retoma (`restoreActiveTurn`). */
+    function sairDaConversa() {
+      stopTurnPolling();
+      renderPendingAuth([]);
+      hideStatus();
+      setSendBtnBusy(false);
+      currentChatSessionId = null;
+    }
+
+    function setPendingTurn(turnId, sessionId) {
+      const conv = getConv(sessionId);
       if (conv) {
         conv.pendingTurnId = turnId;
         save();
@@ -1225,8 +1251,8 @@
       return conv?.pendingTurnId || null;
     }
 
-    function clearPendingTurn() {
-      const conv = getConv();
+    function clearPendingTurn(sessionId) {
+      const conv = getConv(sessionId);
       if (conv) {
         delete conv.pendingTurnId;
         save();
@@ -1263,7 +1289,7 @@
       return { type: 'processing', text: min >= 1 ? t('status_still_running', { min }) : t('status_thinking') };
     }
 
-    async function fetchAndRenderOutbox(turnId, maxRetries = 5, delayMs = 500) {
+    async function fetchAndRenderOutbox(turnId, sessionId, maxRetries = 5, delayMs = 500) {
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
         try {
           const res = await newclawFetch('/api/chat/outbox?turnId=' + encodeURIComponent(turnId));
@@ -1271,12 +1297,10 @@
             const data = await res.json();
             if (data.success) {
               const responseText = data.response || '...';
-              addMsg('bot', responseText, mapServerAttachments(data.attachments));
-              speakText(responseText.replace(/```[\s\S]*?```/g,'(código)').replace(/[*#`_]/g,'').slice(0,500));
-              clearPendingTurn();
-              hideStatus();
-              setSendBtnBusy(false);
-              currentChatSessionId = null;
+              addMsg('bot', responseText, mapServerAttachments(data.attachments), sessionId);
+              if (naTela(sessionId)) speakText(responseText.replace(/```[\s\S]*?```/g,'(código)').replace(/[*#`_]/g,'').slice(0,500));
+              clearPendingTurn(sessionId);
+              liberarTela(sessionId);
               return true;
             }
           } else if (res.status === 404) {
@@ -1293,10 +1317,8 @@
       }
 
       // Fallback após esgotar tentativas: 404 ou erro de conexao -> limpa o turno pendente e sincroniza com o banco do servidor
-      clearPendingTurn();
-      hideStatus();
-      setSendBtnBusy(false);
-      currentChatSessionId = null;
+      clearPendingTurn(sessionId);
+      liberarTela(sessionId);
       await syncFromServer();
       return false;
     }
@@ -1322,9 +1344,11 @@
           const sid = encodeURIComponent(sessionId);
           const res = await newclawFetch('/api/chat/active?sessionId=' + sid + '&turnId=' + encodeURIComponent(turnId));
           const { active = [], pendingAuth = [], pending = false, progresso = null } = await res.json();
+          if (!naTela(sessionId)) return { failed: false };   // outra conversa foi aberta durante a consulta
           renderPendingAuth(pendingAuth);
 
-          const mine = active.find(a => a.conversationId === sessionId) || (active.length > 0 ? active[0] : null);
+          // Só o trabalho DESTA conversa: o de outra (ou de outro canal) prendia a tela e adiava a resposta até ele acabar.
+          const mine = active.find(a => a.conversationId === sessionId);
           renderProgress((mine || pending) ? progresso : null);
 
           // S227: pending=true (WebChannelAdapter.asyncTurns, via S226) cobre a janela entre o
@@ -1339,7 +1363,7 @@
             // Processamento finalizou! Para o polling e busca no Outbox
             stopTurnPolling();
             showStatus('receiving', t('status_receiving'));
-            await fetchAndRenderOutbox(turnId);
+            await fetchAndRenderOutbox(turnId, sessionId);
           }
           return { failed: false };
         } catch (e) {
@@ -1369,7 +1393,7 @@
     }
 
     function loadConversation(id) {
-      stopTurnPolling();
+      sairDaConversa();
       currentConvId = id;
       localStorage.setItem(SKEY + SKEY_VERSION + 'current_conv', id);
       renderSidebar();
@@ -1400,26 +1424,35 @@
     }
 
     async function decideAuth(txnId, decision) {
-      const slot = document.getElementById('authPendingSlot');
-      if (slot) slot.querySelectorAll('button').forEach(b => b.disabled = true);
-      showStatus('processing', t('auth_deciding'));
+      const convId = currentConvId || 'web-session';
+      // A resposta só volta quando o trabalho termina, minutos depois: a tela já mostra o que está acontecendo. Se a decisão
+      // não chegar ao servidor, `restoreActiveTurn` traz o cartão de volta.
+      renderPendingAuth([]);
+      showStatus('processing', t(decision === 'approved' ? 'status_goal_executing' : 'auth_deciding'));
+      // A ação aprovada pode demorar: enquanto ela roda, o botão de enviar é o "Parar", e o /cancelar a interrompe.
+      currentChatSessionId = convId;
+      setSendBtnBusy(true);
+      decisoesEmAndamento.add(convId);
       try {
         const res = await newclawFetch('/api/chat/auth-decision', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionId: currentConvId || 'web-session', txnId, decision }),
+          body: JSON.stringify({ sessionId: convId, txnId, decision }),
         });
         const data = await res.json();
-        hideStatus();
-        renderPendingAuth([]);
+        decisoesEmAndamento.delete(convId);
+        if (naTela(convId)) stopTurnPolling();
+        liberarTela(convId);
         const authText = data.error
           ? `⚠️ ${data.error}`
           : (data.response && data.response.trim() ? data.response : t('auth_done_no_output'));
-        addMsg('bot', authText, mapServerAttachments(data.attachments));
+        addMsg('bot', authText, mapServerAttachments(data.attachments), convId);
       } catch (err) {
-        hideStatus();
+        decisoesEmAndamento.delete(convId);
+        if (!naTela(convId)) return;
+        liberarTela(convId);
         showStatus('error', t('auth_decide_failed'));
-        syncServerState();
+        restoreActiveTurn();   // se a ação continua rodando, a tela volta a acompanhá-la
       }
     }
 
@@ -1428,26 +1461,27 @@
 
     async function syncServerState() {
       try {
-        const sid = encodeURIComponent(currentConvId || 'web-session');
-        const res = await newclawFetch('/api/chat/active?sessionId=' + sid);
+        const convId = currentConvId || 'web-session';
+        const res = await newclawFetch('/api/chat/active?sessionId=' + encodeURIComponent(convId));
         const { pendingAuth = [] } = await res.json();
-        renderPendingAuth(pendingAuth);
+        if (naTela(convId)) renderPendingAuth(pendingAuth);
       } catch { /* sem conexao: a tela segue no estado normal */ }
     }
 
     async function restoreActiveTurn() {
       try {
-        const sid = encodeURIComponent(currentConvId || 'web-session');
-        const res = await newclawFetch('/api/chat/active?sessionId=' + sid);
+        const convId = currentConvId || 'web-session';
+        const res = await newclawFetch('/api/chat/active?sessionId=' + encodeURIComponent(convId));
         const { active = [], pendingAuth = [] } = await res.json();
+        if (!naTela(convId)) return;
         renderPendingAuth(pendingAuth);
 
         const pendingTurnId = getPendingTurn();
-        const mine = active.find(a => a.conversationId === (currentConvId || 'web-session')) || (active.length > 0 ? active[0] : null);
+        const mine = active.find(a => a.conversationId === convId);
 
         if (mine || pendingTurnId) {
           const turnId = pendingTurnId || (mine ? mine.conversationId : 'restored-turn');
-          startTurnPolling(turnId, currentConvId || 'web-session');
+          startTurnPolling(turnId, convId);
         }
       } catch { /* sem conexao: a tela segue no estado normal */ }
     }
@@ -1473,7 +1507,8 @@
       if (!msg && attachments.length === 0) return;
       addMsg('user', msg || '📎 (anexo)', attachments.map(a => ({ fileName: a.fileName, type: a.type })));
       messageInput.value = ''; messageInput.style.height = 'auto';
-      currentChatSessionId = currentConvId || 'web-session';
+      const convId = currentConvId || 'web-session';
+      currentChatSessionId = convId;
       setSendBtnBusy(true);
       clearAttachments();
       showStatus('thinking', t('status_thinking'));
@@ -1481,31 +1516,25 @@
         showStatus('sending', t('status_sending'));
         const formData = new FormData();
         formData.append('message', msg);
-        formData.append('sessionId', currentChatSessionId);
+        formData.append('sessionId', convId);
         attachments.forEach(a => formData.append('files', a.file, a.fileName));
 
         const res = await newclawFetch('/api/chat', { method: 'POST', body: formData });
         const data = await res.json();
 
         if (res.status === 202 && data.turnId) {
-          setPendingTurn(data.turnId);
-          startTurnPolling(data.turnId, currentChatSessionId);
+          setPendingTurn(data.turnId, convId);
+          if (naTela(convId)) startTurnPolling(data.turnId, convId);
         } else if (data.error) {
-          hideStatus();
-          setSendBtnBusy(false);
-          currentChatSessionId = null;
-          addMsg('bot', uploadErrorText(data));
+          liberarTela(convId);
+          addMsg('bot', uploadErrorText(data), undefined, convId);
         } else {
-          hideStatus();
-          setSendBtnBusy(false);
-          currentChatSessionId = null;
-          addMsg('bot', data.response || '...', mapServerAttachments(data.attachments));
+          liberarTela(convId);
+          addMsg('bot', data.response || '...', mapServerAttachments(data.attachments), convId);
         }
       } catch (err) {
-        hideStatus();
-        setSendBtnBusy(false);
-        currentChatSessionId = null;
-        addMsg('bot', `⚠️ Falha: ${err.message}`);
+        liberarTela(convId);
+        addMsg('bot', `⚠️ Falha: ${err.message}`, undefined, convId);
       }
       syncServerState();
     }
