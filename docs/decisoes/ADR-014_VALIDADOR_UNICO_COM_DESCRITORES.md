@@ -308,3 +308,13 @@ observações `faltou` não apontam entrada obrigatória ausente.
     zero à esquerda logo depois de um número curto ("122 Nina" em "Faixa 12", nova linha, "0122 Nina"). O
     mesmo número escrito de outra forma ("12.5" e "12.50") não casa e custa a segunda chamada. O "reprovado" acima é erro de julgamento que antes ficava
     escondido como "não avaliável". As 15 falhas foram refeitas por outro modelo (Qwen4), não pelo modelo de nuvem que as produziu.
+- **Relato opcional vazio não descarta o veredito (S581, 27/12/2026).** Em 11/10/2026 o leitor passou a tratar `faltou` ou
+  `dificuldade` presente e vazio como saída inválida, para cobrar descrições úteis. Isso contrariava a seção 4.3 ("nenhuma decisão os
+  lê"): um campo só de observação anulava a decisão do juiz, e no revisor de risco rejeitava o plano. Modelos que preenchem todos os
+  campos do JSON, com `""` ou `null` no que não se aplica, perdiam o veredito nos dois modos, e o objetivo terminava como "validação
+  técnica indisponível". Medido com um modelo local pequeno, motor real, 11 casos em três rodadas: 19 de 33 conclusões sem veredito; nas
+  quatro saídas examinadas o juiz tinha reprovado certo. Nas duas produções, com modelos de nuvem, 0 de 469 avaliações registradas foram
+  descartadas assim. Vazio, nulo ou de outro tipo agora é o mesmo que omitido; o pedido de descrição específica continua no prompt.
+  Junto, "não" passou a ser lido como o `nao` do contrato, e a recusa de um item diz o que há de errado nele.
+  Os mesmos casos, com o mesmo modelo, depois da correção: nenhuma conclusão sem veredito e 30 de 33 certas (antes, 12). As três
+  erradas são de um caso só: o corte de vídeo que terminou com código 0 e avisou que o arquivo saiu vazio.
