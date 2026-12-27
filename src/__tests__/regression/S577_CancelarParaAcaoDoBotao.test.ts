@@ -126,7 +126,8 @@ async function processoReal(): Promise<void> {
         const depois = await clique;
         const levou = Date.now() - t0;
         assert(levou < DURACAO_MS - 2000, 'a ação para antes de acabar', levou);
-        assert(depois.startsWith('⏹ A ação aprovada parou,') && depois.includes('(interrompido antes do fim)') && depois.includes('• Comando: node '), 'a mensagem final diz o que rodou e que foi interrompido', depois);
+        // Com `~` no caminho (a pasta temporária do Windows pode ter), a linha sai entre crases.
+        assert(depois.startsWith('⏹ A ação aprovada parou,') && depois.includes('(interrompido antes do fim)') && /• `?Comando: node /.test(depois), 'a mensagem final diz o que rodou e que foi interrompido', depois);
         await espera(Math.max(0, DURACAO_MS + 1500 - levou));
         assert(!longo.terminou(), 'o processo morreu: a parte final dele nunca rodou');
         assert(c.uso.modelo === 0 && c.uso.retomadas === 0, 'nenhum modelo é chamado e o objetivo não continua', c.uso);
