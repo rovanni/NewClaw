@@ -153,6 +153,10 @@ async function main(): Promise<void> {
         for (const [nome, input] of Object.entries({ 'vazio': { content: ' ' }, 'objeto': { content: { a: 1 } }, 'outra chave': { texto: T }, 'lista': [T] })) {
             assert(parse(msg(dentro(input)))?.type === 'planning' && entregue(msg(dentro(input))) === '', `input.content ${nome}: não entendida, nada é entregue`, parse(msg(dentro(input))));
         }
+        const semTexto = 'Certo. {"action":{"name":"final_answer","type":"final_answer","input":{}},"thought":"vou responder"}';
+        assert(extractText(semTexto) === '', 'resposta final sem texto, com prosa em volta: extractText não devolve o JSON', extractText(semTexto));
+        const comProsa = 'Certo.\n' + msg(dentro({ content: T }));
+        assert(extractText(comProsa) === T, 'resposta final em input.content, com prosa em volta: só o texto dela', extractText(comProsa));
         const escrita = msg(ferramenta('write', { path: 'a.txt', content: T }));
         assert(parse(escrita)?.type === 'tool_call' && entregue(escrita) === '', 'o `input.content` de uma ferramenta nunca vira resposta', parse(escrita));
         assert(parseProtocolJson(msg(A))?.action?.name === 'consultar_faixas' && parseProtocolJson(msg(A))?.actions === undefined, 'objeto único: leitura inalterada');

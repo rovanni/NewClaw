@@ -15,6 +15,12 @@ import { ehMensagemInterna, parseProtocolJson } from './protocolJson';
 /** Resultado de extração leve — apenas o texto. */
 export type ExtractedText = string;
 
+/** O texto da resposta final, onde o leitor comum o achar (`content` ou `input.content`); vazio para o resto do protocolo. */
+function textoDaRespostaFinal(texto: string): string {
+    const acao = parseProtocolJson(texto)?.action;
+    return acao?.type === 'final_answer' ? acao.content ?? '' : '';
+}
+
 export function extractText(content: string): ExtractedText {
     if (!content || !content.trim()) return '';
 
@@ -23,9 +29,8 @@ export function extractText(content: string): ExtractedText {
         if (typeof parsed?.action?.content === 'string' && parsed.action.content) return parsed.action.content;
         if (typeof parsed?.content === 'string' && parsed.content) return parsed.content;
         if (typeof parsed === 'string') return parsed;
-        // thought + tool-action é JSON de controle interno — nunca deve chegar ao usuário. A resposta final segue para o leitor
-        // comum, abaixo: o texto dela pode estar em `input.content`.
-        if (parsed?.thought && parsed?.action && parsed.action.type !== 'final_answer' && (parsed.action.type === 'tool' || parsed.action.name)) return '';
+        // thought + tool-action é JSON de controle interno — nunca deve chegar ao usuário
+        if (parsed?.thought && parsed?.action && (parsed.action.type === 'tool' || parsed.action.name)) return textoDaRespostaFinal(content);
     } catch { /* não é JSON */ }
 
     try {
@@ -34,7 +39,7 @@ export function extractText(content: string): ExtractedText {
             const parsed = JSON.parse(jsonMatch[0]);
             if (typeof parsed?.action?.content === 'string' && parsed.action.content) return parsed.action.content;
             if (typeof parsed?.content === 'string' && parsed.content) return parsed.content;
-            if (parsed?.thought && parsed?.action && parsed.action.type !== 'final_answer' && (parsed.action.type === 'tool' || parsed.action.name)) return '';
+            if (parsed?.thought && parsed?.action && (parsed.action.type === 'tool' || parsed.action.name)) return textoDaRespostaFinal(content);
         }
     } catch { /* não é JSON */ }
 
@@ -45,10 +50,7 @@ export function extractText(content: string): ExtractedText {
 
     // Mesmo leitor do laço: o protocolo que o JSON.parse acima não lê (quebras de linha cruas, `action` em lista). Tem texto para
     // entregar, sai o texto; não tem, é controle interno e não sai nada.
-    if (ehMensagemInterna(text)) {
-        const acao = parseProtocolJson(text)?.action;
-        return acao?.type === 'final_answer' ? acao.content ?? '' : '';
-    }
+    if (ehMensagemInterna(text)) return textoDaRespostaFinal(text);
 
     const codeFenceMatch = text.match(/^```[\s\S]*?```\s*$/);
     if (codeFenceMatch) {
