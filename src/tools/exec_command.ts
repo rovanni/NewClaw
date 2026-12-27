@@ -18,7 +18,7 @@ import { extractVerifiedArtifacts } from '../loop/planning/artifactContract';
 import { amostradorDaPlataforma, AmostraDeAtividade } from './atividadeDoProcesso';
 import { sinalDoTurno, aguardarComandos } from '../shared/turnCancellation';
 import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
-import { mascararSegredos } from '../shared/segredos';
+import { mascararSegredos, trechoSemCredenciais } from '../shared/segredos';
 import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { registroDeProcessos, ProcessoRegistrado } from './registroDeProcessos';
 import { fatosDoAmbiente, shellsDisponiveis, decodificarSaidaDoConsole, type ShellDeclaravel } from '../shared/ambienteDeExecucao';
@@ -669,7 +669,7 @@ function applyFixup(stepName: string, command: string, ctx: FixupContext): strin
     // modelo pediu era reescrito em silêncio, e nada no log dizia que houve troca. Não é
     // preferência de observabilidade — é a diferença entre depurar e adivinhar.
     if (next !== command) {
-        log.info(`[AUTO-FIX] fix=${step.name} original="${command.slice(0, 120)}"`);
+        log.info(`[AUTO-FIX] fix=${step.name} original="${trechoSemCredenciais(command, 120)}"`);
     }
     return next;
 }
@@ -1109,7 +1109,7 @@ export class ExecCommandTool implements ToolExecutor {
             if (relogioDaEspera) clearTimeout(relogioDaEspera);
             if (aTempo) { registroDeProcessos.remover(reg.numero); return comExecucao(aTempo); }
             emSegundoPlano = true;
-            log.info(`[EXEC-SEGUNDO-PLANO] nº ${reg.numero} segue rodando após ${Math.round(espera / 1000)} s — pid=${reg.pid} comando="${command.slice(0, 120)}"`);
+            log.info(`[EXEC-SEGUNDO-PLANO] nº ${reg.numero} segue rodando após ${Math.round(espera / 1000)} s — pid=${reg.pid} comando="${trechoSemCredenciais(command, 120)}"`);
             return comExecucao(estadoDoProcesso(reg, 'segue rodando em segundo plano'));
         }
         const r = await fim;

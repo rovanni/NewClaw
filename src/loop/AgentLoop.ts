@@ -50,7 +50,7 @@ import { ModelProfile } from './ModelProfileRegistry';
 import { errorMessage } from '../shared/errors';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import { ObserverValidator, ResponseCommit, EvidenceItem, GroundingState, GroundedClaim, type GroundingTraceContext } from './ObserverValidator';
-import { mascararSegredos } from '../shared/segredos';
+import { mascararSegredos, trechoSemCredenciais } from '../shared/segredos';
 import { comecoEFim, limiteComum } from '../shared/orcamentoDeTexto';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
@@ -3576,7 +3576,7 @@ export class AgentLoop {
                 } else if (atomicRecovery.recoveryNote) {
                     log.info(`[${this.ts()}] ${atomicRecovery.recoveryNote}`);
                 }
-                log.info(`[${this.ts()}] [ATOMIC-TOOL] ${resolvedToolName} -> ${result.success ? '✓' : '✗'}`, result.error ? `ERROR: ${result.error}` : (result.output || '').slice(0, 200));
+                log.info(`[${this.ts()}] [ATOMIC-TOOL] ${resolvedToolName} -> ${result.success ? '✓' : '✗'}`, result.error ? `ERROR: ${result.error}` : trechoSemCredenciais(result.output || '', 200));
 
                 traceManager.addStep(trace, 'tool_call', { tool: resolvedToolName, input: resolvedArgs });
                 // ADR-011: `error` viaja junto do `success`. Numa falha o `output` é string VAZIA

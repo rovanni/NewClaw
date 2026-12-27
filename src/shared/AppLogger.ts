@@ -18,7 +18,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { segredosConhecidos, mascararSegredos, mascararProfundo } from './segredos';
+import { segredosConhecidos, mascararSegredos, mascararProfundo, ocultarCredenciais } from './segredos';
 
 type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -89,13 +89,16 @@ function getAuditStream(): fs.WriteStream | null {
     return _auditStream;
 }
 
+/** S582: a senha que o cofre não conhece (digitada pelo modelo num comando, lida de um arquivo) também não vai ao log. */
+const semCredenciais = (texto: string): string => ocultarCredenciais(String(texto)).texto;
+
 function writeAuditLine(level: LogLevel, component: string, event: string, message?: string, meta?: Record<string, any>) {
     const stream = getAuditStream();
     if (stream) {
         const timestamp = formatTimestamp();
         const levelStr = level.toUpperCase().padEnd(5);
         const metaStr = meta && Object.keys(meta).length > 0
-            ? ` ${JSON.stringify(meta)}`
+            ? ` ${semCredenciais(JSON.stringify(meta))}`
             : '';
         const msgStr = message ? ` ${message}` : '';
         stream.write(`[${timestamp}] ${levelStr} [${component}] ${event}${msgStr}${metaStr}\n`);
@@ -137,10 +140,12 @@ function writeLog(level: LogLevel, component: string, event: string, message?: s
     // ferramenta registra o comando já resolvido.
     const conhecidos = segredosConhecidos();
     if (conhecidos.length > 0) {
-        event = mascararSegredos(event, conhecidos);
-        if (message) message = mascararSegredos(message, conhecidos);
+        event = mascararSegredos(String(event), conhecidos);
+        if (message) message = mascararSegredos(String(message), conhecidos);
         if (meta) meta = mascararProfundo(meta, conhecidos);
     }
+    event = semCredenciais(event);
+    if (message) message = semCredenciais(message);
 
     const timestamp = formatTimestamp();
     const levelColor = COLORS[level];
@@ -150,7 +155,7 @@ function writeLog(level: LogLevel, component: string, event: string, message?: s
     const BOLD = '\x1b[1m';
     
     const metaStr = meta && Object.keys(meta).length > 0 
-        ? ` ${DIM}` + Object.entries(meta).map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' ') + RESET
+        ? ` ${DIM}` + semCredenciais(Object.entries(meta).map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' ')) + RESET
         : '';
     const msgStr = message ? ` ${message}` : '';
 
