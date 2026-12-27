@@ -37,7 +37,11 @@ export const DELIVERABLE_EXTENSIONS: readonly string[] = ['.html', '.pdf', '.md'
  * aplicado a sanitizePlanSteps/toolAliasResolver/CONTENT_STUB_PATTERNS neste projeto.
  */
 export function inferExpectedExtensions(userIntent: string): string[] {
-    const lower = userIntent.toLowerCase();
+    // O que a ingestão escreve sobre um anexo (nome do arquivo recebido, transcrição) não é tipo de arquivo PEDIDO: sem este
+    // corte, mandar uma música fazia o objetivo esperar um áudio de volta, e um .txt anexado valia como prova de "manda em PDF".
+    const lower = userIntent
+        .replace(/\[(?:ARQUIVO ANEXADO|ANEXO NÃO PROCESSADO|TRANSCRIÇÃO DO ÁUDIO)\b.*/g, '')
+        .toLowerCase();
     const exts: string[] = [];
     if (/pptx|apresenta|slides?|powerpoint/i.test(lower)) exts.push('.pptx', '.ppt');
     if (/pdf/i.test(lower)) exts.push('.pdf');

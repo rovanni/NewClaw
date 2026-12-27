@@ -272,5 +272,9 @@ configuração.
 - **Testes afetados (26/12/2026, 488 de 559; não é a suíte completa):** 483 passaram, 3 falharam e 2 foram ignorados (`S167` e `S168`, pacote
   opcional ausente nesta máquina). As falhas (`S416`, `S443`, `S483`) eram testes presos à forma antiga do código. Foram atualizados, passam
   isolados e reprovam quatro mutações.
-- **Falta:** um nível nomeado (`low`, `high`) num modelo real, porque só os modelos de nuvem os têm e o uso depende da operadora; e a execução no
-  Linux.
+- **Nível nomeado em modelo de nuvem (26/12/2026, depois do merge):** `glm-5.3-flash:cloud`, com `high` escolhido para as demais conferências, a
+  mesma escolha que o painel grava. As 28 conferências de 24/12 foram refeitas: 28 certas em 28 chamadas, todas com `think: "high"`, sem
+  segunda tentativa. Saída média de 427 tokens, contra 2.457 em `max` no teste de 24/12. Num ensaio sem modelo, as conferências contra a
+  evidência saíram sem o campo. A amostra continua pequena, com os mesmos casos.
+- **Linux (26/12/2026):** a instalação publicada subiu com esta versão, sem nível escolhido.
+- **Falta:** o uso real com a D3, no Windows e no Linux.

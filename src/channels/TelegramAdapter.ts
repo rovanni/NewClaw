@@ -43,7 +43,7 @@ type TelegramChatAction = "typing" | "upload_photo" | "record_video" | "record_v
 
 interface TelegramMsg {
     photo?: Array<{ file_id: string; width?: number; height?: number }>;
-    audio?: { file_id: string; file_name?: string; duration?: number; file_size?: number; mime_type?: string };
+    audio?: { file_id: string; file_name?: string; title?: string; performer?: string; duration?: number; file_size?: number; mime_type?: string };
     document?: { file_id: string; file_name?: string; mime_type?: string; file_size?: number };
     caption?: string;
     /** Presente quando a mídia faz parte de um álbum — o Telegram entrega um update por item. */
@@ -264,8 +264,8 @@ export class TelegramAdapter implements ChannelAdapter {
         }
 
         pending.msg.attachments = [...(pending.msg.attachments || []), ...(msg.attachments || [])];
-        // A legenda costuma vir na primeira mídia, mas se vier em outra, aproveita.
-        if (!pending.msg.text && msg.text) pending.msg.text = msg.text;
+        // A legenda costuma vir na primeira mídia (em músicas e documentos, na última). Se mais de uma tem, todas contam.
+        if (msg.text) pending.msg.text = pending.msg.text ? `${pending.msg.text}\n${msg.text}` : msg.text;
 
         // Teto atingido: não há motivo para continuar esperando — o Core não processaria mais que
         // isso de qualquer forma, e o excedente viraria fato de excedente.
@@ -568,7 +568,7 @@ export class TelegramAdapter implements ChannelAdapter {
                 userId,
                 userName: ctx.from!.first_name,
                 type: 'voice',
-                text: '',
+                text: (ctx.message as unknown as TelegramMsg)?.caption || '',
                 attachments: [{
                     type: 'voice',
                     fileId: voice.file_id,
@@ -608,12 +608,13 @@ export class TelegramAdapter implements ChannelAdapter {
                 userId,
                 userName: ctx.from!.first_name,
                 type: 'audio',
-                text: '',
+                text: (ctx.message as unknown as TelegramMsg)?.caption || '',
                 attachments: [{
                     type: 'audio',
                     fileId: audio.file_id,
                     duration: audio.duration,
-                    fileName: audio.file_name,
+                    // Música encaminhada de outro bot costuma vir sem nome de arquivo, só com título e artista.
+                    fileName: audio.file_name || [audio.performer, audio.title].filter(Boolean).join(' - ') || undefined,
                     mimeType: audio.mime_type,
                 }],
                 rawContext: ctx,
@@ -621,11 +622,8 @@ export class TelegramAdapter implements ChannelAdapter {
                 metadata: {},
             };
 
-            if (this.bus) {
-                this.bus.processMessage(msg).catch(err =>
-                    log.error('process_message_error', err instanceof Error ? err : undefined, String(err))
-                );
-            }
+            // Álbum de músicas chega como o de fotos: um update por faixa.
+            this.dispatchOrGroup((ctx.message as unknown as TelegramMsg)?.media_group_id, msg);
         });
 
         // Documents

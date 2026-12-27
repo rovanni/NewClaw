@@ -34,8 +34,8 @@ Canal (Telegram/Discord/WhatsApp/Signal/Dashboard)
   MessageBus.processMessage()
         │  (dedup, fila por conversa, comandos, onboarding)
         ▼
-  agentMediaHandlers      — whisper (voz), vision/OCR (foto/documento-imagem), salva
-        │                    documentos no workspace
+  agentMediaHandlers      — whisper (voz e arquivo de áudio), vision/OCR (foto/documento-imagem),
+        │                    salva documentos, fotos e arquivos de áudio no workspace
         ▼
   GoalOrchestrator / AgentLoop   — Core: planejamento, ferramentas, memória
         │
@@ -85,7 +85,7 @@ Canal
 |---|---|
 | `MessageBus` | Roteamento central: dedup por `messageId`, fila serial por conversa (`ConversationQueueManager`), comandos (`/clear` etc.), onboarding, dispara `agentMediaHandlers` e depois `GoalOrchestrator`/`AgentLoop`. |
 | `AgentController` | Facade — instancia e conecta adapters, `MessageBus`, `AgentLoop`, `WorkflowEngine`, registra ferramentas e media handlers. |
-| `agentMediaHandlers.ts` | `transcribeAttachment` (Whisper), `handleDocumentAttachment`/`handlePhotoAttachment` (Vision/OCR, salva no workspace). Aceita três origens de bytes: `fileId` (download via `adapter.downloadFile`), `attachment.url` (CDN direta, ex. Discord) ou `attachment.data` (base64 inline, ex. Dashboard web). |
+| `agentMediaHandlers.ts` | `transcribeAttachment` (nota de voz: a transcrição é o pedido), `handleAudioFileAttachment` (arquivo de áudio: salva no workspace e transcreve à parte), `handleDocumentAttachment`/`handlePhotoAttachment` (Vision/OCR, salva no workspace). Aceita três origens de bytes: `fileId` (download via `adapter.downloadFile`), `attachment.url` (CDN direta, ex. Discord) ou `attachment.data` (base64 inline, ex. Dashboard web). |
 | `GoalOrchestrator` / `AgentLoop` / `WorkflowEngine` | Planejamento, execução de ferramentas, memória, autorização de ações perigosas. |
 
 Nenhum arquivo em `src/loop/` importa qualquer `*Adapter` — confirmado por auditoria (zero

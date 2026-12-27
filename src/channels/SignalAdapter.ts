@@ -72,6 +72,7 @@ interface SignalMessage {
                 contentType?: string;
                 filename?: string;
                 size?: number;
+                isVoiceNote?: boolean;
             }>;
         };
     };
@@ -361,11 +362,13 @@ export class SignalAdapter implements ChannelAdapter {
                         data,
                     });
                 } else if (contentType.startsWith('audio/')) {
-                    type = 'voice';
+                    // O signal-cli diz se é nota de voz (`isVoiceNote`). Versão que não manda o campo: nota de voz, como antes.
+                    type = att.isVoiceNote === false ? 'audio' : 'voice';
                     attachments.push({
-                        type: 'voice',
+                        type,
                         fileId: att.id || '',
                         mimeType: contentType,
+                        fileName: att.filename,
                         data,
                     });
                 } else {
