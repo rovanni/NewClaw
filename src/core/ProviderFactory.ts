@@ -9,7 +9,7 @@ import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import { circuitRegistry } from './CircuitBreaker';
 import { getLocalRuntimeLifecycle } from './localRuntimeState';
-import { LLMMessage, LLMResponse, ToolDefinition, LLMResult, AttemptInfo, FallbackReason, ToolCall, ILLMProvider, ChatOptions, CustomProviderConfig, ChatFallbackOptions, LlmCallDiag, REASONING_INTENSIVE_TIMEOUT_FLOOR_MS, AttemptTelemetry, CallTelemetry, ehModeloDaNuvemDoOllama, mensagemSemModeloEscolhido, caracteresQueCabem, DECISION_PROMPT_MAX_CHARS, FUNCOES_COM_NIVEL, chaveDoNivel, lerNivelEscolhido, type FuncaoComNivel, type PedidoDeRaciocinio } from './providerTypes';
+import { LLMMessage, LLMResponse, ToolDefinition, LLMResult, AttemptInfo, FallbackReason, ToolCall, ILLMProvider, ChatOptions, CustomProviderConfig, ChatFallbackOptions, LlmCallDiag, REASONING_INTENSIVE_TIMEOUT_FLOOR_MS, AttemptTelemetry, CallTelemetry, ehModeloDaNuvemDoOllama, mensagemSemModeloEscolhido, caracteresDasMensagens, caracteresQueCabem, DECISION_PROMPT_MAX_CHARS, FUNCOES_COM_NIVEL, chaveDoNivel, lerNivelEscolhido, type FuncaoComNivel, type PedidoDeRaciocinio } from './providerTypes';
 import { GeminiProvider } from './GeminiProvider';
 import { DeepSeekProvider } from './DeepSeekProvider';
 import { GroqProvider } from './GroqProvider';
@@ -92,7 +92,7 @@ export function buildLlmCallSummary(
         const m = /Reasoning budget exceeded after (\d+) chars/.exec(a.errorMessage ?? '');
         if (m) { aborted = true; reasoningChars = Math.max(reasoningChars, Number(m[1])); }
     }
-    const chars = messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0), 0);
+    const chars = caracteresDasMensagens(messages);
     // `model`: o modelo REAL da chamada — o da primeira tentativa. A última pode ser o pseudo-modelo
     // 'non-streaming-fallback' (nome interno de attemptLog), que escondia o modelo verdadeiro
     // (visto na primeira execução real de B2). O caminho não-streaming vira o campo `via`.
@@ -517,7 +517,7 @@ export class ProviderFactory {
                     modo: ultima?.raciocinio ?? opts?.raciocinio ?? 'padrao',
                     tipo: `${opts?.diag?.component ?? 'sem_rotulo'}:${opts?.diag?.phase ?? opts?.diag?.role ?? '-'}`,
                     status: result.status, tentativa: ultima, usage: result.usage,
-                    charsDeEntrada: messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0), 0),
+                    charsDeEntrada: caracteresDasMensagens(messages),
                     msTotal: Date.now() - t0,
                     canceladaPeloUsuario: !!sinalDoTurno()?.aborted,
                 });

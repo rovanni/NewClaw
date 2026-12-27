@@ -13,7 +13,7 @@
 import { createHash } from 'crypto';
 import { ProviderFactory, LLMMessage, ToolDefinition, LLMResult, MetricsSummary, ToolCall } from '../core/ProviderFactory';
 import { computeDynamicTimeout } from '../shared/dynamicTimeout';
-import { caracteresQueCabem, DECISION_PROMPT_MAX_CHARS } from '../core/providerTypes';
+import { caracteresDasMensagens, caracteresQueCabem, DECISION_PROMPT_MAX_CHARS } from '../core/providerTypes';
 import { ferramentaQueLe } from '../tools/formatosDeDocumento';
 import { CognitiveWorkspace } from '../cognitive/CognitiveWorkspace';
 import { SessionContext } from '../session/SessionContext';
@@ -3011,7 +3011,10 @@ export class AgentLoop {
                 if (deliveryResponse.toolCalls && deliveryResponse.toolCalls.length > 0) {
                     for (const toolCall of deliveryResponse.toolCalls) {
                         const tool = this.ferramentaDoTurno(toolCall.name, channelContext);
-                        if (!tool) continue;
+                        if (!tool) {
+                            loopMessages.push({ role: 'tool', content: AgentLoop.avisoDeFerramentaInexistente(toolCall.name), tool_call_id: toolCall.id });
+                            continue;
+                        }
                         if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
                             (tool as unknown as ContextAwareTool).setContext(channelContext.chatId || '', channelContext.channel, channelContext.userId);
                         }
@@ -4775,7 +4778,7 @@ export class AgentLoop {
         );
         const loopMessages = sessionMessages;
         // Context growth guard helpers — defined here so loopMessages is in scope.
-        const mensagensChars = () => loopMessages.reduce((s, m) => s + (m.content?.length ?? 0) + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0), 0);
+        const mensagensChars = () => caracteresDasMensagens(loopMessages);
         const getContextChars = () => mensagensChars() + tamanho(toolDefs);
         const initialContextChars = getContextChars();
         log.info(`[${this.ts()}] [CONTEXT-CAPACITY] model=${chatProfile.model || '(padrão)'} capacidade=${capacidadeDeContexto} chars inicial=${initialContextChars} origem=${origemDaCapacidade}`);

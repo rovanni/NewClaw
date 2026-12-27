@@ -1,6 +1,6 @@
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, StreamChunk, OpenAIChatResponse, RawApiChunk, RawToolCall, ModelInfo, NiveisDeRaciocinio, PedidoDeRaciocinio, AttemptTelemetry, mensagemSemModeloEscolhido, silencioDoModeloMs, corpoJsonDaChamada } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, StreamChunk, OpenAIChatResponse, RawApiChunk, RawToolCall, ModelInfo, NiveisDeRaciocinio, PedidoDeRaciocinio, AttemptTelemetry, mensagemSemModeloEscolhido, silencioDoModeloMs, corpoJsonDaChamada, historicoDeFerramentas } from './providerTypes';
 import { guessCapabilities, mapOllamaCapabilities } from './modelCapabilityHeuristics';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { assertNotSsrfTarget } from './ssrfGuard';
@@ -47,9 +47,31 @@ function contagem(n: unknown): number | undefined {
 function parseToolArgs(args: unknown): Record<string, unknown> {
     if (!args) return {};
     if (typeof args === 'string') {
-        try { return JSON.parse(args); } catch { return {}; }
+        try { args = JSON.parse(args); } catch { return {}; }
     }
-    return args as Record<string, unknown>;
+    // O Ollama recusa a chamada (HTTP 400) quando os argumentos que voltam no histórico não são um objeto.
+    return args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {};
+}
+
+/**
+ * O histórico no formato do `/api/chat` do Ollama (docs.ollama.com, "Tool calling"; `api/types.go`, `Message`): a mensagem do
+ * assistente leva `tool_calls`, com os argumentos em objeto (na OpenAI são texto), e cada resultado leva `tool_name`. O
+ * `tool_call_id` liga o resultado à chamada quando a mesma ferramenta foi chamada mais de uma vez (GLM e Qwen ordenam por ele).
+ *
+ * Até 27/12/2026 iam só papel, texto e imagens: o modelo não via o que tinha pedido, e o gemma4 não via nem o resultado.
+ */
+export function paraMensagensDoOllama(messages: LLMMessage[]): Array<Record<string, unknown>> {
+    const nomePorId = new Map<string, string>();
+    return historicoDeFerramentas(messages).map(m => {
+        for (const tc of m.toolCalls ?? []) nomePorId.set(tc.id, tc.name);
+        return {
+            role: m.role, content: m.content, images: m.images,
+            ...(m.toolCalls?.length ? {
+                tool_calls: m.toolCalls.map((tc, index) => ({ id: tc.id, function: { index, name: tc.name, arguments: parseToolArgs(tc.arguments) } })),
+            } : {}),
+            ...(m.role === 'tool' ? { tool_name: nomePorId.get(m.tool_call_id ?? ''), tool_call_id: m.tool_call_id } : {}),
+        };
+    });
 }
 
 /**
@@ -345,7 +367,7 @@ export class OllamaProvider implements ILLMProvider {
 
         const requestBody: Record<string, unknown> = {
             model: this.model,
-            messages: messages.map(m => ({ role: m.role, content: m.content, images: m.images })),
+            messages: paraMensagensDoOllama(messages),
             stream: true,
             ...campoThink(raciocinio),
             ...(saidaJson ? { format: 'json' } : {}),   // saída estruturada (ver ChatFallbackOptions.saidaJson)
@@ -628,7 +650,7 @@ export class OllamaProvider implements ILLMProvider {
                 signal: controller.signal,
                 body: corpoJsonDaChamada({
                     model: this.model,
-                    messages,
+                    messages: paraMensagensDoOllama(messages),
                     stream: false,
                     ...campoThink(raciocinio),
                     ...(saidaJson ? { format: 'json' } : {}),

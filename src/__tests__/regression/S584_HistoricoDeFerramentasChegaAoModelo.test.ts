@@ -1,0 +1,184 @@
+/// <reference types="node" />
+/**
+ * TESTE DE REGRESSÃO — S584 (27/12/2026): o histórico de ferramentas chega inteiro ao modelo, em todo provedor
+ *
+ * O OllamaProvider mandava só papel, texto e imagens de cada mensagem. A chamada que o modelo fez não ia, e o resultado ia sem
+ * dizer de quem era. O renderizador do gemma4 (ollama v0.40.26, model/renderers/gemma4.go) só escreve as mensagens `tool` coladas
+ * numa mensagem com `tool_calls` e descarta as outras em silêncio. Medido com o gemma4 local: 0 de 32 respostas usaram o
+ * resultado, o modelo pedia a mesma ferramenta de novo; com a correção, 32 de 32. Nos modelos em que o resultado aparecia (GLM,
+ * DeepSeek), ele chegava sem a chamada.
+ *
+ * REGRESSÃO SE: (a) o corpo enviado ao Ollama, com ou sem streaming, perder `tool_calls` ou `tool_name`; (b) algum provedor mandar
+ * chamada sem o resultado logo depois, ou resultado sem chamada; (c) um aviso do sistema entre os dois se perder; (d) o tamanho do
+ * prompt deixar de contar as chamadas; (e) a etapa de entrega deixar uma chamada sem resposta.
+ *
+ * Execução: npx ts-node src/__tests__/regression/S584_HistoricoDeFerramentasChegaAoModelo.test.ts
+ */
+import { OllamaProvider, paraMensagensDoOllama } from '../../core/OllamaProvider';
+import { OpenAIProvider } from '../../core/OpenAIProvider';
+import { AnthropicProvider } from '../../core/AnthropicProvider';
+import { converterParaGemini } from '../../core/GeminiProvider';
+import { historicoDeFerramentas, caracteresDasMensagens, CHAMADA_SEM_RESULTADO, type LLMMessage } from '../../core/providerTypes';
+import { prazoDoPrimeiroPedaco } from '../../core/streamVigiado';
+import { computeDynamicTimeout } from '../../shared/dynamicTimeout';
+import { mascararProfundo } from '../../shared/segredos';
+import { AgentLoop } from '../../loop/AgentLoop';
+
+let passed = 0;
+let failed = 0;
+function assert(c: boolean, m: string, d?: unknown): void {
+    if (c) { console.log(`  ✅ ${m}`); passed++; } else { console.error(`  ❌ FALHOU: ${m}`, d === undefined ? '' : JSON.stringify(d)); failed++; }
+}
+
+type Msg = Record<string, any>;
+
+/** Um turno real do AgentLoop: duas chamadas juntas, um aviso entre os resultados, uma chamada bloqueada sem resultado. */
+const turno: LLMMessage[] = [
+    { role: 'system', content: 'Você é um assistente.' },
+    { role: 'user', content: 'Compare as salas.' },
+    { role: 'assistant', content: 'Vou ler.', toolCalls: [
+        { id: 'c1', name: 'ler_sensor', arguments: { sala: 'A' } },
+        { id: 'c2', name: 'ler_sensor', arguments: { sala: 'B' } },
+        { id: 'c3', name: 'ler_arquivo', arguments: { path: 'x.txt' } },
+    ] },
+    { role: 'system', content: 'AVISO 1' },
+    { role: 'tool', content: 'leitura A', tool_call_id: 'c1' },
+    { role: 'system', content: 'AVISO 2' },
+    { role: 'tool', content: 'leitura B', tool_call_id: 'c2' },
+    { role: 'assistant', content: 'Pronto.' },
+];
+const orfao: LLMMessage[] = [{ role: 'user', content: 'oi' }, { role: 'tool', content: 'resultado solto' }, { role: 'tool', content: 'de outra conversa', tool_call_id: 'nao-existe' }];
+
+/** Captura o corpo de cada requisição e responde o que o provedor sabe ler. */
+async function corpoEnviado(responder: () => Response, chamar: () => Promise<unknown>): Promise<{ messages: Msg[] }> {
+    const real = globalThis.fetch;
+    let corpo: { messages: Msg[] } | null = null;
+    globalThis.fetch = (async (_u: unknown, init?: { body?: string }) => {
+        if (init?.body) { const j = JSON.parse(init.body); if (j.messages) corpo = j; }
+        return responder();
+    }) as unknown as typeof fetch;
+    try { await chamar().catch(() => undefined); } finally { globalThis.fetch = real; }
+    return corpo ?? { messages: [] };
+}
+const respostaOllama = (): Response => new Response('{"message":{"role":"assistant","content":"ok"},"done":true,"done_reason":"stop"}\n', { status: 200 });
+
+async function main(): Promise<void> {
+    console.log('\n=== S584-1 — a forma do histórico: cada chamada seguida do resultado dela ===');
+    {
+        const h = historicoDeFerramentas(turno);
+        assert(h.map(m => m.role).join(',') === 'system,user,assistant,tool,tool,tool,system,system,assistant', 'os três resultados colados na chamada; os avisos depois deles', h.map(m => m.role));
+        assert(h[3].content === 'leitura A' && h[4].content === 'leitura B', 'na ordem das chamadas', h.slice(3, 5));
+        assert(h[5].content === CHAMADA_SEM_RESULTADO && h[5].tool_call_id === 'c3', 'a chamada sem resultado diz isso', h[5]);
+        assert(h[6].content === 'AVISO 1' && h[7].content === 'AVISO 2', 'nenhum aviso se perde e a ordem entre eles não muda', h.slice(6, 8));
+        assert(turno.length === 8 && turno[3].content === 'AVISO 1', 'a lista de quem chamou não é alterada');
+
+        const invertido = historicoDeFerramentas([turno[2], turno[6], turno[4]]);
+        assert(invertido[1].content === 'leitura A' && invertido[2].content === 'leitura B', 'resultados fora de ordem voltam à ordem das chamadas', invertido);
+
+        const o = historicoDeFerramentas(orfao);
+        assert(o.length === 3 && o.slice(1).every(m => m.role === 'user' && m.content.startsWith('[resultado de ferramenta]\n')), 'resultado sem chamada vai como texto declarado', o);
+        assert(o[1].content.endsWith('resultado solto') && o[2].content.endsWith('de outra conversa'), 'com o conteúdo inteiro', o);
+
+        const antes = historicoDeFerramentas([{ role: 'tool', content: 'cedo', tool_call_id: 'c1' }, turno[2]]);
+        assert(antes[0].role === 'user' && antes[2].content === CHAMADA_SEM_RESULTADO, 'resultado que veio antes da chamada não é casado com ela', antes);
+
+        const repetido = historicoDeFerramentas([
+            { role: 'assistant', content: '', toolCalls: [{ id: 'r', name: 'a', arguments: {} }] }, { role: 'tool', content: '1º', tool_call_id: 'r' },
+            { role: 'assistant', content: '', toolCalls: [{ id: 'r', name: 'b', arguments: {} }] }, { role: 'tool', content: '2º', tool_call_id: 'r' },
+        ]);
+        assert(repetido.map(m => m.content).join('|') === '|1º||2º', 'mesmo id em duas voltas: cada resultado fica na sua', repetido);
+        const semOPrimeiro = historicoDeFerramentas([
+            { role: 'assistant', content: '', toolCalls: [{ id: 'r', name: 'a', arguments: {} }] },
+            { role: 'assistant', content: '', toolCalls: [{ id: 'r', name: 'b', arguments: {} }] }, { role: 'tool', content: 'de b', tool_call_id: 'r' },
+        ]);
+        assert(semOPrimeiro.map(m => m.content).join('|') === `|${CHAMADA_SEM_RESULTADO}||de b`, 'mesmo id, a primeira sem resultado: ela não fica com o da segunda', semOPrimeiro);
+        const juntas = historicoDeFerramentas([
+            { role: 'assistant', content: '', toolCalls: [{ id: 'r', name: 'a', arguments: {} }, { id: 'r', name: 'b', arguments: {} }] },
+            { role: 'tool', content: 'de a', tool_call_id: 'r' }, { role: 'tool', content: 'de b', tool_call_id: 'r' },
+        ]);
+        assert(juntas.map(m => m.content).join('|') === '|de a|de b', 'mesmo id na mesma mensagem: um resultado para cada, na ordem', juntas);
+        const simples: LLMMessage[] = [{ role: 'system', content: 's' }, { role: 'user', content: 'u', images: ['aa'] }, { role: 'assistant', content: 'r', toolCalls: [] }];
+        assert(JSON.stringify(historicoDeFerramentas(simples)) === JSON.stringify(simples), 'conversa sem ferramenta sai igual');
+    }
+
+    console.log('\n=== S584-2 — o corpo que vai ao Ollama, com e sem streaming ===');
+    {
+        const p = new OllamaProvider('http://127.0.0.1:11434', 'modelo-de-teste');
+        for (const [nome, chamar] of [
+            ['com streaming', () => p.chat(turno)],
+            ['sem streaming', () => p.fallbackNonStreaming(turno)],
+        ] as Array<[string, () => Promise<unknown>]>) {
+            const { messages } = await corpoEnviado(respostaOllama, chamar);
+            const a = messages.find(m => m.role === 'assistant');
+            assert(a?.tool_calls?.length === 3 && a.tool_calls[1].function.name === 'ler_sensor' && a.tool_calls[1].id === 'c2', `${nome}: a mensagem do assistente leva as chamadas`, a);
+            assert(a?.tool_calls?.[0].function.arguments?.sala === 'A', `${nome}: argumentos em objeto, não em texto`, a?.tool_calls?.[0]);
+            assert(a?.tool_calls?.map((t: Msg) => t.function.index).join() === '0,1,2', `${nome}: índice de cada chamada`, a?.tool_calls);
+            const r = messages.filter(m => m.role === 'tool');
+            assert(r.map(m => m.tool_name).join() === 'ler_sensor,ler_sensor,ler_arquivo' && r.map(m => m.tool_call_id).join() === 'c1,c2,c3', `${nome}: cada resultado diz a ferramenta e a chamada`, r);
+            assert(messages.indexOf(r[0]) === messages.indexOf(a as Msg) + 1, `${nome}: o resultado vem colado na chamada`, messages.map(m => m.role));
+            assert(messages.every(m => !('toolCalls' in m)), `${nome}: o nome interno do campo não vai`);
+            const solto = await corpoEnviado(respostaOllama, () => (nome === 'com streaming' ? p.chat(orfao) : p.fallbackNonStreaming(orfao)));
+            assert(solto.messages.length === 3 && solto.messages.every(m => m.role === 'user'), `${nome}: resultado sem chamada vai como texto`, solto.messages);
+        }
+        const img = paraMensagensDoOllama([{ role: 'user', content: 'veja', images: ['aa'] }]);
+        assert((img[0].images as string[])[0] === 'aa' && !('tool_calls' in img[0]) && !('tool_name' in img[0]), 'mensagem comum: imagem mantida, nenhum campo de ferramenta', img[0]);
+        for (const [rotulo, args] of [['lista', [1, 2]], ['texto que não é JSON', 'abc'], ['número em texto', '5'], ['null', null]] as Array<[string, unknown]>) {
+            const m = paraMensagensDoOllama([{ role: 'assistant', content: '', toolCalls: [{ id: 'z', name: 'f', arguments: args as Record<string, unknown> }] }]);
+            assert(JSON.stringify((m[0].tool_calls as Msg[])[0].function.arguments) === '{}', `argumentos inválidos (${rotulo}) viram objeto: o Ollama recusa a chamada com outra forma`, m[0]);
+        }
+    }
+
+    console.log('\n=== S584-3 — OpenAI, Anthropic e Gemini: nenhuma chamada sem resultado, nada entre os dois ===');
+    {
+        const oa = await corpoEnviado(() => new Response('{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+            () => new OpenAIProvider('', 'm', 'http://127.0.0.1:8080/v1', 'local').chat(turno));
+        const ia = oa.messages.findIndex(m => m.tool_calls);
+        assert(ia >= 0 && oa.messages.slice(ia + 1, ia + 4).map(m => m.tool_call_id).join() === 'c1,c2,c3', 'OpenAI: os três resultados logo depois da chamada', oa.messages.map(m => m.role));
+        assert(oa.messages.filter(m => /AVISO [12]/.test(String(m.content))).length === 2, 'OpenAI: os avisos seguem no histórico', oa.messages);
+
+        const an = await corpoEnviado(() => new Response('{"id":"m","max_tokens":1000}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+            () => new AnthropicProvider('k', 'modelo-s584').chat(turno));
+        const ib = an.messages.findIndex(m => Array.isArray(m.content) && m.content.some((b: Msg) => b.type === 'tool_use'));
+        const seguinte = an.messages[ib + 1]?.content as Msg[] | undefined;
+        assert(ib >= 0 && Array.isArray(seguinte) && seguinte.map(b => b.tool_use_id).join() === 'c1,c2,c3', 'Anthropic: um só bloco com os três resultados', seguinte);
+
+        const g = converterParaGemini(turno);
+        const ig = g.contents.findIndex(c => c.parts.some(p => 'functionCall' in p));
+        const partes = g.contents[ig + 1]?.parts as Msg[];
+        assert(partes?.length === 3 && partes.map(p => p.functionResponse?.name).join() === 'ler_sensor,ler_sensor,ler_arquivo', 'Gemini: três respostas para três chamadas', partes);
+    }
+
+    console.log('\n=== S584-4 — o tamanho do prompt conta as chamadas; segredo nos argumentos não sai ===');
+    {
+        const grande: LLMMessage[] = [{ role: 'assistant', content: '', toolCalls: [{ id: 'w', name: 'write', arguments: { content: 'x'.repeat(40_000) } }] }];
+        assert(caracteresDasMensagens(grande) > 40_000 && caracteresDasMensagens([{ role: 'user', content: 'abc' }]) === 3, 'texto + chamadas', caracteresDasMensagens(grande));
+        assert(prazoDoPrimeiroPedaco(grande, 'm-s584').tokensDeEntrada > 10_000, 'prazo do primeiro pedaço considera as chamadas', prazoDoPrimeiroPedaco(grande, 'm-s584'));
+        assert(computeDynamicTimeout(grande).totalChars > 40_000, 'prazo dinâmico considera as chamadas');
+        const m = mascararProfundo(paraMensagensDoOllama([{ role: 'assistant', content: '', toolCalls: [{ id: 'w', name: 'f', arguments: { chave: 'valor-secreto-s584' } }] }]), [{ nome: 'TESTE', valor: 'valor-secreto-s584' }] as never);
+        assert(!JSON.stringify(m).includes('valor-secreto-s584'), 'o valor do cofre nos argumentos é ocultado antes de sair', m);
+    }
+
+    console.log('\n=== S584-5 — etapa de entrega: ferramenta que não existe também recebe resposta ===');
+    {
+        const loop = Object.create(AgentLoop.prototype) as Msg;
+        const vistas: LLMMessage[][] = [];
+        loop.ferramentaDoTurno = () => undefined;
+        loop.callLLMWithFallback = async (msgs: LLMMessage[]) => {
+            vistas.push([...msgs]);
+            return vistas.length === 1
+                ? { status: 'success', content: '', attempts: [], toolCalls: [{ id: 'd1', name: 'enviar_por_pombo', arguments: {} }] }
+                : { status: 'success', content: 'Não consegui enviar.', attempts: [] };
+        };
+        const msgs: LLMMessage[] = [{ role: 'user', content: 'gere o relatório' }];
+        await loop.runDeliveryGuardPhase('conv', [{ step: 1, tool: 'write', input: JSON.stringify({ path: 'tmp/relatorio.pdf' }), status: 'success' }],
+            msgs, [], { model: '' }, new AbortController().signal, { id: 't', steps: [] }, undefined, new Set<string>(), 4, 1, () => undefined);
+        const resposta = vistas[1]?.find(m => m.role === 'tool' && m.tool_call_id === 'd1');
+        assert(vistas.length === 2 && !!resposta && resposta.content.includes('enviar_por_pombo'), 'o modelo lê que a ferramenta não existe', vistas[1]);
+    }
+
+    console.log(`\n${'─'.repeat(60)}`);
+    console.log(`S584 RESULTADO: ✅ ${passed} passou | ❌ ${failed} falhou`);
+    process.exit(failed > 0 ? 1 : 0);
+}
+
+main().catch((err) => { console.error('S584 erro inesperado:', err); process.exit(1); });
