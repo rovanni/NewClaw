@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { applyEnvUpdates } from './envSerializer';
-import { ehNomeGeradoPeloCofre } from './segredos';
+import { ehNomeGeradoPeloCofre, mascararSegredos, ocultarCredenciais } from './segredos';
 
 /**
  * Os argumentos de uma chamada de ferramenta, em texto, para quem decide (os juízes). Módulo-folha.
@@ -34,6 +34,17 @@ export function descreverArgumentos(args: unknown, limitePorValor: number = LIMI
     } catch {
         return undefined;
     }
+}
+
+const MAXIMO_DA_EXECUCAO = 160;
+
+/**
+ * A linha que a pessoa lê sobre uma chamada que rodou (`ToolResult.execucao`): o que foi chamado, sem senha e cortado no tamanho de
+ * uma linha, e como terminou, quando não foi bem. A senha sai antes do corte: pela metade ela não seria reconhecida.
+ */
+export function linhaDaExecucao(tipo: string, texto: string, fim = ''): string {
+    const limpo = ocultarCredenciais(mascararSegredos(texto)).texto.replace(/\s+/g, ' ').trim();
+    return `${tipo}: ${limpo.length > MAXIMO_DA_EXECUCAO ? `${limpo.slice(0, MAXIMO_DA_EXECUCAO)}…` : limpo}${fim ? ` (${fim})` : ''}`;
 }
 
 /**

@@ -149,7 +149,7 @@ async function main(): Promise<void> {
         assert(await c.clicar() === MENSAGEM_PEDIDO_FECHADO && executadas === 0, 'o botão antigo não executa');
         assert(c.engine.getPendingByConversation('outra')[0]?.id === outra.id, 'o pedido de outra conversa continua valendo');
         assert(c.orq.cancelarTurno('telegram', USUARIO).pedidos === 0, 'sem pedido, nada a cancelar');
-        assert(/cancelado\.pedidos \? '⏹ Operação cancelada/.test(fs.readFileSync(path.join(process.cwd(), 'src/core/agentControllerCommands.ts'), 'utf8')), 'o /cancelar conta o pedido cancelado');
+        assert(/cancelado\.pedidos \? cancelado\.mensagem/.test(fs.readFileSync(path.join(process.cwd(), 'src/core/agentControllerCommands.ts'), 'utf8')), 'o /cancelar conta o pedido cancelado');
     }
 
     console.log('\n=== S565-4 — prazo: 30 minutos, conferidos no próprio pedido ===');

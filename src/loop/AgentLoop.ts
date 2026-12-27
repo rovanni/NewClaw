@@ -40,6 +40,7 @@ import { traceManager, ExecutionTrace } from '../core/ExecutionTrace';
 import { AgentFSM, AgentFSMEvent, type AgentFSMState } from './AgentFSM';
 import { FSMHistoryStore } from './FSMHistoryStore';
 import { descreverArgumentos, semSigilosos } from '../shared/argumentosDaChamada';
+import type { GoalAttempt } from '../shared/domainTypes';
 import { ToolRegistry, DIRECT_DELIVERABLE_TOOLS } from '../core/ToolRegistry';
 import { comSegredos, validateToolArgs } from '../core/ToolRegistry';
 import { isReadOnlyExecCommand } from '../tools/exec_command';
@@ -1298,18 +1299,39 @@ export class AgentLoop {
      * bloqueou a resposta de um turno que tinha mesclado, atualizado e apagado nós da memória, e ela nunca soube das
      * mudanças. Texto fixo do núcleo em pt-BR (mesmo débito de idioma do relato de progresso, ADR-027).
      */
-    static comAlteracoes(texto: string, alteracoes: readonly string[], onde: 'neste turno' | 'neste objetivo' = 'neste turno'): string {
+    static comAlteracoes(texto: string, alteracoes: readonly string[], onde: 'neste turno' | 'neste objetivo' | 'no pedido anterior' = 'neste turno'): string {
         if (alteracoes.length === 0) return texto;
         // D4 (18/12/2026): linhas iguais viram uma, com a contagem. Caso real (17/12): 7 linhas, 3 delas o mesmo
         // "Atualizou". A linha leva só o nome, não o id: dois nós de mesmo nome dão linhas iguais — a contagem mostra que
         // foram duas alterações, em vez de esconder uma.
-        const vezes = new Map<string, number>();
-        for (const a of alteracoes) vezes.set(a, (vezes.get(a) ?? 0) + 1);
-        const lista = [...vezes].map(([a, n]) => (n > 1 ? `${a} (${n} vezes)` : a));
+        const lista = AgentLoop.semLinhasRepetidas(alteracoes);
         const MOSTRAR = 20;
         const linhas = lista.slice(0, MOSTRAR).map(a => `• ${textoOuLiteral(a)}`);
         if (lista.length > MOSTRAR) linhas.push(`• …e mais ${lista.length - MOSTRAR}`);
         return `${texto.trimEnd()}\n\n📝 O que foi alterado ${onde}:\n${linhas.join('\n')}`;
+    }
+
+    private static semLinhasRepetidas(linhas: readonly string[]): string[] {
+        const vezes = new Map<string, number>();
+        for (const l of linhas) vezes.set(l, (vezes.get(l) ?? 0) + 1);
+        return [...vezes].map(([l, n]) => (n > 1 ? `${l} (${n} vezes)` : l));
+    }
+
+    /**
+     * O recibo no fim de um objetivo (ADR-028): o que mudou nos dados da pessoa e, quando ele termina sem concluir, também o que
+     * rodou e pode ter mudado algo. Decisão da operadora (26/12/2026): concluído, a resposta já conta o que foi feito. Caso real:
+     * cancelado depois de um comando que já tinha trocado as faixas de uma playlist, o recibo citou só a memória.
+     */
+    static reciboDoObjetivo(texto: string, tentativas: ReadonlyArray<Pick<GoalAttempt, 'alteracoes' | 'execucoes'>>, terminouSemConcluir: boolean, onde: 'neste objetivo' | 'no pedido anterior' = 'neste objetivo'): string {
+        const alteracoes = tentativas.flatMap(t => t.alteracoes ?? []);
+        const comLista = AgentLoop.comAlteracoes(texto, alteracoes, onde);
+        const execucoes = terminouSemConcluir ? AgentLoop.semLinhasRepetidas(tentativas.flatMap(t => t.execucoes ?? [])) : [];
+        if (execucoes.length === 0) return comLista;
+        // As últimas: é nelas que está o que foi interrompido.
+        const MOSTRAR = 10;
+        const linhas = execucoes.slice(-MOSTRAR).map(e => `• ${textoOuLiteral(e)}`);
+        if (execucoes.length > MOSTRAR) linhas.unshift(`• …e mais ${execucoes.length - MOSTRAR} antes destas`);
+        return `${comLista.trimEnd()}\n\n⚙️ ${alteracoes.length > 0 ? 'Também foi executado' : 'Foi executado'}, e pode ter alterado algo:\n${linhas.join('\n')}`;
     }
 
     /** ADR-028: guarda o que uma chamada bem-sucedida mudou, para o fim do turno contar (ver `comAlteracoes`). */

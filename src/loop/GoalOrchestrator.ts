@@ -218,9 +218,11 @@ export class GoalOrchestrator {
     /**
      * Cancela TUDO que a sessão tem em andamento: o turno (qualquer fase — extração, roteador, suficiência, planejamento),
      * a chamada em curso do agente, o goal ativo e o pedido de aprovação feito fora de um goal. `turno` = havia um turno
-     * rodando; `goal` = o goal abandonado, se existia; `pedidos` = quantos pedidos fora de goal foram cancelados.
+     * rodando; `goal` = o goal abandonado, se existia; `pedidos` = quantos pedidos fora de goal foram cancelados;
+     * `mensagem` = a resposta do cancelamento. Com o goal parado à espera da pessoa, nenhum laço vai escrever a mensagem final
+     * dele, então o que ele fez sai aqui (ADR-028). Rodando, quem conta é a mensagem final do laço.
      */
-    cancelarTurno(channel: string, userId: string): { turno: boolean; goal: Goal | null; pedidos: number } {
+    cancelarTurno(channel: string, userId: string): { turno: boolean; goal: Goal | null; pedidos: number; mensagem: string } {
         const chave = composeSessionKey({ channel, userId });
         const ctrl = this.turnosAtivos.get(chave);
         if (ctrl && !ctrl.signal.aborted) {
@@ -233,7 +235,8 @@ export class GoalOrchestrator {
         // O do goal já saiu com ele. Fora de goal, a conversa do pedido é a do usuário (a mesma chave de `agentLoop.cancel`).
         const pedidos = this.workflowEngine?.getPendingByConversation(userId) ?? [];
         for (const { id } of pedidos) this.encerrarPedido(id);
-        return { turno: !!ctrl, goal, pedidos: pedidos.length };
+        const doGoalParado = goal && !this.executionLoop.estaExecutando(goal.id) ? goal.attempts : [];
+        return { turno: !!ctrl, goal, pedidos: pedidos.length, mensagem: AgentLoop.reciboDoObjetivo('⏹ Operação cancelada.', doGoalParado, true) };
     }
 
     /** Aprovação ou recusa curta escrita no lugar do botão; `undefined` = a mensagem é outra coisa. */
@@ -353,8 +356,8 @@ export class GoalOrchestrator {
                     // O objetivo ainda está aberto (a ação aprovada pode estar rodando agora): a recusa vale para ele.
                     if (decision === 'rejected') {
                         const { channel, userId: dono } = parseSessionKey(activeGoal.sessionKey);
-                        this.cancelActiveGoal(channel, dono);
-                        return MENSAGEM_TAREFA_CANCELADA;
+                        const encerrado = this.cancelActiveGoal(channel, dono);
+                        return AgentLoop.reciboDoObjetivo(MENSAGEM_TAREFA_CANCELADA, encerrado?.attempts ?? [], true);
                     }
                     if (soRespondeAoPedido(message)) return MENSAGEM_PEDIDO_FECHADO;
                     // Só começa como um "sim": é uma mensagem nova, classificada abaixo como qualquer outra.
@@ -666,7 +669,9 @@ export class GoalOrchestrator {
 
         // ── Criar novo goal ───────────────────────────────────────────────
         // Aviso inline: se havia goal com auth pendente, será anexado à resposta final
-        const abandonedAuthPending = currentActiveGoal?.status === 'blocked' && !!currentActiveGoal.pendingTxnId;
+        const avisoDoAnterior = GoalOrchestrator.avisoDoObjetivoEncerrado(currentActiveGoal);
+        const comAviso = (r: string | ProcessedResult): string | ProcessedResult =>
+            !avisoDoAnterior ? r : typeof r === 'string' ? `${avisoDoAnterior}\n\n${r}` : { ...r, text: `${avisoDoAnterior}\n\n${r.text}` };
 
         if (signal.aborted) return MENSAGEM_PEDIDO_INTERROMPIDO;   // cancelado antes de existir o goal: nada é criado
         // ADR-029: o objetivo é o pedido entendido pela conversa; `userIntent` continua o texto literal (o planejador lê os
@@ -798,7 +803,7 @@ export class GoalOrchestrator {
         // Auth pendente: preserva o texto E os botões do inline keyboard
         // (sem isso os botões são descartados e o usuário não vê a confirmação)
         if (!result.success && result.authOptions?.length) {
-            return { text: result.finalOutput, options: result.authOptions };
+            return comAviso({ text: result.finalOutput, options: result.authOptions });
         }
 
         // ADR-033: o contrato do turno devolve na outbox o resultado que o núcleo já decidiu (estado e etapas).
@@ -806,20 +811,31 @@ export class GoalOrchestrator {
 
         // Retorna o output final como texto
         if (result.success) {
-            if (abandonedAuthPending) {
-                return { text: `⚠️ *Atenção:* havia uma solicitação pendente de autorização que foi cancelada ao iniciar esta nova tarefa.\n\n${result.finalOutput}`, resultado };
-            }
-            return { text: result.finalOutput, resultado };
+            return comAviso({ text: result.finalOutput, resultado });
         }
 
         // Falhou — retorna a explicação gerada pelo GoalEvaluator
         // e deixa AgentLoop dar uma resposta mais rica se possível
         if (result.totalCycles > 0) {
-            return { text: result.finalOutput, resultado };
+            return comAviso({ text: result.finalOutput, resultado });
         }
 
         // Nunca chegou a executar — cai para AgentLoop normal
-        return this.entregarAoAgente(signal, conversationId, message, userId, context);
+        return comAviso(await this.entregarAoAgente(signal, conversationId, message, userId, context));
+    }
+
+    /**
+     * Um pedido novo encerra o objetivo que estava parado à espera da pessoa. Ela fica sabendo se havia uma aprovação pendente e
+     * o que o objetivo já tinha rodado (ADR-028): a mensagem em que ele parou não dizia, porque ele ainda não tinha terminado.
+     */
+    private static avisoDoObjetivoEncerrado(goal: Goal | null | undefined): string {
+        if (goal?.status !== 'blocked') return '';
+        const esperavaAprovacao = !!goal.pendingTxnId;
+        if (!esperavaAprovacao && !goal.attempts.some(a => a.execucoes?.length)) return '';
+        const fato = esperavaAprovacao
+            ? 'havia uma solicitação pendente de autorização que foi cancelada ao iniciar esta nova tarefa.'
+            : 'o pedido anterior esperava uma resposta sua e foi encerrado ao iniciar esta nova tarefa.';
+        return AgentLoop.reciboDoObjetivo(`⚠️ *Atenção:* ${fato}`, goal.attempts, true, 'no pedido anterior');
     }
 
     /**
@@ -993,8 +1009,7 @@ export class GoalOrchestrator {
         // requiresAuth: false — Sprint 0.11, ver nota em GoalExecutionLoop.ts (branch 'needs_auth').
         this.goalStore.update(goal.id, { status: 'failed', pendingTxnId: undefined, requiresAuth: false });
         // ADR-028: a lista do que foi alterado sai em qualquer mensagem final do objetivo — esta também encerra um.
-        return AgentLoop.comAlteracoes('❌ Ação cancelada. O objetivo foi encerrado sem executar essa ação.',
-            goal.attempts.flatMap(a => a.alteracoes ?? []), 'neste objetivo');
+        return AgentLoop.reciboDoObjetivo('❌ Ação cancelada. O objetivo foi encerrado sem executar essa ação.', goal.attempts, true);
     }
 
     /**

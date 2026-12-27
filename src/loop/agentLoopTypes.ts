@@ -75,6 +75,12 @@ export interface ToolResult {
      */
     alteracao?: string;
     /**
+     * ADR-028 (emenda de 26/12/2026): o que esta chamada rodou e pode ter mudado alguma coisa que o NewClaw não observa (comando,
+     * chamada a um serviço, clique numa página, arquivo gravado), numa linha. Escrito pela ferramenta, só quando a chamada de fato
+     * rodou, inclusive se falhou ou foi interrompida. Diz o que rodou, nunca o efeito. Ausente em leitura e no que foi recusado.
+     */
+    execucao?: string;
+    /**
      * ADR-061: o texto que o `output` teria sem o corte da ferramenta. Preenchido por quem corta (ou por quem foi interrompida
      * e só tem uma parte), e só vive até a fronteira das ferramentas (`comSegredos`), que o guarda e o troca por `resultado`.
      */
@@ -128,6 +134,7 @@ export function resultadoNoRastro(tool: string, r: ToolResult): Record<string, u
         ...(r.resultado ? { resultado: r.resultado } : {}),
         ...(r.deliveryFacts?.length ? { deliveryFacts: r.deliveryFacts } : {}),
         ...(r.alteracao ? { alteracao: r.alteracao } : {}),
+        ...(r.execucao ? { execucao: r.execucao } : {}),
         ...(r.argumentosRecusados ? { argumentosRecusados: true } : {}),
     };
 }

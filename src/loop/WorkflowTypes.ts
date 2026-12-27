@@ -104,6 +104,8 @@ export interface AcaoAprovada {
     /** ADR-061: onde ficou guardado o resultado inteiro da chamada. */
     resultado?: ReferenciaDoResultado;
     exitCode?: number;
+    /** ADR-028: a linha da chamada no recibo do objetivo (`ToolResult.execucao`), também quando ela falhou. */
+    execucao?: string;
 }
 
 /**

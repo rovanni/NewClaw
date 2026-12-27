@@ -1,5 +1,17 @@
 import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
 import { errorMessage } from '../shared/errors';
+import { linhaDaExecucao } from '../shared/argumentosDaChamada';
+import { podeMudarOAmbiente } from './exec_command';
+
+/** A conexão abriu e caiu antes da resposta: o pedido pode ter chegado. Os outros códigos (recusa, DNS) são de antes dela. */
+const CAIU_DEPOIS_DE_ABRIR = new Set(['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
+
+/** ADR-028: a chamada no recibo do objetivo. Só o endereço, sem o que vem depois do `?`, onde muitas APIs levam a chave. */
+function execucaoDaChamada(args: Record<string, unknown>, metodo: string, url: string, fim: string): Pick<ToolResult, 'execucao'> {
+    if (!podeMudarOAmbiente('api_request', args)) return {};
+    const u = new URL(url);
+    return { execucao: linhaDaExecucao('Chamada', `${metodo} ${u.origin}${u.pathname}`, fim) };
+}
 
 export class ApiRequestTool implements ToolExecutor {
     name = 'api_request';
@@ -17,10 +29,10 @@ export class ApiRequestTool implements ToolExecutor {
     };
 
     async execute(args: Record<string, any>): Promise<ToolResult> {
+        const method = args.method?.toUpperCase() || 'GET';
+        // `endpoint` (apelido não declarado) saiu em 19/11/2026: campo fora do esquema é recusado antes (validateToolArgs).
+        let url = args.url || '';
         try {
-            const method = args.method?.toUpperCase() || 'GET';
-            // `endpoint` (apelido não declarado) saiu em 19/11/2026: campo fora do esquema é recusado antes (validateToolArgs).
-            let url = args.url || '';
             if (!url) return { success: false, output: '', error: 'URL não fornecida.' };
 
             // Trata chamadas em legado para o backend local se o modelo omitir o hostname
@@ -56,6 +68,7 @@ export class ApiRequestTool implements ToolExecutor {
                     output: '',
                     error: `HTTP Error ${res.status}: ${data}`,
                     statusHttp: res.status,
+                    ...execucaoDaChamada(args, method, url, `respondeu com erro ${res.status}`),
                 };
             }
 
@@ -63,11 +76,12 @@ export class ApiRequestTool implements ToolExecutor {
                 success: true,
                 output: data,
                 statusHttp: res.status,
+                ...execucaoDaChamada(args, method, url, ''),
             };
         } catch (error) {
             const e = error as { name?: string; cause?: { code?: unknown } };
             if (e?.name === 'TimeoutError') {
-                return { success: false, output: '', error: `Sem resposta dentro do teto de ${Number(args.timeout)} ms (timeout).`, prazoEsgotado: true };
+                return { success: false, output: '', error: `Sem resposta dentro do teto de ${Number(args.timeout)} ms (timeout).`, prazoEsgotado: true, ...execucaoDaChamada(args, method, url, 'sem resposta') };
             }
             // O fetch do Node põe o código do sistema em `cause` ("fetch failed" sozinho não diz se foi recusa, DNS ou queda).
             const codigo = typeof e?.cause?.code === 'string' ? e.cause.code : undefined;
@@ -76,6 +90,7 @@ export class ApiRequestTool implements ToolExecutor {
                 output: '',
                 error: `Network Error: ${errorMessage(error)}${codigo ? ` (${codigo})` : ''}`,
                 ...(codigo ? { erroDeRede: codigo } : {}),
+                ...(codigo && CAIU_DEPOIS_DE_ABRIR.has(codigo) ? execucaoDaChamada(args, method, url, 'sem resposta') : {}),
             };
         }
     }

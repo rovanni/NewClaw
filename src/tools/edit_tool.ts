@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import { resolvePath, selfEditError } from '../utils/crossPlatform';
 import { errorMessage } from '../shared/errors';
+import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { acrescentarAoArquivoDeTexto, gravarArquivoDeTexto, lerArquivoDeTexto } from '../shared/arquivoDeTexto';
 import { createLogger } from '../shared/AppLogger';
 
@@ -58,6 +59,7 @@ export class EditTool implements ToolExecutor {
         }
 
         const isAppend = args.append === true;
+        const execucao = linhaDaExecucao('Arquivo gravado', filePath);   // ADR-028: para o recibo do objetivo
 
         try {
             // ── Append mode ──
@@ -73,10 +75,10 @@ export class EditTool implements ToolExecutor {
                 }
                 if (!fs.existsSync(filePath)) {
                     fs.writeFileSync(filePath, content);
-                    return { success: true, output: `Arquivo criado: ${filePath}` };
+                    return { success: true, output: `Arquivo criado: ${filePath}`, execucao };
                 }
                 acrescentarAoArquivoDeTexto(filePath, '\n' + content);
-                return { success: true, output: `Conteúdo adicionado: ${filePath}` };
+                return { success: true, output: `Conteúdo adicionado: ${filePath}`, execucao };
             }
 
             // ── Replace mode (oldText → newText), como OpenClaw ──
@@ -90,7 +92,7 @@ export class EditTool implements ToolExecutor {
                 }
                 const newContent = currentContent.split(args.oldText as string).join(args.newText as string);
                 gravarArquivoDeTexto(filePath, newContent, codificacao);
-                return { success: true, output: `Substituição OK: ${filePath}` };
+                return { success: true, output: `Substituição OK: ${filePath}`, execucao };
             }
 
             // ── Patch mode (startLine/endLine) ──
@@ -113,7 +115,7 @@ export class EditTool implements ToolExecutor {
                 const newLines = patchContent.split('\n');
                 lines.splice(startLine - 1, actualEnd - startLine + 1, ...newLines);
                 gravarArquivoDeTexto(filePath, lines.join('\n'), codificacao);
-                return { success: true, output: `Patch OK: linhas ${startLine}-${actualEnd} → ${newLines.length} linhas em ${filePath}` };
+                return { success: true, output: `Patch OK: linhas ${startLine}-${actualEnd} → ${newLines.length} linhas em ${filePath}`, execucao };
             }
 
             // ── Nenhum modo identificado ──
