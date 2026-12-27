@@ -290,6 +290,8 @@ async function main(): Promise<void> {
         assert(doisGrandes.length < 4000 && /só os primeiros \d+ de 2900 caracteres/.test(doisGrandes), 'o limite é da soma dos argumentos', doisGrandes.length);
         assert(auth.formatRequest('ssh_exec', { opcoes: { forcar: true } }, 't1').text.includes('{"forcar":true}'), 'um objeto aparece com o que tem dentro');
 
+        const soltas = mdToTelegramHTML('Sobrou uma crase ` aqui:\n```\nnpm install\n```\ne use `npm start`');
+        assert(soltas.includes('<pre>npm install</pre>') && soltas.includes('<code>npm start</code>') && !soltas.includes('\u0000'), 'crase solta antes de um bloco não apaga o código', soltas);
         const html = mdToTelegramHTML(auth.formatRequest('exec_command', { command: 'python __init__.py *a* ~~b~~' }, 't1').text);
         assert(html.includes('<code>python __init__.py *a* ~~b~~</code>') && html.includes('<b>Executar comando no servidor</b>'), 'Telegram: o comando não vira formatação', html);
         const htmlDoScript = mdToTelegramHTML(pedido);

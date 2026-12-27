@@ -21,7 +21,8 @@ export function mdToTelegramHTML(md: string): string {
     html = html.replace(/```(\w*)\n?([\s\S]*?)```/g, (_match, _lang, code) => guardar(`<pre>${escapeHtml(code.trim())}</pre>`));
 
     // 2. Inline code (`code`) → <code>  (content must be HTML-escaped to avoid parser rejection)
-    html = html.replace(/`([^`]+)`/g, (_m, code) => guardar(`<code>${escapeHtml(code)}</code>`));
+    // Não atravessa um bloco já guardado: com uma crase solta antes dele, o bloco inteiro sumia da mensagem.
+    html = html.replace(/`([^`\u0000]+)`/g, (_m, code) => guardar(`<code>${escapeHtml(code)}</code>`));
 
     // 3. Bold (**text** or __text__) → <b>
     html = html.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
