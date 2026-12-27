@@ -41,6 +41,7 @@ import { RiskAnalyzer } from './RiskAnalyzer';
 import { CapabilityRegistry } from '../core/CapabilityRegistry';
 import { ProactiveRecovery, ToolExecutorLike } from './ProactiveRecovery';
 import { ToolRegistry, producesUserReadableText, TERMINAL_DELIVERY_TOOLS } from '../core/ToolRegistry';
+import { etapaDaVez, etapaDeEntrega } from '../shared/etapaDaVez';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { CaseMemory } from '../memory/CaseMemory';
 import { OperationalKnowledge, currentPlatform } from '../memory/OperationalKnowledge';
@@ -762,7 +763,7 @@ export class GoalExecutionLoop {
     ): Promise<GoalResult> {
         log.info(`[GoalLoop] resuming goal=${goal.id} after auth${falhaDaAcaoAprovada ? ' (a ação aprovada falhou)' : ''}`);
 
-        const passoAguardando = this.getPendingSteps(goal.currentPlan)[0];
+        const passoAguardando = etapaDaVez(goal.currentPlan);
         if (falhaDaAcaoAprovada && passoAguardando) {
             this.goalStore.update(goal.id, { status: 'executing', pendingTxnId: undefined, requiresAuth: false });
             this.goalStore.addAttempt(goal.id, {
@@ -808,7 +809,7 @@ export class GoalExecutionLoop {
         // não é a mesma classe de duplicação do achado residual 2 (Sprint 0.8.2/0.8.3): o
         // attempt 'failure' anterior (bloqueio de permissão) e este 'success' (pós-aprovação)
         // representam duas execuções genuinamente distintas do step.
-        const blockedStep = this.getPendingSteps(goal.currentPlan)[0];
+        const blockedStep = etapaDaVez(goal.currentPlan);
         // ADR-005 §8 (rodada SAFE da pergunta da Selic, 19/12/2026): numa etapa do agente (sem `toolName`), a ação aprovada
         // é UMA chamada que o modelo pediu no meio da etapa, não a etapa. Marcar a etapa concluída com a saída crua dessa
         // chamada pulava o resto do trabalho dela: a etapa final "apresentar a resposta ao usuário" pediu de novo o script,
@@ -2654,16 +2655,12 @@ export class GoalExecutionLoop {
                 event: 'cycle_start',
             });
 
-            const allPending = this.getPendingSteps(currentGoal.currentPlan);
-            const pendingStep = allPending.find(s => s.toolName !== 'send_document' && s.toolName !== 'send_audio') ?? allPending[0];
+            const pendingStep = etapaDaVez(currentGoal.currentPlan);
 
             // Fix #1 + UX Fase 3.2: considera o plano "pronto para validar" quando todos os steps
             // pendentes são entregas finais (send_document ou send_audio). A validação ocorre ANTES
             // da entrega — documentos e áudio só são enviados ao usuário após achieved=true.
-            const readyToValidate = !pendingStep || (
-                (pendingStep.toolName === 'send_document' || pendingStep.toolName === 'send_audio') &&
-                allPending.every(s => s.toolName === 'send_document' || s.toolName === 'send_audio')
-            );
+            const readyToValidate = !pendingStep || etapaDeEntrega(pendingStep);
 
             if (readyToValidate) {
                 const replansAntesValidacao = totalReplans;
@@ -2804,7 +2801,7 @@ export class GoalExecutionLoop {
         // no mesmo ciclo em que MAX_CYCLES é atingido (a iteração de validação nunca roda).
         // Envio adiado pendente não é passo por fazer: só sai depois do veredito (mesma regra do readyToValidate). Com o envio
         // levado de um marco para o seguinte (S540), contá-lo deixava a validação final sem rodar (code-review de 18/12/2026).
-        const allStepsDone = this.getPendingSteps(currentGoal.currentPlan).every(s => s.toolName === 'send_document' || s.toolName === 'send_audio');
+        const allStepsDone = this.getPendingSteps(currentGoal.currentPlan).every(etapaDeEntrega);
         if (!motivoInterrupcaoEstrutural && allStepsDone) {
             log.info(`[GoalLoop] goal=${currentGoal.id} MAX_CYCLES=${GOAL_LIMITS.MAX_CYCLES} reached but all steps done — running final validation`);
             const activeMilestone = currentGoal.isConstruction && currentGoal.roadmap && currentGoal.roadmap.length > 0

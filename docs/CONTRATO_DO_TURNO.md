@@ -140,7 +140,8 @@ Leitura em memória, feita para consulta periódica.
     usuário retoma o mesmo objetivo. Com a ação aprovada já rodando, o estado é `executando`, e a conversa aparece em `active`
     (também quando a ação não é de um objetivo): `/cancelar` a interrompe.
   - `etapas[].estado`: `pendente` | `executando` | `concluida` | `pulada` | `falhou`. `descricao` é o texto que o
-    planejador escreveu para a etapa, inteiro.
+    planejador escreveu para a etapa, inteiro. `executando` é a etapa da vez: só com o objetivo executando ou a ação aprovada
+    rodando. O envio de arquivo ou áudio que espera a conferência do objetivo fica `pendente`.
   - `plano`: quando muda, o plano foi substituído e o cliente descarta as etapas que tinha.
   - `revisao`: cresce a cada mudança de etapa, estado, plano ou relato. Com `&desdeRevisao=<revisao>` igual à atual, o
     servidor omite `etapas` e `relatos`. A revisão vive na memória do servidor: depois de reiniciar, recomeça, e o cliente

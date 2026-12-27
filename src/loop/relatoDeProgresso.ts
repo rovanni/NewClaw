@@ -7,6 +7,7 @@
 import type { Goal, PlanStep } from '../shared/domainTypes';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import { mascararSegredos } from '../shared/segredos';
+import { etapaDaVez } from '../shared/etapaDaVez';
 
 /** Minutos entre relatos: RELATO_DE_PROGRESSO_MIN (padrão 5; 0 desliga; inválido = o padrão). Lido a cada uso (o .env pode chegar depois). */
 export function intervaloDoRelatoMs(): number {
@@ -69,12 +70,12 @@ export function fecharFrase(frase: string): string {
  * O texto do relato. `desde` = epoch ms do relato anterior (ou do início). Concluído = passo do plano atual que terminou depois
  * de `desde` — pelo estado do passo (`completed`) ou por uma tentativa que não falhou. 'partial' conta: é o desfecho comum do
  * passo do agente e o GoalEvaluator o trata como progresso (teste real, 23/10/2026: contando só 'success', todos os relatos
- * diziam "nenhum passo novo" com o comando de 4 min já concluído). Agora = o primeiro passo ainda pendente.
+ * diziam "nenhum passo novo" com o comando de 4 min já concluído). Agora = a etapa da vez.
  */
 export function montarRelatoDeProgresso(goal: Goal, inicioMs: number, desde: number, agora: number = Date.now()): string {
     const minutos = Math.max(1, Math.round((agora - inicioMs) / 60_000));
     const concluidos = coletarConcluidosDesde(goal, desde);
-    const atual = goal.currentPlan.find(s => s.status === 'pending' || s.status === 'executing');
+    const atual = etapaDaVez(goal.currentPlan);
     const linhas = [`⏳ Ainda estou trabalhando no seu pedido (há ${minutos} min).`];
     linhas.push(concluidos.length
         ? fecharFrase(`✔ Concluído desde o último aviso: ${concluidos.slice(0, 4).join('; ')}${concluidos.length > 4 ? ` (+${concluidos.length - 4})` : ''}`)
@@ -96,7 +97,7 @@ export function avaliarRelatoDeProgresso(
     ultimoPassoRelatado?: string
 ): { texto: string; houveNovidade: boolean; passoAtual: string } {
     const concluidos = coletarConcluidosDesde(goal, desde);
-    const atual = goal.currentPlan.find(s => s.status === 'pending' || s.status === 'executing');
+    const atual = etapaDaVez(goal.currentPlan);
     const passoAtual = atual ? `${atual.id}:${rotuloDaEtapa(atual, goal.currentPlan)}` : '';
     const houveNovidade = ultimoPassoRelatado === undefined
         || concluidos.length > 0
