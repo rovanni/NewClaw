@@ -179,7 +179,7 @@ async function main() {
         const goal = makeGoal(store, {});
         const result = await (loop as any).validateGoalCompletion(goal, undefined, emptyState());
         assert(result.achieved === false, 'resposta em texto livre (não-JSON) → achieved=false — comportamento pré-existente preservado');
-        assert(/JSON válido/.test(result.reason ?? ''), `reason menciona parse inválido (obtido: "${result.reason}")`);
+        assert(/não pôde ser usada \(.*sem a estrutura/.test(result.reason ?? ''), `reason menciona parse inválido (obtido: "${result.reason}")`);
     }
 
     // ══════════ 7. Ausência de evidência não vira sucesso por fallback técnico (estrutural) ══════════
