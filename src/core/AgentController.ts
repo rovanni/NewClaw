@@ -46,7 +46,7 @@ import { composeSessionKey, parseSessionKey, fromFileSafeId, toFileSafeId } from
 import { SessionContext } from '../session/SessionContext';
 import { ClassificationMemory } from '../memory/ClassificationMemory';
 import { DecisionMemory } from '../memory/DecisionMemory';
-import { SchedulerService, textoDoLembreteNoHorario } from '../services/SchedulerService';
+import { SchedulerService, textoDoLembreteNoHorario, pedidoDaTarefaAgendada, entregarAvisoDoDisparo } from '../services/SchedulerService';
 import { ResponsabilidadesStore } from '../services/ResponsabilidadesStore';
 import { VigiaDasFontes } from '../services/VigiaDasFontes';
 import { EntregaDosAvisos } from '../services/EntregaDosAvisos';
@@ -667,7 +667,7 @@ export class AgentController {
                     prompt = `[AGENDADO] Envie cotações atuais de criptomoedas (BTC e ETH). Preço em USD + variação 24h. Seja conciso.`;
                 } else {
                     const params = JSON.parse(task.action_params || '{}');
-                    prompt = `[AGENDADO] ${params.message || task.label}`;
+                    prompt = pedidoDaTarefaAgendada(params.message || task.label);
                 }
                 // ADR-046, D8 (08/12/2026): o lembrete no horário é entregue como foi gravado, sem turno do agente. Um aviso
                 // fixo não precisa de modelo nem de ferramenta, e o turno dava ao agente a chance de agir (a tarefa #1 da
@@ -711,13 +711,13 @@ export class AgentController {
                     await this.messageBus.sendToChat(channel as import('../channels/ChannelAdapter').ChannelType, chatId, { text: texto, format: 'markdown', options });
                 };
                 log.info(`[EVENTBUS] Processing scheduler.trigger #${taskId} → chat ${chatId} (${channel})${entregaDireta !== undefined ? ' — lembrete entregue como gravado, sem turno do agente' : ''}`);
+                // Mesmo par do createWorkflowCallback: entrega no canal e grava no histórico, para o agente saber, no próximo
+                // turno, que o aviso saiu. Até 28/12/2026 só o lembrete gravava; o aviso escrito pelo agente se perdia.
+                const registrar = (texto: string) => this.sessionManager.recordAssistantMessage({ channel, userId: chatId }, texto, { model: 'agendador' });
                 if (entregaDireta !== undefined) {
-                    // Mesmo par do createWorkflowCallback: entrega no canal e grava no histórico, para o agente saber, no
-                    // próximo turno, que o aviso saiu.
-                    const sessionKey = { channel, userId: chatId };
+                    // O lembrete sai como foi gravado, qualquer que seja o texto (ADR-046, D8).
                     await entregar(entregaDireta);
-                    await this.sessionManager.recordAssistantMessage(sessionKey, entregaDireta, { model: 'agendador' })
-                        .catch(err => log.error('[Scheduler] record_reminder_failed', err));
+                    await registrar(entregaDireta).catch(err => log.error('[Scheduler] record_reminder_failed', err));
                     this._eventBus.emitAppEvent({
                         type: EventTypes.SCHEDULER_COMPLETED,
                         payload: { taskId, chatId },
@@ -737,14 +737,26 @@ export class AgentController {
                 // A entrega final (sendToChat abaixo) já usava o channel real corretamente —
                 // essa era exatamente a assimetria leitura/escrita que a auditoria pediu pra achar.
                 const schedulerContext: ChannelContext = { channel, chatId, userId: chatId, correlationId: event.correlationId };
-                const result = await executarNaConversa(composeSessionKey({ channel, userId: chatId }), () => this.agentLoop.process(chatId, prompt, chatId, schedulerContext));
-                await entregar(typeof result === 'string' ? result : result.text, typeof result === 'string' ? undefined : result.options);
-                this._eventBus.emitAppEvent({
-                    type: EventTypes.SCHEDULER_COMPLETED,
-                    payload: { taskId, chatId },
-                    source: 'agent',
-                    correlationId: event.correlationId,
+                // Na fila da conversa, como uma mensagem: dois disparos no mesmo minuto rodam um depois do outro.
+                const aceito = this.messageBus.enfileirarNaConversa({ channel, userId: chatId }, async () => {
+                  try {
+                    const result = await executarNaConversa(composeSessionKey({ channel, userId: chatId }), () => this.agentLoop.process(chatId, prompt, chatId, schedulerContext));
+                    // Turno que não passa pela fila (objetivo retomado) ainda pode ocupar a trava: a recusa não é um aviso.
+                    if (typeof result !== 'string' && result.concurrentTurnRejected) throw new Error('outro turno ocupava a conversa; a tarefa não rodou');
+                    const texto = typeof result === 'string' ? result : result.text;
+                    const saiu = await entregarAvisoDoDisparo(texto, aviso => entregar(aviso, typeof result === 'string' ? undefined : result.options), registrar);
+                    if (!saiu) log.info(`[Scheduler] tarefa #${taskId}: disparo sem aviso, nada enviado (resposta="${texto.trim().slice(0, 40)}")`);
+                    this._eventBus.emitAppEvent({
+                        type: EventTypes.SCHEDULER_COMPLETED,
+                        payload: { taskId, chatId },
+                        source: 'agent',
+                        correlationId: event.correlationId,
+                    });
+                  } catch (e) {
+                    log.error(`[Scheduler] tarefa #${taskId}: disparo falhou`, e);
+                  }
                 });
+                if (!aceito) log.error(`[Scheduler] tarefa #${taskId}: fila da conversa cheia, o disparo não rodou`);
             } catch (e) {
                 log.error(`[EVENTBUS] scheduler.trigger handler failed:`, e);
             }
