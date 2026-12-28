@@ -220,8 +220,8 @@ console.log('\n=== S71-10 [invariante] — role=assistant na transcript só exis
     const agentControllerCalls = [...agentControllerSrc.matchAll(/recordAssistantMessage\(/g)];
     // 3º call site (ADR-042, 19/11/2026, revisado): a 2ª mensagem do juiz depois da entrega, gravada logo depois de
     // `await this.messageBus.sendToChat(...)` — entrega real, aceita na janela abaixo.
-    // 4º call site (ADR-046, D8, 08/12/2026, revisado): o lembrete entregue como gravado pelo agendador, gravado logo depois
-    // de `await this.messageBus.sendToChat(...)` — entrega real, aceita na janela abaixo.
+    // 4º call site (ADR-046, D8, 08/12/2026; S593, 28/12/2026, revisado): o aviso do agendador, em `registrarAvisoAgendado`. A
+    // entrega fica na fila `EntregaDosAgendados`, fora da janela abaixo; a prova estrutural é feita no serviço, depois do laço.
     // 5º call site (ADR-056, RD-4, 14/12/2026, revisado): o aviso de responsabilidade, gravado pelo `registrarNoHistorico`
     // que a `EntregaDosAvisos` só chama depois do envio confirmado. A entrega fica no serviço, fora da janela abaixo; a prova
     // estrutural desse ponto é feita no próprio serviço (logo depois do laço).
@@ -239,6 +239,7 @@ console.log('\n=== S71-10 [invariante] — role=assistant na transcript só exis
             const windowStart = Math.max(0, found - 1200);
             const window = src.slice(windowStart, found);
             if (/registrarNoHistorico: async/.test(src.slice(Math.max(0, found - 400), found))) { idx = found + 1; continue; }
+            if (/private registrarAvisoAgendado\(/.test(src.slice(Math.max(0, found - 200), found))) { idx = found + 1; continue; }
             assert(
                 // `this.responder(` (ADR-050, 10/12/2026): a entrega do MessageBus na conversa da mensagem — `send` com o
                 // contexto vivo, `sendToChat` sem ele. Ponto único de entrega, aguardado antes de gravar.
@@ -252,6 +253,13 @@ console.log('\n=== S71-10 [invariante] — role=assistant na transcript só exis
 
     // O 5º call site do AgentController (aviso de responsabilidade): dentro de `EntregaDosAvisos.enviar`, a gravação no
     // histórico vem depois do envio aguardado, de um `catch` que retorna e da marca `entregue`.
+    const agendadosSrc = readSrc('services/EntregaDosAgendados.ts');
+    assert(/await this\.deps\.enviar\(aviso\);\s+\} catch \(err\) \{\s+this\.voltarParaAFila\(l, err\);\s+return false;\s+\}[\s\S]{0,400}await this\.deps\.registrar\(aviso\)/.test(agendadosSrc)
+        && agendadosSrc.split('deps.registrar(').length === 2,
+        'EntregaDosAgendados: grava no histórico num ponto só, depois do envio confirmado; a falha volta para a fila e retorna');
+    assert(agentControllerSrc.split('this.registrarAvisoAgendado(').length === 3
+        && /gravarAvisoDoPainel\(texto, taskId\);\s+await registrar\(texto\)/.test(agentControllerSrc),
+        'AgentController: o aviso agendado só é gravado pela fila ou depois de posto no painel');
     const entregaSrc = readSrc('services/EntregaDosAvisos.ts');
     const inicioEnviar = entregaSrc.indexOf('private async enviar(');
     const fimEnviar = entregaSrc.indexOf('private registrarFalhaDeEnvio(', inicioEnviar);

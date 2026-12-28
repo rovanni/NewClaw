@@ -46,16 +46,13 @@ function assert(c: boolean, m: string, d?: unknown): void {
     const recibo = '📝 O que foi alterado neste turno:\n• Atualizou: "x"';
     assert(avisoDoDisparo(`${MARCA_SEM_AVISO}\n\n${recibo}`) === recibo, 'marca com recibo: o recibo sai, sem a marca');
 
+    // O histórico é de quem entrega: o S593 prova que ele só é gravado quando o aviso chega.
     const saiu: string[] = [];
-    const gravado: string[] = [];
     const entregar = async (t: string) => { saiu.push(t); };
-    const registrar = async (t: string) => { gravado.push(t); };
-    assert(await entregarAvisoDoDisparo('—', entregar, registrar) === false && saiu.length === 0 && gravado.length === 0, 'silêncio: nada enviado nem gravado', { saiu, gravado });
-    assert(await entregarAvisoDoDisparo('Novo concurso', entregar, registrar) === true && saiu.join() === 'Novo concurso' && gravado.join() === 'Novo concurso', 'aviso: enviado e gravado no histórico', { saiu, gravado });
-    assert(await entregarAvisoDoDisparo('Outro', entregar, async () => { throw new Error('disco'); }) === true && saiu.length === 2, 'falha ao gravar não desfaz o envio');
-    let gravouSemEnviar = false;
-    const caiu = await entregarAvisoDoDisparo('X', async () => { throw new Error('canal fora'); }, async () => { gravouSemEnviar = true; }).then(() => false, () => true);
-    assert(caiu && !gravouSemEnviar, 'envio que falha sobe o erro e não é gravado como enviado');
+    assert(await entregarAvisoDoDisparo('—', entregar) === false && saiu.length === 0, 'silêncio: nada enviado', saiu);
+    assert(await entregarAvisoDoDisparo('Novo concurso', entregar) === true && saiu.join() === 'Novo concurso', 'aviso: enviado', saiu);
+    const caiu = await entregarAvisoDoDisparo('X', async () => { throw new Error('banco fora'); }).then(() => false, () => true);
+    assert(caiu, 'entrega que falha sobe o erro');
 
     // A ligação: o disparo do agente passa pelas duas funções.
     const fonte = fs.readFileSync(path.join(__dirname, '../../core/AgentController.ts'), 'utf-8');

@@ -340,3 +340,8 @@ aviso escrito pelo agente não era gravado no histórico; só o `reminder` era.
 **Investigado antes (ARCH-REUSE).** `textoDoLembreteNoHorario` só cobre o texto fixo. As responsabilidades (ADR-056) decidem a
 novidade sem modelo, por fonte declarada, e não atendem a instrução livre. Reconhecer frases como "sem novidades" foi
 descartado: seria regex decidindo semântica, e em um idioma só.
+
+**Falha do canal (S593, 28/12/2026).** O aviso agendado é gravado em `avisos_agendados_na_fila` antes do envio e só sai de lá
+quando o canal confirma; aí entra no histórico. A política é a da fila das responsabilidades (ADR-056, RD-4 e P13): nova
+tentativa em 1 min, dobrando até 30, sem desistir; cópia no painel depois de 3 falhas; o reenvio diz de quando é o aviso e, com
+resultado desconhecido, que ele pode ter chegado antes. Canal que não envia por conta própria (WhatsApp, Signal): direto ao painel.
