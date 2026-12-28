@@ -29,7 +29,7 @@ import {
 } from './ChannelAdapter';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
-import { protegerEntrada, mascararSegredos, detectarSegredos, avisoDeSegredoGuardado, avisoDeFalhaNoCofre, type ContextoDaEntrada } from '../shared/segredos';
+import { protegerEntrada, mascararSegredos, detectarSegredos, avisoDeSegredoGuardado, avisoDeFalhaNoCofre, palavraPodeSerSenha, respostaSobreAPalavra, perguntaSobreAPalavra, avisoDePalavraDescartada, type ContextoDaEntrada } from '../shared/segredos';
 import { ConversationQueueManager } from '../core/ConversationQueueManager';
 import { DEFAULT_BUDGET, historicoNoOrcamento } from '../loop/ContextBuilder';
 import type { GoalOrchestrator } from '../loop/GoalOrchestrator';
@@ -144,6 +144,12 @@ export class MessageBus {
      */
     // ADR-048: `fala` guarda se alguma mensagem juntada foi falada — o texto junta, e o fato não pode se perder no caminho.
     private readonly textosEmEspera = new Map<string, { textos: string[]; fala: boolean }>();
+
+    /**
+     * S586: por conversa, a mensagem de uma palavra só que pode ser a senha pedida, à espera do "sim" ou "não" da pessoa. Só em
+     * memória, de propósito: até a resposta, o valor não vai ao log, ao banco nem ao modelo. Um reinício a descarta.
+     */
+    private readonly palavrasEmDuvida = new Map<string, { msg: NormalizedMessage; contexto: ContextoDaEntrada }>();
 
     constructor(agentLoop: AgentLoop, sessionManager: SessionManager) {
         this.agentLoop = agentLoop;
@@ -439,6 +445,36 @@ export class MessageBus {
 
         const correlationId = crypto.randomUUID();
         const adapter = this.adapters.get(msg.channel);
+        // Chave da fila: por canal + usuário — preserva independência entre usuários
+        const queueId = composeSessionKey({ channel: msg.channel, userId: msg.userId });
+
+        // S586: "Obrigada" ou "Flamengo" depois de uma fala sobre senha. Antes de qualquer log, a pessoa diz o que é.
+        const reenviada = msg.metadata?.[MENSAGEM_JA_GRAVADA] === true;
+        const emDuvida = reenviada ? undefined : this.palavrasEmDuvida.get(queueId);
+        const resposta = emDuvida ? respostaSobreAPalavra(msg.text) : undefined;
+        if (emDuvida) {
+            this.palavrasEmDuvida.delete(queueId);
+            // A mensagem volta com o contexto vivo da resposta: no painel, o turno da pergunta já terminou.
+            if (resposta) msg = { ...emDuvida.msg, messageId: msg.messageId, rawContext: msg.rawContext };
+            else if (adapter) await this.responder(adapter, msg, { text: avisoDePalavraDescartada(), format: 'plain' }).catch(() => {});
+            log.info('palavra_em_duvida_resolvida', resposta ?? 'descartada', { channel: msg.channel, userId: msg.userId });
+        }
+        // O contexto é o de quando a palavra chegou: um "sim" depois da janela da fala anterior ainda responde àquela pergunta.
+        const contextoDoCofre: ContextoDaEntrada = { ...(resposta && emDuvida ? emDuvida.contexto : this.contextoDoCofre(msg)), palavraNaoESenha: reenviada || resposta === 'conversa' };
+        if (!resposta && !reenviada && adapter && palavraPodeSerSenha(msg.text, contextoDoCofre)) {
+            this.palavrasEmDuvida.set(queueId, { msg, contexto: contextoDoCofre });
+            log.info('palavra_em_duvida', 'pode ser a senha pedida: perguntei à pessoa', { channel: msg.channel, userId: msg.userId });
+            try {
+                await this.responder(adapter, msg, { text: perguntaSobreAPalavra(), format: 'plain' });
+                markDone();
+            } catch (e) {
+                // Sem a pergunta entregue, a próxima mensagem não seria uma resposta a ela.
+                this.palavrasEmDuvida.delete(queueId);
+                markFailed();
+                log.warn('pergunta_nao_entregue', errorMessage(e), { channel: msg.channel, userId: msg.userId });
+            }
+            return;
+        }
 
         // ADR-019: antes de qualquer log ou processamento, o valor de uma senha sai do texto e vai para o cofre. Daqui em
         // diante — log, sessão, banco, goal, prompts — circula só o marcador <SEGREDO:nome>. Se o cofre não puder gravar,
@@ -446,13 +482,13 @@ export class MessageBus {
         let guardados: string[] = [];
         let falhaNoCofre = '';
         try {
-            const protegida = protegerEntrada(msg.text, undefined, this.contextoDoCofre(msg));
+            const protegida = protegerEntrada(msg.text, undefined, contextoDoCofre);
             msg = { ...msg, text: protegida.texto };
             guardados = protegida.guardados;
         } catch (e) {
             falhaNoCofre = errorMessage(e);
             let texto = mascararSegredos(msg.text);
-            for (const v of detectarSegredos(texto, this.contextoDoCofre(msg))) texto = texto.split(v).join('<SEGREDO:nao_guardado>');
+            for (const v of detectarSegredos(texto, contextoDoCofre)) texto = texto.split(v).join('<SEGREDO:nao_guardado>');
             msg = { ...msg, text: texto };
         }
         if ((guardados.length > 0 || falhaNoCofre) && adapter) {
@@ -467,9 +503,6 @@ export class MessageBus {
             type: msg.type,
             correlationId
         });
-
-        // Chave da fila: por canal + usuário — preserva independência entre usuários
-        const queueId = composeSessionKey({ channel: msg.channel, userId: msg.userId });
 
         // Comandos de prioridade máxima (ex: /cancelar) bypassam a fila completamente.
         // Executam imediatamente, cancelam a operação em curso e descartam tarefas pendentes.
