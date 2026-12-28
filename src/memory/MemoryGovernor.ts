@@ -115,6 +115,15 @@ export class MemoryGovernor {
         return false;
     }
 
+    /**
+     * S590 (28/12/2026): o nó já arquivado fica como está. Sem isto, todo ciclo arquivava os mesmos de novo: na produção, 108
+     * nós eram regravados a cada turno, o conflito já resolvido voltava, e o nó mantido ganhava
+     * +0,1 de confiança por rodada. Também não decai: a confiança do arquivado é a marca dele, e zero viraria "sem valor".
+     */
+    private jaArquivado(node: MemoryNode): boolean {
+        return String(node.metadata?.archived) === 'true' && (node.confidence ?? 1.0) < this.config.minConfidence;
+    }
+
     private getGravityService(): DomainGravityService {
         if (!this.gravityServiceInstance) {
             this.gravityServiceInstance = new DomainGravityService(this.memory.getDatabase());
@@ -157,7 +166,7 @@ export class MemoryGovernor {
 
         for (const node of allNodes) {
             // Skip protected nodes
-            if (this.isProtectedNode(node)) continue;
+            if (this.isProtectedNode(node) || this.jaArquivado(node)) continue;
 
             const lastUpdated = node.last_updated ? new Date(node.last_updated) : (node.created_at ? new Date(node.created_at) : now);
             const daysSinceUpdate = Math.max(0, (now.getTime() - lastUpdated.getTime()) / (1000 * 60 * 60 * 24));
@@ -229,7 +238,7 @@ export class MemoryGovernor {
      */
     detectConflicts(): ConflictResult[] {
         const conflicts: ConflictResult[] = [];
-        const allNodes = this.getAllNodes();
+        const allNodes = this.getAllNodes().filter(n => !this.jaArquivado(n));
 
         // Group by type for comparison
         const byType = new Map<string, MemoryNode[]>();
@@ -476,7 +485,7 @@ export class MemoryGovernor {
 
         for (const node of allNodes) {
             // Never garbage collect protected nodes
-            if (this.isProtectedNode(node)) continue;
+            if (this.isProtectedNode(node) || this.jaArquivado(node)) continue;
 
             const confidence = node.confidence ?? 1.0;
             const weight = node.weight ?? 1.0;
@@ -614,7 +623,7 @@ export class MemoryGovernor {
     // ========================================================================
 
     /** TTL rules: domain → days until expiration. Null = no TTL. */
-    private static readonly DEFAULT_TTLS: Record<string, number | null> = {
+    static readonly DEFAULT_TTLS: Record<string, number | null> = {
         active_context:  3,   // Working memory window
         domain_clima:    7,   // Weather/weather queries
         domain_agenda:   14,  // Calendar events (facts only)
@@ -637,7 +646,7 @@ export class MemoryGovernor {
                 // Only expire fact nodes for agenda (keep project/skill nodes)
                 stmt = db.prepare(`
                     UPDATE memory_nodes
-                    SET expires_at = datetime(COALESCE(created_at, updated_at, 'now'), '+' || ? || ' days')
+                    SET expires_at = datetime(COALESCE(updated_at, created_at, 'now'), '+' || ? || ' days')
                     WHERE domain = ?
                       AND type = 'fact'
                       AND expires_at IS NULL
@@ -648,7 +657,7 @@ export class MemoryGovernor {
             } else {
                 stmt = db.prepare(`
                     UPDATE memory_nodes
-                    SET expires_at = datetime(COALESCE(created_at, updated_at, 'now'), '+' || ? || ' days')
+                    SET expires_at = datetime(COALESCE(updated_at, created_at, 'now'), '+' || ? || ' days')
                     WHERE domain = ?
                       AND expires_at IS NULL
                       AND (lifecycle_state IS NULL OR lifecycle_state = 'ACTIVE')
@@ -656,11 +665,21 @@ export class MemoryGovernor {
                       AND id NOT LIKE 'domain_%'
                       AND id NOT LIKE 'user_identity%'
                       AND type NOT IN ('identity', 'domain')
+                      AND NOT (domain = 'active_context' AND type = 'project')
                 `);
                 const result = stmt.run(days, domain) as { changes: number };
                 assigned += result.changes;
             }
         }
+
+        // Projeto não é estado passageiro (a agenda já o poupava): o que tinha recebido prazo, ou vencido por ele, volta.
+        const devolvidos = db.prepare(`
+            UPDATE memory_nodes
+            SET expires_at = NULL,
+                lifecycle_state = CASE WHEN lifecycle_state = 'EXPIRED' THEN NULL ELSE lifecycle_state END
+            WHERE domain = 'active_context' AND type = 'project' AND expires_at IS NOT NULL
+        `).run() as { changes: number };
+        if (devolvidos.changes > 0) log.info(`TTL: ${devolvidos.changes} projeto(s) sem prazo de validade`);
 
         if (assigned > 0) log.info(`TTL assignment: ${assigned} nodes received expires_at`);
         return assigned;

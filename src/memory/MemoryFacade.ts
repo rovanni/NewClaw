@@ -154,6 +154,7 @@ export interface MemoryFacade {
     getAttentionFeedback(): AttentionFeedback | null;
 
     // ── Node write helpers (for tools) ────────────────────────────────────────
+    renovarValidade(id: string): void;
     setNodeDomain(id: string, domain: string): void;
     deleteNodeFull(id: string): void;
     countNodeEdges(id: string): number;
@@ -329,6 +330,20 @@ export class SqliteMemoryFacade implements MemoryFacade {
 
     setNodeDomain(id: string, domain: string): void {
         this.db.prepare('UPDATE memory_nodes SET domain = ? WHERE id = ?').run(domain, id);
+    }
+
+    /**
+     * S590 (28/12/2026): o agente acabou de escrever neste nó, então ele está em uso. O prazo recomeça (o ciclo de governança o
+     * dá de novo, a partir de agora) e o vencido volta a valer. `addNode` preserva os dois de propósito, para o decaimento não
+     * renovar nada; só a escrita do agente passa por aqui.
+     */
+    renovarValidade(id: string): void {
+        this.db.prepare(`
+            UPDATE memory_nodes
+            SET expires_at = NULL, updated_at = CURRENT_TIMESTAMP,
+                lifecycle_state = CASE WHEN lifecycle_state = 'EXPIRED' THEN NULL ELSE lifecycle_state END
+            WHERE id = ?
+        `).run(id);
     }
 
     private deleteNodeCascade(id: string): void {
