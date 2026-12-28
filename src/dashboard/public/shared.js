@@ -79,6 +79,8 @@ const TRANSLATIONS = {
     auth_reject: "Recusar",
     auth_deciding: "Enviando decisão...",
     auth_decide_failed: "Não foi possível enviar a decisão",
+    auth_erro_interno: "Um erro interno interrompeu esta ação. Ela pode ter sido executada, inteira ou em parte: confira antes de repetir. O detalhe está no log do NewClaw.",
+    auth_sem_resposta: "O trabalho terminou sem produzir resposta.",
     auth_done_no_output: "✅ Ação autorizada e executada (sem saída de texto).",
 
     // Chat
@@ -1051,6 +1053,8 @@ const TRANSLATIONS = {
     auth_reject: "Decline",
     auth_deciding: "Sending decision...",
     auth_decide_failed: "Could not send the decision",
+    auth_erro_interno: "An internal error interrupted this action. It may have run, fully or in part: check before repeating it. The details are in the NewClaw log.",
+    auth_sem_resposta: "The work finished without producing a response.",
     auth_done_no_output: "✅ Action authorized and executed (no text output).",
     
     // Chat
@@ -2023,6 +2027,8 @@ const TRANSLATIONS = {
     auth_reject: "Rechazar",
     auth_deciding: "Enviando decisión...",
     auth_decide_failed: "No se pudo enviar la decisión",
+    auth_erro_interno: "Un error interno interrumpió esta acción. Puede haberse ejecutado, entera o en parte: compruébelo antes de repetirla. El detalle está en el registro de NewClaw.",
+    auth_sem_resposta: "El trabajo terminó sin producir respuesta.",
     auth_done_no_output: "✅ Acción autorizada y ejecutada (sin salida de texto).",
     new_conv: "Nueva conversación",
     search_conv_placeholder: "Buscar conversaciones",

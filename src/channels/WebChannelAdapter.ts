@@ -34,6 +34,11 @@ import { ChannelAdapter, ChannelType, NormalizedResponse, ResponseAttachment } f
 import type { WorkflowCallbackFn } from '../loop/WorkflowTypes';
 import { createLogger } from '../shared/AppLogger';
 
+/** O trabalho acabou e não disse nada a quem esperava. Tipo próprio: é o único desfecho que a rota pode contar ao painel como está. */
+export class TrabalhoSemResposta extends Error {
+    constructor() { super('O trabalho terminou sem produzir resposta'); }
+}
+
 const log = createLogger('WebChannelAdapter');
 // Limite de sessões com entrega órfã acumulada — proteção contra crescimento sem fim caso
 // uma sessão nunca mais mande mensagem. Mesma ordem de grandeza do que uma instalação
@@ -231,7 +236,7 @@ export class WebChannelAdapter implements ChannelAdapter {
         this.lembrarTurno(requestId, p.chatId, true);
         this.relatosPorConversa.delete(p.chatId);
         if (p.attachments.length > 0) this.queueOrphaned(p.chatId, { text: '', format: 'plain', attachments: p.attachments });
-        p.reject(new Error('O trabalho terminou sem produzir resposta'));
+        p.reject(new TrabalhoSemResposta());
     }
 
     async send(response: NormalizedResponse, context: unknown): Promise<NormalizedResponse | void> {

@@ -203,6 +203,8 @@ entrega. A outra deve ler o histórico.
     sem prazo; o cliente também não deve pôr um. A cada 30 s de espera sai um espaço em branco antes do JSON, para a conexão
     não ser derrubada por ociosidade. Se o pedido não está mais aberto, `response` diz isso e nada é executado.
   - `400`: falta campo ou a decisão é inválida.
+  - `500 { success: false, code, error }`: o trabalho falhou. `code` é `erro_interno` ou `sem_resposta`, e `error` é um texto fixo;
+    o erro original fica só no log do servidor. Depois do primeiro sinal de vida o status já saiu como `200`: vale o `success`.
   - `503`: agente não inicializado.
   - `500 { success: false, error }`: falha. Se ela acontece depois do primeiro espaço em branco, o status já saiu como `200`:
     quem lê decide pelo `success` do corpo.

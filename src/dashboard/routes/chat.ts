@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import crypto from 'crypto';
 import { errorMessage } from '../../shared/errors';
+import { createLogger } from '../../shared/AppLogger';
+import { TrabalhoSemResposta } from '../../channels/WebChannelAdapter';
 import { DashboardContext } from './types';
 import type { ChannelAttachment, NormalizedMessage } from '../../channels/ChannelAdapter';
 import { MODALIDADE_FALA, mimeTypeForFile, serializeAttachment } from '../../channels/ChannelAdapter';
@@ -24,6 +26,17 @@ export { mimeTypeForFile, serializeAttachment };
  * público (`public/turn-client.js`) declara a mesma versão, e o S457 confere que as duas coincidem.
  */
 export const TURN_CONTRACT_VERSION = VERSAO_DO_CONTRATO;
+
+const log = createLogger('ChatRoutes');
+
+/**
+ * O que o painel recebe quando a decisão falha. O erro cru (caminho da máquina, SQL, pilha) vai só para o log. A ação pode já ter
+ * rodado quando a falha aconteceu, e o texto diz isso. `code` é o que a tela traduz.
+ */
+const FALHA_NA_DECISAO = {
+    sem_resposta: 'O trabalho terminou sem produzir resposta.',
+    erro_interno: 'Um erro interno interrompeu esta ação. Ela pode ter sido executada, inteira ou em parte: confira antes de repetir. O detalhe está no log do NewClaw.',
+} as const;
 
 const chatRateLimit = new Map<string, number[]>();
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -286,7 +299,9 @@ export function createChatRouter(ctx: DashboardContext): Router {
                 attachments: (response.attachments ?? []).map(serializeAttachment),
             });
         } catch (err) {
-            responder(500, { success: false, error: errorMessage(err) });
+            log.error('auth_decision_failed', err, undefined, { sessionId, txnId, decision });
+            const code = err instanceof TrabalhoSemResposta ? 'sem_resposta' : 'erro_interno';
+            responder(500, { success: false, code, error: FALHA_NA_DECISAO[code] });
         }
     });
 
