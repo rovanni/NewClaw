@@ -314,5 +314,8 @@ Rodada com modelo local (Qwen4-35B-A3B, app real em instância isolada, 25/12/20
   oculta credenciais, como o resto do pedido. "Vai haver pedido de aprovação?" é perguntado com os argumentos já resolvidos, os mesmos
   que o portão julga. E uma etapa com pedido aberto espera a pessoa em qualquer modo: no DEVELOPER, a que apagaria dado do usuário era
   dada como feita sem rodar.
+- **Senha que chega depois do vencimento (28/12/2026, S594).** A tarefa pedia uma senha, a espera vencia e a resposta seguia em claro:
+  a fala do assistente só conta para o cofre (ADR-019) por 30 minutos. Agora o cofre também lê a pergunta que a tarefa deixou em
+  aberto. Como ela pode ter dias, o valor com cara de senha não é guardado calado: o NewClaw pergunta antes, como no S586.
 - **Fora desta emenda.** Numa das rodadas, o juiz final respondeu fora do formato, o objetivo replanejou e pediu de novo a aprovação
   de uma ação que já tinha dado certo. Nada rodou sem aprovação, mas quem aprovasse publicaria duas vezes. Vale para qualquer objetivo.

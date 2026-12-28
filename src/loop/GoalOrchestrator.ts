@@ -898,6 +898,16 @@ export class GoalOrchestrator {
         return goal?.status === 'blocked' && goal.perguntaPendente && !goal.pendingTxnId ? goal : undefined;
     }
 
+    /**
+     * A pergunta que uma tarefa desta conversa fez e segue sem resposta, também depois de vencer a espera (ADR-057, emenda). O cofre
+     * precisa dela: a fala do assistente deixa de contar em 30 minutos, e a senha pedida pode chegar depois (S594).
+     */
+    perguntaEmAberto(channel: string, userId: string): string | undefined {
+        const sessionKey = composeSessionKey({ channel, userId });
+        const ativo = this.goalStore.getActiveBySession(sessionKey);
+        return (ativo ? this.goalAguardandoResposta(sessionKey) : this.objetivoParado(sessionKey))?.perguntaPendente ?? undefined;
+    }
+
     /** ADR-057, D6 e D7: o objetivo desta conversa que parou à espera da pessoa e ainda está no prazo de ser retomado. */
     private objetivoParado(sessionKey: string): Goal | undefined {
         const goal = this.goalStore.getRetomavelDaSessao(sessionKey);
