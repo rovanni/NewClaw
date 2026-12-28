@@ -61,7 +61,8 @@ async function main(): Promise<void> {
     const loop = fs.readFileSync(path.join(process.cwd(), 'src', 'loop', 'GoalExecutionLoop.ts'), 'utf-8');
     assert(/this\.goalStore\.expireStale\(id => this\.executionLoop\.estaExecutando\(id\)\)/.test(orq), 'GoalOrchestrator passa o registro de execução para a limpeza');
     assert(/this\.emExecucao\.add\(goal\.id\)/.test(loop) && /this\.emExecucao\.delete\(goal\.id\)/.test(loop), 'runLoop entra e sai do registro de execução');
-    assert(/expiresAt: Date\.now\(\) \+ GOAL_LIMITS\.MAX_GOAL_TTL_MS/.test(loop.slice(loop.indexOf('private async runLoop('), loop.indexOf('private async runLoopDoObjetivo('))),
+    assert(/this\.abrirEspera\(goal\.id\)/.test(loop.slice(loop.indexOf('private async runLoop('), loop.indexOf('private async runLoopDoObjetivo(')))
+        && /private abrirEspera\(goalId: string\): void \{\s*this\.goalStore\.update\(goalId, \{ expiresAt: Date\.now\(\) \+ GOAL_LIMITS\.MAX_GOAL_TTL_MS \}\)/.test(loop),
         'ao sair do laço sem terminar, a janela de espera recomeça agora');
     assert(!/prorrogarPorAviso|OBJETIVO-AVISO/.test(loop), 'nenhum vestígio do modo aviso no laço');
 

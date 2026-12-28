@@ -141,7 +141,7 @@ export class ResultadosDeFerramenta {
         // O identificador traz o dia: passado o prazo daquele dia, a limpeza já o apagou (ou apagará).
         const m = FORMATO_DO_ID.exec(id);
         const dias = diasDeUsoGuardados();
-        if (m && this.diasDeUsoCompletosDesde(`${m[1]}-${m[2]}-${m[3]}`) >= dias) return { situacao: 'vencido', guardadoEm: `${m[3]}/${m[2]}/${m[1]}`, dias };
+        if (m && this.passouDoPrazo(`${m[1]}-${m[2]}-${m[3]}`)) return { situacao: 'vencido', guardadoEm: `${m[3]}/${m[2]}/${m[1]}`, dias };
         return { situacao: 'desconhecido' };
     }
 
@@ -178,6 +178,11 @@ export class ResultadosDeFerramenta {
     /** Dias de uso já terminados (o de hoje ainda corre), contando o próprio `dia`. */
     private diasDeUsoCompletosDesde(dia: string): number {
         return (this.db.prepare('SELECT COUNT(*) AS n FROM dias_de_uso WHERE dia >= ? AND dia < ?').get(dia, dataLocal(this.agora())) as { n: number }).n;
+    }
+
+    /** O que ficou guardado naquele dia (`AAAA-MM-DD`) já completou os dias de uso? Vale também para retomar um objetivo (ADR-057, D7). */
+    passouDoPrazo(dia: string): boolean {
+        return this.diasDeUsoCompletosDesde(dia) >= diasDeUsoGuardados();
     }
 
     /**
@@ -258,6 +263,11 @@ export function resultadoGuardado(r: ReferenciaDoResultado | undefined, conversa
         log.warn(`[RESULTADOS] ${r.id} não pôde ser lido do banco: ${errorMessage(e)}`);
         return undefined;
     }
+}
+
+/** O resultado existiu e já foi (ou vai ser) apagado pelo prazo: é diferente de nunca ter sido guardado. */
+export function resultadoVencido(r: ReferenciaDoResultado | undefined, conversa?: string): boolean {
+    try { return !!r && doProcesso?.ler(r.id, conversa).situacao === 'vencido'; } catch { return false; }
 }
 
 /**

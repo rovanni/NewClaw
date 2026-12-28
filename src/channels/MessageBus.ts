@@ -149,7 +149,7 @@ export class MessageBus {
      * S586: por conversa, a mensagem de uma palavra só que pode ser a senha pedida, à espera do "sim" ou "não" da pessoa. Só em
      * memória, de propósito: até a resposta, o valor não vai ao log, ao banco nem ao modelo. Um reinício a descarta.
      */
-    private readonly palavrasEmDuvida = new Map<string, { msg: NormalizedMessage; contexto: ContextoDaEntrada }>();
+    private readonly palavrasEmDuvida = new Map<string, { msg: NormalizedMessage; seSim: ContextoDaEntrada; seNao: ContextoDaEntrada }>();
 
     constructor(agentLoop: AgentLoop, sessionManager: SessionManager) {
         this.agentLoop = agentLoop;
@@ -406,6 +406,23 @@ export class MessageBus {
         };
     }
 
+    /**
+     * Há dúvida se a mensagem traz uma senha? Então, o contexto que vale se a pessoa disser que sim. Dois casos: a palavra só de
+     * letras depois de uma fala sobre senha (S586), e o valor com cara de senha quando uma tarefa parada ainda espera a senha que
+     * pediu (S594). Nesse segundo, a pergunta pode ter dias e o assunto pode ser outro: guardar calado erraria tanto quanto deixar passar.
+     */
+    private contextoSeForSenha(msg: NormalizedMessage, contexto: ContextoDaEntrada): ContextoDaEntrada | undefined {
+        if (palavraPodeSerSenha(msg.text, contexto)) return contexto;
+        let pergunta: string | undefined;
+        try { pergunta = this.goalOrchestrator?.perguntaEmAberto?.(msg.channel, msg.userId); }
+        catch (e) { log.warn('pergunta_em_aberto_nao_lida', errorMessage(e), { channel: msg.channel, userId: msg.userId }); }
+        if (!pergunta || !msg.text) return undefined;
+        const daTarefa: ContextoDaEntrada = { ...contexto, ultimaFalaDoAssistente: pergunta };
+        const texto = mascararSegredos(msg.text);
+        const certos = detectarSegredos(texto, contexto);
+        return detectarSegredos(texto, daTarefa).some(v => !certos.includes(v)) ? daTarefa : undefined;
+    }
+
     /** Contexto do cofre (S460). Falha ao ler o histórico não impede a proteção — só a deixa sem esse contexto. */
     private ultimaFalaDoAssistente(msg: NormalizedMessage): string | null {
         try { return this.sessionManager.ultimaFalaDoAssistente({ channel: msg.channel, userId: msg.userId }); } catch { return null; }
@@ -460,9 +477,10 @@ export class MessageBus {
             log.info('palavra_em_duvida_resolvida', resposta ?? 'descartada', { channel: msg.channel, userId: msg.userId });
         }
         // O contexto é o de quando a palavra chegou: um "sim" depois da janela da fala anterior ainda responde àquela pergunta.
-        const contextoDoCofre: ContextoDaEntrada = { ...(resposta && emDuvida ? emDuvida.contexto : this.contextoDoCofre(msg)), palavraNaoESenha: reenviada || resposta === 'conversa' };
-        if (!resposta && !reenviada && adapter && palavraPodeSerSenha(msg.text, contextoDoCofre)) {
-            this.palavrasEmDuvida.set(queueId, { msg, contexto: contextoDoCofre });
+        const contextoDoCofre: ContextoDaEntrada = { ...(resposta && emDuvida ? (resposta === 'senha' ? emDuvida.seSim : emDuvida.seNao) : this.contextoDoCofre(msg)), palavraNaoESenha: reenviada || resposta === 'conversa' };
+        const seForSenha = resposta || reenviada ? undefined : this.contextoSeForSenha(msg, contextoDoCofre);
+        if (seForSenha && adapter) {
+            this.palavrasEmDuvida.set(queueId, { msg, seSim: seForSenha, seNao: contextoDoCofre });
             log.info('palavra_em_duvida', 'pode ser a senha pedida: perguntei à pessoa', { channel: msg.channel, userId: msg.userId });
             try {
                 await this.responder(adapter, msg, { text: perguntaSobreAPalavra(), format: 'plain' });

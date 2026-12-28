@@ -17,8 +17,8 @@
  * goal acabou de reiniciar — é IMPOSSÍVEL que ainda esteja em andamento.
  *
  * Fix: no boot, cada goal órfão (`GoalStore.getAllActive()`) é movido para `abandoned` via
- * `markAbandonReason()` + `setStatus()` — os dois métodos públicos que já existem, já usados pelo
- * mesmo padrão em `GoalOrchestrator.cancelActiveGoal()`. `abandoned` é alcançável a partir de
+ * `encerrarNaPartida()` (desde 25/12/2026; antes, `markAbandonReason()` + `setStatus()`, o
+ * mesmo padrão de `GoalOrchestrator.cancelActiveGoal()`). `abandoned` é alcançável a partir de
  * TODOS os 4 status não-terminais (`active`, `executing`, `blocked`, `replanning`).
  *
  * S291.1 — CASO POSITIVO: um goal órfão em cada um dos 4 status não-terminais é movido para
@@ -84,8 +84,7 @@ function baseGoalInput(status: GoalStatus, overrides: Record<string, unknown> = 
 function runBootRecovery(goalStore: GoalStore): { count: number; ids: string[] } {
     const orphaned = goalStore.getAllActive();
     for (const g of orphaned) {
-        goalStore.markAbandonReason(g.id, 'Goal interrompido: processo reiniciado (deploy ou queda) antes da conclusão.');
-        goalStore.setStatus(g.id, 'abandoned');
+        goalStore.encerrarNaPartida(g.id);
     }
     return { count: orphaned.length, ids: orphaned.map(g => g.id) };
 }
