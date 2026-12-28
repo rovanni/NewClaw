@@ -59,21 +59,21 @@ export interface VisionProfile {
     provider?: string;
 }
 
+/** Três iguais ("sim, sim, sim") é fala; de quatro em diante é o laço do Whisper (na produção, 26/12/2026: "[Música]" cinco vezes). */
+const MINIMO_DE_PALAVRAS_REPETIDAS = 4;
+
 /**
- * Detecta transcrições corrompidas pelo Whisper: palavras repetidas ou padrões
- * de alucinação típicos de áudio de baixo volume/qualidade.
- * Retorna true se a transcrição parece inválida e não deve ser processada.
+ * Detecta a transcrição em laço do Whisper (a mesma palavra repetida em música, silêncio ou ruído), que não é fala.
+ *
+ * Só a repetição, que é estrutura. Até 28/12/2026 toda frase de 3 a 5 palavras começada por "como", "quanto", "quando", "que",
+ * "onde" ou "quem" também era recusada: no log da produção, a regra descartou 11 áudios, nenhum em laço ("Como
+ * fazer uma gelatina?"). Se a frase faz sentido, quem decide é o agente, que tem a conversa e pode perguntar.
  */
-function isLikelyHallucination(text: string): boolean {
+export function isLikelyHallucination(text: string): boolean {
     const words = text.trim().toLowerCase().split(/[\s,.\-!?]+/).filter(Boolean);
-    if (words.length < 3) return false;
-    const uniqueWords = new Set(words);
-    // Mais de 60% das palavras são iguais → texto repetitivo (ex: "tente tente tente")
-    if (uniqueWords.size / words.length < 0.4) return true;
-    // Padrão clássico de alucinação Whisper em áudio curto: começa com pronome interrogativo
-    // seguido de poucas palavras sem sentido de resposta
-    if (words.length <= 5 && /^(quando|quanto|que|como|onde|por que|quem)$/.test(words[0])) return true;
-    return false;
+    if (words.length < MINIMO_DE_PALAVRAS_REPETIDAS) return false;
+    // Menos de 40% de palavras distintas → texto em laço
+    return new Set(words).size / words.length < 0.4;
 }
 
 /**
