@@ -1,4 +1,4 @@
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, GeminiChatResponse, ModelInfo, corpoJsonDaChamada } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, GeminiChatResponse, ModelInfo, corpoJsonDaChamada, historicoDeFerramentas } from './providerTypes';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { createLogger } from '../shared/AppLogger';
 import { guessCapabilities } from './modelCapabilityHeuristics';
@@ -21,7 +21,7 @@ export function converterParaGemini(messages: LLMMessage[]): { systemInstruction
     const sistema: Array<{ text: string }> = [];
     const contents: Array<{ role: 'user' | 'model'; parts: ParteGemini[] }> = [];
     const nomePorId = new Map<string, string>();
-    for (const m of messages) {
+    for (const m of historicoDeFerramentas(messages)) {
         if (m.role === 'system') { if (m.content) sistema.push({ text: m.content }); continue; }
         if (m.role === 'assistant') {
             const parts: ParteGemini[] = [];
@@ -34,10 +34,8 @@ export function converterParaGemini(messages: LLMMessage[]): { systemInstruction
             continue;
         }
         if (m.role === 'tool') {
-            const nome = nomePorId.get(m.tool_call_id || '');
-            // Sem a chamada correspondente no histórico, o Gemini não aceita `functionResponse` (exige o nome): vai como texto,
-            // declarado como resultado de ferramenta — nunca com um nome inventado.
-            if (!nome) { contents.push({ role: 'user', parts: [{ text: `[resultado de ferramenta]\n${m.content}` }] }); continue; }
+            // `functionResponse` exige o nome; `historicoDeFerramentas` garante a chamada antes do resultado (o órfão já virou texto).
+            const nome = nomePorId.get(m.tool_call_id || '') ?? '';
             const parte: ParteGemini = { functionResponse: { name: nome, response: { content: m.content } } };
             const ultima = contents[contents.length - 1];
             if (ultima?.role === 'user' && ultima.parts.every(p => 'functionResponse' in p)) ultima.parts.push(parte);

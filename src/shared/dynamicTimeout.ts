@@ -10,7 +10,7 @@
  * em vez de só aumentar os números fixos de novo — a mesma classe de bug reapareceria assim
  * que o contexto crescesse de novo.
  */
-import { LLMMessage } from '../core/ProviderFactory';
+import { caracteresDasMensagens, type LLMMessage } from '../core/providerTypes';
 
 const MIN_TIMEOUT = 45000;
 const MAX_TIMEOUT = 420000;
@@ -27,7 +27,7 @@ export interface DynamicTimeoutResult {
 }
 
 export function computeDynamicTimeout(messages: LLMMessage[]): DynamicTimeoutResult {
-    const totalChars = messages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
+    const totalChars = caracteresDasMensagens(messages);
     const approxTokens = Math.ceil(totalChars / 4);
     const scaleMs = Math.min(Math.max(0, approxTokens - TOKEN_THRESHOLD) * SCALE_PER_TOKEN, MAX_SCALE);
     const timeoutMs = Math.max(MIN_TIMEOUT, Math.min(BASE_TIMEOUT + scaleMs, MAX_TIMEOUT));

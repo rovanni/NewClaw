@@ -1,26 +1,10 @@
 import { normalizeFromRaw } from './ResponseAdapter';
-import { ehMensagemInterna, parseProtocolJson, type ParsedLLMResponse } from '../shared/protocolJson';
+import { ehMensagemInterna, parseLLMResponse, parseProtocolJson, sanitizeContent, type ParsedLLMResponse } from '../shared/protocolJson';
 import type { LLMResult } from '../core/ProviderFactory';
 import { stripHtmlTags } from '../shared/stripHtmlTags';
 
-export { parseProtocolJson };
+export { parseProtocolJson, parseLLMResponse, sanitizeContent };
 export type { ParsedLLMResponse };
-
-// Strip only real model artifacts: think/reasoning tags that leak into output.
-// Everything else is the LLM's responsibility — don't second-guess its formatting.
-export function sanitizeContent(content: string): string {
-    if (!content) return '';
-    return content
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
-        .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
-        .replace(/<\/?think>/gi, '')
-        .trim();
-}
-
-export function parseLLMResponse(content: string): ParsedLLMResponse | null {
-    if (!content) return null;
-    return parseProtocolJson(sanitizeContent(content));
-}
 
 export function extractFinalText(response: LLMResult, _atomicData: unknown): string {
     const normalized = normalizeFromRaw(response.content || '', parseLLMResponse);
