@@ -148,18 +148,18 @@ export class AuthorizationManager {
      * Sem txnId (fallback legado), usa "sim"/"cancelar" como antes.
      */
     formatRequest(toolName: string, args: Record<string, any>, txnId?: string): AuthRequest {
-        const { emoji, action, details, risk } = this.summarize(toolName, args);
+        const { emoji, action, details, risk, aviso } = this.summarize(toolName, args);
 
         const lines = [
             `${emoji} **${action}**`,
             '',
             ...details.map(d => `• ${d}`),
             '',
-            risk === 'irreversible'
+            aviso ?? (risk === 'irreversible'
                 ? '⚠️ _Depois de apagado, só volta restaurando um backup. Confirme apenas se tiver certeza._'
                 : risk === 'high'
                 ? '⚠️ _Esta ação pode modificar o sistema. Confirme apenas se esperava isso._'
-                : '_Confirme para autorizar. Se cancelar, esta ação não é feita._',
+                : '_Confirme para autorizar. Se cancelar, esta ação não é feita._'),
         ];
 
         const text = lines.join('\n');
@@ -178,10 +178,14 @@ export class AuthorizationManager {
     }
 
     private summarize(toolName: string, args: Record<string, any>): {
-        emoji: string; action: string; details: string[]; risk: 'low' | 'medium' | 'high' | 'irreversible';
+        emoji: string; action: string; details: string[]; risk: 'low' | 'medium' | 'high' | 'irreversible'; aviso?: string;
     } {
         // ADR-028: a tool que apaga dado do usuário descreve o que sairia — a mesma resposta que fez o portão perguntar.
         const confirmacao = ToolRegistry.confirmacaoDoDono(toolName, args);
+        if (confirmacao?.aviso) {
+            const argumentos = confirmacao.mostrarArgumentos ? argumentosInteiros(semSigilosos(toolName, args), 'command') : [];
+            return { emoji: '🔑', action: confirmacao.acao, details: [...confirmacao.detalhes.map(literalNoMarkdown), ...argumentos], risk: 'high', aviso: confirmacao.aviso };
+        }
         if (confirmacao) return { emoji: '🗑️', action: confirmacao.acao, details: confirmacao.detalhes.map(literalNoMarkdown), risk: 'irreversible' };
 
         switch (toolName) {

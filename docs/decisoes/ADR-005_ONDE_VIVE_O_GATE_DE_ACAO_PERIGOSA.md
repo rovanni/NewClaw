@@ -429,3 +429,27 @@ traz a referência em qualquer argumento de texto que não seja o conteúdo de `
 27/12/2026, nenhum plano levou a referência até o portão. Resolver antes dele é a garantia para o caso de esse filtro mudar.
 
 **Cobertura:** `S566`.
+
+## 14. Emenda de 28/12/2026 — a chave de um servidor só muda com a pessoa confirmando
+
+**Achado (uso real, 28/12/2026).** O `ssh` recusou uma conexão porque a chave do servidor não era a guardada
+(`REMOTE HOST IDENTIFICATION HAS CHANGED`). O agente rodou `ssh-keygen -R` e `ssh-keyscan … >> known_hosts`, e a chave nova
+passou a valer sem ninguém ser perguntado. Ela era legítima: o sistema do servidor tinha sido refeito. Num ataque, o agente teria
+gravado a chave de quem estava no meio do caminho, mandado a ele os comandos seguintes e acreditado nas respostas.
+
+**Decisão.** Mudar ou dispensar a conferência da chave de um servidor pede confirmação em **todos** os modos, pelo mesmo caminho
+do apagar dado (§7). O agente não tem como saber se a troca é legítima; a pessoa pode saber, ou conferir no próprio servidor.
+
+* `exec_command` e `ssh_exec` perguntam quando o comando cita o arquivo de chaves e não é só leitura, tira uma chave
+  (`ssh-keygen -R`), apaga a pasta `.ssh` ou usa uma opção que dispensa a conferência (`StrictHostKeyChecking=no`,
+  `UserKnownHostsFile`, `GlobalKnownHostsFile`, `HostKeyAlias`, `KnownHostsCommand`).
+* `write` e `edit` perguntam quando o destino é o arquivo de chaves.
+* O pedido diz o que muda, mostra o comando e avisa do risco. O cartão do painel mostra a ação junto do comando.
+* A recusa por chave trocada volta ao agente como fato: nada rodou, qual chave foi apresentada e de quem é a decisão.
+
+**O que não muda.** O primeiro contato com um servidor continua aceito (`accept-new`), e uma chave trocada continua recusada.
+
+**Limites declarados.** O portão lê o texto da chamada. Não alcança um script já gravado que faça a troca, nem um nome de arquivo
+montado em pedaços.
+
+**Cobertura:** `S598`.

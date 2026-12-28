@@ -6,13 +6,14 @@
  * Segurança: block self-editing + sandbox boundary.
  */
 
-import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
+import { ToolExecutor, ToolResult, ConfirmacaoDoDono } from '../loop/agentLoopTypes';
 import fs from 'fs';
 import path from 'path';
 import { resolvePath, selfEditError } from '../utils/crossPlatform';
 import { errorMessage } from '../shared/errors';
 import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { lerArquivoDeTexto } from '../shared/arquivoDeTexto';
+import { confirmacaoDaTrocaDeChave, ehArquivoDeChavesDeHost } from '../shared/confiancaDeHostSsh';
 import { createLogger } from '../shared/AppLogger';
 import { PLACEHOLDER_ARG_PATTERN as PATH_PLACEHOLDER_PATTERN } from '../shared/placeholderPatterns';
 import { padroesDeMoldePara } from '../shared/contentStubPatterns';
@@ -31,6 +32,11 @@ export class WriteTool implements ToolExecutor {
         },
         required: ['path', 'content']
     };
+
+    /** O arquivo com as chaves dos servidores conhecidos só muda com a pessoa confirmando (ADR-005 §14). */
+    confirmacaoDoDono(args: Record<string, unknown>): ConfirmacaoDoDono | null {
+        return ehArquivoDeChavesDeHost(args.path) ? confirmacaoDaTrocaDeChave('a máquina do NewClaw') : null;
+    }
 
     async execute(args: Record<string, any>): Promise<ToolResult> {
         const rawPath = args.path as string;
