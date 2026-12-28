@@ -51,7 +51,7 @@ import { errorMessage } from '../shared/errors';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import { ObserverValidator, ResponseCommit, EvidenceItem, GroundingState, GroundedClaim, type GroundingTraceContext } from './ObserverValidator';
 import { mascararSegredos, trechoSemCredenciais } from '../shared/segredos';
-import { comecoEFim, limiteComum } from '../shared/orcamentoDeTexto';
+import { comecoEFim, limiteComum, mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
 import type { WorkflowEngine } from './WorkflowEngine';
@@ -73,6 +73,10 @@ import { SOURCE_SCRIPT_EXTENSIONS, DELIVERABLE_EXTENSIONS } from './planning/inf
 export type { ToolResult, ToolExecutor, LoopMetrics, ChannelContext, AgentLoopConfig, ProcessedResult };
 
 const log = createLogger('Agentloop');
+
+/** O registro de execução para o juiz de ação afirmada: quanto de cada argumento e quanto dos retornos, somados. O corte é declarado e fica no meio: o fim traz o resultado. */
+const LIMITE_DO_ARGUMENTO_NO_REGISTRO = 600;
+const LIMITE_DOS_RETORNOS_NO_REGISTRO = 12_000;
 
 // ── Adaptive Step Budget ─────────────────────────────────────────────────────
 // Maps execution mode (from UnifiedIntentRouter) to a max-step ceiling.
@@ -1394,6 +1398,10 @@ export class AgentLoop {
      * distinguindo: iniciada, concluida, falhou, adiada e entrega_confirmada.
      * Pareamento estritamente FIFO por ferramenta e tratamento uniforme para as
      * ferramentas de entrega (send_audio, send_document, send_image, send_video).
+     *
+     * Cada chamada leva o que foi pedido (args) e o que a ferramenta devolveu. Só com nome e estado, o juiz não tinha como
+     * ligar a afirmação à execução: em 28/12/2026 um script rodou por `exec_command` e devolveu "novos: 1", mas o único
+     * texto à vista era o da tentativa anterior, que falhou, e a resposta certa foi trocada por "nada foi checado".
      */
     static montarRegistroDeExecucaoDoTurno(
         trace?: ExecutionTrace,
@@ -1403,26 +1411,25 @@ export class AgentLoop {
         const DELIVERY_TOOLS = ['send_audio', 'send_document', 'send_image', 'send_video'] as const;
         const DELIVERY_TOOL_SET = new Set<string>(DELIVERY_TOOLS);
         const steps = trace?.steps ?? [];
-        const entries: Array<{ tool: string; state: 'iniciada' | 'concluida' | 'falhou' | 'adiada' | 'entrega_confirmada'; detail?: string }> = [];
+        const entries: Array<{ tool: string; state: 'iniciada' | 'concluida' | 'falhou' | 'adiada' | 'entrega_confirmada'; args?: string; retorno?: string }> = [];
         const pendingCalls = new Map<string, number[]>();
 
         for (const step of steps) {
             if (step.type === 'tool_call') {
                 const tool = String((step.data as { tool?: string }).tool ?? '').trim();
                 if (!tool) continue;
-                const idx = entries.push({ tool, state: 'iniciada' }) - 1;
+                const args = descreverArgumentos((step.data as { input?: unknown }).input, LIMITE_DO_ARGUMENTO_NO_REGISTRO);
+                const idx = entries.push({ tool, state: 'iniciada', args }) - 1;
                 const queue = pendingCalls.get(tool);
                 if (queue) queue.push(idx);
                 else pendingCalls.set(tool, [idx]);
             } else if (step.type === 'tool_result') {
-                const d = step.data as { tool?: string; success?: boolean; output?: string; error?: string; deferred?: boolean };
+                const d = step.data as { tool?: string; success?: boolean; output?: string; error?: string; deferred?: boolean; exitCode?: number; deliveryFacts?: string[] };
                 const tool = String(d.tool ?? '').trim();
                 if (!tool) continue;
                 let state: 'concluida' | 'falhou' | 'adiada' | 'entrega_confirmada';
-                let detail: string | undefined;
                 if (d.success === false) {
                     state = 'falhou';
-                    detail = String(d.error ?? d.output ?? '').slice(0, 120);
                 } else if (d.deferred === true) {
                     state = 'adiada';
                 } else if (DELIVERY_TOOL_SET.has(tool)) {
@@ -1430,13 +1437,16 @@ export class AgentLoop {
                 } else {
                     state = 'concluida';
                 }
+                const retorno = (d.success === false
+                    ? String(d.error || d.output || '')
+                    : toolResultForModel({ success: true, output: String(d.output ?? ''), deliveryFacts: d.deliveryFacts, exitCode: d.exitCode })).trim() || undefined;
                 const queue = pendingCalls.get(tool);
                 const existingIdx = queue?.shift();
                 if (queue && queue.length === 0) pendingCalls.delete(tool);
                 if (existingIdx !== undefined) {
-                    entries[existingIdx] = { tool, state, detail };
+                    entries[existingIdx] = { ...entries[existingIdx], state, retorno };
                 } else {
-                    entries.push({ tool, state, detail });
+                    entries.push({ tool, state, retorno });
                 }
             }
         }
@@ -1450,9 +1460,11 @@ export class AgentLoop {
         }
 
         if (entries.length > 0) {
-            lines.push('Registro individual por chamada:');
+            const limite = limiteComum(entries.map(e => e.retorno?.length ?? 0), LIMITE_DOS_RETORNOS_NO_REGISTRO);
+            lines.push('Registro individual por chamada, na ordem em que rodaram:');
             entries.forEach((e, i) => {
-                lines.push(`  [${i + 1}] ferramenta=${e.tool} estado=${e.state}${e.detail ? ` detalhe="${e.detail}"` : ''}`);
+                lines.push(`  [${i + 1}] ferramenta=${e.tool} estado=${e.state}${e.args ? ` args=${e.args}` : ''}`);
+                if (e.retorno) lines.push(`      devolveu: ${mensagemNoLimite(e.retorno, limite)}`);
             });
         }
 
