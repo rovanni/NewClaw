@@ -390,7 +390,7 @@ export class ValidationEngine {
             if (resultado.status === 'success') {
                 saidaBruta = resultado.content;
                 const diagnosticoLeitura: { motivo?: string } = {};
-                lido = lerSaidaDoModelo(saidaBruta || '', (d.camposExtras ?? []).map(c => c.nome), diagnosticoLeitura, { exigeItens: d.agregacao === 'itens' });
+                lido = lerSaidaDoModelo(saidaBruta || '', (d.camposExtras ?? []).map(c => c.nome), diagnosticoLeitura, { exigeItens: d.agregacao === 'itens', exigeEstado: d.agregacao === 'modelo' });
                 this.perfil.registrar(chaveDoPerfil, modos[i], !!lido, ms, d.tipo);
                 log.info(`[VALIDACAO] tipo=${d.tipo} modelo=${chaveDoModelo} modo=${pedidoDoModo(modos[i])} ${lido ? 'veredito' : 'saída sem estrutura'} em ${ms} ms${lido || ultimo ? '' : ' — tentando o outro modo'}`);
                 if (lido) { modoDoVeredito = modos[i]; break; }
@@ -467,8 +467,8 @@ export class ValidationEngine {
                 if (!it.citacaoConfere && it.confere !== 'sem_evidencia') { it.confereDoModelo ??= it.confere; it.confere = 'sem_evidencia'; }
             }
         }
-        const estado = d.agregacao === 'itens' ? agregarPorItens(lido.itens) : (lido.estadoDoModelo ?? 'nao_avaliavel');
+        const estado = d.agregacao === 'itens' ? agregarPorItens(lido.itens) : lido.estadoDoModelo!;   // `exigeEstado`: sem ele a leitura já recusou
         const { estadoDoModelo: _ignorado, ...resto } = lido;
-        return concluir({ ...resto, estado, naoAvaliavelPorque: estado === 'nao_avaliavel' && d.agregacao === 'modelo' && !lido.estadoDoModelo ? 'o modelo não declarou o estado' : undefined }, 'veredito');
+        return concluir({ ...resto, estado }, 'veredito');
     }
 }

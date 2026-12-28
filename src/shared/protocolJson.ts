@@ -73,14 +73,14 @@ function normalizarAcao(obj: ParsedLLMResponse): ParsedLLMResponse {
     obj = semPlural;
     if (!('action' in obj)) return obj;
     const crua: unknown = obj.action;
-    const itens = Array.isArray(crua) ? crua : [crua];
+    const itens = (Array.isArray(crua) ? crua : [crua]).map(comTextoNoLugar);
     const ferramentas = itens.filter(ehFerramenta);
     const finais = itens.filter(ehRespostaFinal);
     const entendida = itens.length > 0 && ferramentas.length + finais.length === itens.length && (ferramentas.length > 0 || finais.length === 1);
     if (!Array.isArray(crua)) {
         // `content` sem `type` já valia como resposta final (normalizeResponse).
         const textoSemTipo = ehObjeto(crua) && !crua.type && typeof crua.content === 'string' && crua.content.trim() !== '';
-        return entendida || textoSemTipo ? obj : { ...obj, action: undefined };
+        return entendida ? { ...obj, action: itens[0] as AcaoDoProtocolo } : textoSemTipo ? obj : { ...obj, action: undefined };
     }
     if (!entendida) return { ...obj, action: undefined };
     return ferramentas.length > 0 ? { ...obj, action: ferramentas[0], actions: ferramentas } : { ...obj, action: finais[0] };
@@ -94,7 +94,15 @@ function ehFerramenta(v: unknown): v is AcaoDoProtocolo {
 }
 /** `actions` só é do protocolo se algum item for das nossas ações: `{"actions":[{"name":"x","type":"e-mail"}]}` pode ser a resposta. */
 function temAcaoNossa(v: unknown): boolean {
-    return Array.isArray(v) && v.some(i => ehFerramenta(i) || ehRespostaFinal(i));
+    return Array.isArray(v) && v.some(i => ehFerramenta(i) || ehRespostaFinal(comTextoNoLugar(i)));
+}
+/**
+ * A resposta final com o texto em `input.content`, a forma das ferramentas, em vez de `content`. O texto está inteiro e o lugar não
+ * muda o que ele é. Modelo local, 27/12/2026: era recusada, e o modelo repetia a mesma resposta certa de 5 a 9 vezes.
+ */
+function comTextoNoLugar(v: unknown): unknown {
+    if (ehRespostaFinal(v) || !ehObjeto(v) || v.type !== 'final_answer' || !ehObjeto(v.input) || typeof v.input.content !== 'string') return v;
+    return { ...v, content: v.input.content };
 }
 function ehRespostaFinal(v: unknown): v is AcaoDoProtocolo {
     return ehObjeto(v) && v.type === 'final_answer' && typeof v.content === 'string' && v.content.trim() !== '';
