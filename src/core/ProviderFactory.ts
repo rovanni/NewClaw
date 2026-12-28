@@ -6,7 +6,7 @@
 import { combinarSinais, sinalDoTurno, conversaDoTurno, passoDoTurno } from '../shared/turnCancellation';
 import { registrarModeloQueRespondeu, esquecerModeloQueRespondeu } from '../shared/contratoDoTurno';
 import { createLogger } from '../shared/AppLogger';
-import { errorMessage } from '../shared/errors';
+import { ErroParaOUsuario, errorMessage } from '../shared/errors';
 import { circuitRegistry } from './CircuitBreaker';
 import { getLocalRuntimeLifecycle } from './localRuntimeState';
 import { LLMMessage, LLMResponse, ToolDefinition, LLMResult, AttemptInfo, FallbackReason, ToolCall, ILLMProvider, ChatOptions, CustomProviderConfig, ChatFallbackOptions, LlmCallDiag, REASONING_INTENSIVE_TIMEOUT_FLOOR_MS, AttemptTelemetry, CallTelemetry, ehModeloDaNuvemDoOllama, mensagemSemModeloEscolhido, caracteresDasMensagens, caracteresQueCabem, DECISION_PROMPT_MAX_CHARS, FUNCOES_COM_NIVEL, chaveDoNivel, lerNivelEscolhido, type FuncaoComNivel, type PedidoDeRaciocinio } from './providerTypes';
@@ -475,7 +475,7 @@ export class ProviderFactory {
         if (this.providers.has(name)) {
             this.defaultProvider = name;
         } else {
-            throw new Error(`Provider "${name}" not available. Available: ${this.getAvailableProviders().join(', ')}`);
+            throw new ErroParaOUsuario(`Provider "${name}" not available. Available: ${this.getAvailableProviders().join(', ')}`);
         }
     }
 

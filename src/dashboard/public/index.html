@@ -1444,7 +1444,7 @@
         if (naTela(convId)) stopTurnPolling();
         liberarTela(convId);
         const authText = data.error
-          ? `⚠️ ${data.error}`
+          ? `⚠️ ${data.code === 'erro_interno' ? t('auth_erro_interno') : data.code === 'sem_resposta' ? t('auth_sem_resposta') : data.error}`
           : (data.response && data.response.trim() ? data.response : t('auth_done_no_output'));
         addMsg('bot', authText, mapServerAttachments(data.attachments), convId);
       } catch (err) {

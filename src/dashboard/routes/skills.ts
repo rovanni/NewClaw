@@ -1,9 +1,9 @@
 import { Router, Request, Response } from 'express';
 import path from 'path';
-import { errorMessage } from '../../shared/errors';
 import { DashboardContext } from './types';
 import { SkillLoader, pastasDaInstalacao, acrescentarValidacao, lerTabelaDePastas, gravarTabelaDePastas, NOME_DE_PASTA } from '../../skills/SkillLoader';
 import { rateLimit } from 'express-rate-limit';
+import { responderErro } from './respostaDeErro';
 
 /**
  * Limite das rotas de portabilidade (ADR-035), em cima do geral: elas leem todas as skills do disco e gravam SKILL.md.
@@ -42,7 +42,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
 
             res.json({ success: true, skills: entries });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -71,7 +71,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             }));
             res.json({ success: true, sistema: process.platform, skills, pastas: lerTabelaDePastas() });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -97,11 +97,11 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             try {
                 noBanco = (ctx.memoryManager?.getDatabase().prepare(`UPDATE auto_skills SET validada_em = ? WHERE name = ?`).run(validada, nome).changes ?? 0) > 0;
             } catch (e) {
-                return res.status(500).json({ success: false, error: `arquivo atualizado, mas o banco não: ${errorMessage(e)}` });
+                return responderErro(res, e, { antes: 'arquivo atualizado, mas o banco não:' });
             }
             res.json({ success: true, validadaEm: validada, noBanco });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -122,7 +122,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             gravarTabelaDePastas(limpa);
             res.json({ success: true, pastas: lerTabelaDePastas() });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -134,7 +134,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             const skills = ctx.memoryManager.getDashboardRepository().listAutoSkills();
             res.json({ success: true, skills });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -144,7 +144,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             const patterns = ctx.memoryManager.getDashboardRepository().listSkillPatterns();
             res.json({ success: true, patterns });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -164,7 +164,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
                 if (!ok) return res.status(404).json({ success: false, error: 'Skill not found or not in proposed state' });
                 return res.json({ success: true });
             } catch (err) {
-                return res.status(500).json({ error: errorMessage(err) });
+                return responderErro(res, err);
             }
         }
 
@@ -174,7 +174,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             if (!ok) return res.status(404).json({ success: false, error: 'Skill not found' });
             res.json({ success: true });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -187,7 +187,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
                 if (!ok) return res.status(404).json({ success: false, error: 'Skill not found' });
                 return res.json({ success: true });
             } catch (err) {
-                return res.status(500).json({ error: errorMessage(err) });
+                return responderErro(res, err);
             }
         }
 
@@ -197,7 +197,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             if (!ok) return res.status(404).json({ success: false, error: 'Skill not found' });
             res.json({ success: true });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -210,7 +210,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
                 if (!ok) return res.status(404).json({ success: false, error: 'Skill not found or not rejected/inactive' });
                 return res.json({ success: true });
             } catch (err) {
-                return res.status(500).json({ error: errorMessage(err) });
+                return responderErro(res, err);
             }
         }
 
@@ -220,7 +220,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             if (!ok) return res.status(404).json({ success: false, error: 'Skill not found or not rejected' });
             res.json({ success: true });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -233,7 +233,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
                 if (!ok) return res.status(404).json({ success: false, error: 'Skill not found or not active' });
                 return res.json({ success: true });
             } catch (err) {
-                return res.status(500).json({ error: errorMessage(err) });
+                return responderErro(res, err);
             }
         }
 
@@ -243,7 +243,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             if (!ok) return res.status(404).json({ success: false, error: 'Skill not found or not active' });
             res.json({ success: true });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -256,7 +256,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
                 if (!ok) return res.status(404).json({ success: false, error: 'Skill not found' });
                 return res.json({ success: true });
             } catch (err) {
-                return res.status(500).json({ error: errorMessage(err) });
+                return responderErro(res, err);
             }
         }
 
@@ -266,7 +266,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             if (!ok) return res.status(404).json({ success: false, error: 'Skill not found' });
             res.json({ success: true });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -278,7 +278,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             const result = await ctx.skillInstaller.install(req.body);
             res.json(result);
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -288,7 +288,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             const skills = ctx.skillInstaller.listInstalled();
             res.json({ success: true, skills });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -298,7 +298,7 @@ export function createSkillsRouter(ctx: DashboardContext): Router {
             const result = await ctx.skillInstaller.remove(String(req.params.name));
             res.json(result);
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 

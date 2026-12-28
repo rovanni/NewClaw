@@ -4,6 +4,7 @@
  * Usa o modelo que o usuário escolher (EMBED_MODEL) — nenhum por padrão.
  * Fallback automático para FTS5 se embeddings não disponíveis.
  */
+import { ErroParaOUsuario } from '../shared/errors';
 import { Database } from 'better-sqlite3';
 
 /**
@@ -204,7 +205,7 @@ export class EmbeddingService {
     /** O que o Ollama tem baixado, com as capacidades que ELE declara de cada modelo. Lança se o Ollama não responder. */
     private async modelosNoOllama(): Promise<ModeloNoOllama[]> {
         const res = await fetch(`${this.ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(PRAZO_DA_LISTA_MS) });
-        if (!res.ok) throw new Error(`o Ollama respondeu HTTP ${res.status}`);
+        if (!res.ok) throw new ErroParaOUsuario(`o Ollama respondeu HTTP ${res.status}`);
         const data = await res.json() as { models?: ModeloNoOllama[] };
         return data.models || [];
     }

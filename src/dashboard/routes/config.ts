@@ -9,6 +9,7 @@ import { isNativePickerPolicyAllowed } from '../../core/DirectoryPickerService';
 import { applyEnvUpdates } from '../../shared/envSerializer';
 import { VARIAVEL_DO_MODELO_NATIVO, type ModelosNativos } from '../../core/ProviderFactory';
 import { FUNCOES_COM_NIVEL, VARIAVEL_DO_NIVEL, chaveDoNivel } from '../../core/providerTypes';
+import { responderErro, textoParaATela } from './respostaDeErro';
 
 const log = createLogger('Dashboardserver');
 
@@ -224,8 +225,7 @@ export function createConfigRouter(ctx: DashboardContext): Router {
                 ctx.config.defaultProvider = defaultProvider;
                 log.info(`Provider switched to: ${defaultProvider}`);
             } catch (err) {
-                log.error(`Provider switch failed: ${errorMessage(err)}`);
-                return res.status(400).json({ success: false, error: errorMessage(err) });
+                return responderErro(res, err, { status: 400 });
             }
         }
 
@@ -338,8 +338,8 @@ export function createConfigRouter(ctx: DashboardContext): Router {
                 do { lote = await svc.embedMissing(50); feitos += lote; } while (lote > 0);
                 log.info(`[EMBEDDINGS] reindexação concluída: ${feitos} vetores com ${svc.getModel()} (${descartados} de outro modelo descartados; ${svc.pendentes()} sem vetor)`);
             } catch (e) {
-                ultimaFalha = errorMessage(e);
-                log.error(`[EMBEDDINGS] reindexação falhou: ${ultimaFalha}`);
+                ultimaFalha = textoParaATela(e);
+                log.error(`[EMBEDDINGS] reindexação falhou: ${errorMessage(e)}`);
             } finally { reindexando = false; }
         })();
         return { emAndamento: false, descartados, pendentes };
@@ -403,7 +403,7 @@ export function createConfigRouter(ctx: DashboardContext): Router {
             const history = mm.getDashboardRepository().getConfigHistory();
             res.json({ success: true, history });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
