@@ -21,7 +21,7 @@ const ARQUIVO_DE_LOG = path.join(PASTA, 'auditoria.log');
 process.env.LOG_FILE = ARQUIVO_DE_LOG;
 // O sinal de vida (30 s) sai logo, para a falha chegar depois dele.
 const setIntervalReal = global.setInterval;
-global.setInterval = ((fn: () => void, ms?: number, ...a: unknown[]) => setIntervalReal(fn, ms === 30_000 ? 20 : ms, ...a)) as typeof setInterval;
+global.setInterval = ((fn: (...a: unknown[]) => void, ms?: number, ...a: unknown[]) => setIntervalReal(fn, ms === 30_000 ? 20 : ms, ...a)) as typeof setInterval;
 
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
