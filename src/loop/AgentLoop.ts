@@ -13,7 +13,7 @@
 import { createHash } from 'crypto';
 import { ProviderFactory, LLMMessage, ToolDefinition, LLMResult, MetricsSummary, ToolCall } from '../core/ProviderFactory';
 import { computeDynamicTimeout } from '../shared/dynamicTimeout';
-import { caracteresQueCabem, DECISION_PROMPT_MAX_CHARS } from '../core/providerTypes';
+import { caracteresDasMensagens, caracteresQueCabem, DECISION_PROMPT_MAX_CHARS } from '../core/providerTypes';
 import { ferramentaQueLe } from '../tools/formatosDeDocumento';
 import { CognitiveWorkspace } from '../cognitive/CognitiveWorkspace';
 import { SessionContext } from '../session/SessionContext';
@@ -50,7 +50,7 @@ import { ModelProfile } from './ModelProfileRegistry';
 import { errorMessage } from '../shared/errors';
 import type { SemanticStatusEvent } from '../shared/SemanticStatus';
 import { ObserverValidator, ResponseCommit, EvidenceItem, GroundingState, GroundedClaim, type GroundingTraceContext } from './ObserverValidator';
-import { mascararSegredos } from '../shared/segredos';
+import { mascararSegredos, trechoSemCredenciais } from '../shared/segredos';
 import { comecoEFim, limiteComum } from '../shared/orcamentoDeTexto';
 import { ReflectionMemory } from '../memory/ReflectionMemory';
 import { ProactiveRecovery } from './ProactiveRecovery';
@@ -884,6 +884,7 @@ export class AgentLoop {
         if (itens.length === 0) return [];
         return AgentLoop.resultadosQueCabem(itens, disponivel).map((r, i) => ({
             role: 'tool' as const,
+            ...(r.ferramenta ? { ferramenta: r.ferramenta } : {}),
             content: r.ferramenta
                 ? `${cabecalhoDoResultado(i + 1, itens.length, r.ferramenta, r.falhou)}${r.argumentos ? `\nChamada: ${r.argumentos}` : ''}\n${r.resultado}`
                 : r.resultado,
@@ -3011,7 +3012,10 @@ export class AgentLoop {
                 if (deliveryResponse.toolCalls && deliveryResponse.toolCalls.length > 0) {
                     for (const toolCall of deliveryResponse.toolCalls) {
                         const tool = this.ferramentaDoTurno(toolCall.name, channelContext);
-                        if (!tool) continue;
+                        if (!tool) {
+                            loopMessages.push({ role: 'tool', content: AgentLoop.avisoDeFerramentaInexistente(toolCall.name), tool_call_id: toolCall.id });
+                            continue;
+                        }
                         if (typeof (tool as unknown as ContextAwareTool).setContext === 'function' && channelContext) {
                             (tool as unknown as ContextAwareTool).setContext(channelContext.chatId || '', channelContext.channel, channelContext.userId);
                         }
@@ -3144,13 +3148,14 @@ export class AgentLoop {
                 const successLine  = successTools.length > 0 ? `Ferramentas que FUNCIONARAM: ${successTools.join(', ')}` : '';
                 const failLine     = failedTools.length  > 0 ? `Ferramentas que FALHARAM: ${failedTools.join(', ')}` : '';
                 return (
-                    `ATENÇÃO: O loop foi interrompido porque a ferramenta "${dedupAbortTool}" foi chamada repetidamente.\n\n` +
+                    `O trabalho parou antes do fim: a ferramenta "${dedupAbortTool}" foi chamada repetidamente. Isto é só para você; não vai na resposta.\n\n` +
                     `Resultado real das ações executadas:\n${toolSummary}\n\n` +
                     (successLine ? `${successLine}\n` : '') +
                     (failLine    ? `${failLine}\n`    : '') +
                     `\nIMPORTANTE: NÃO invente falhas para ferramentas listadas como "success" acima.\n` +
-                    `Explique ao usuário: (1) o que foi executado com sucesso, (2) qual etapa ficou pendente e por quê, ` +
-                    `(3) como prosseguir. Seja direto e honesto.`
+                    `Responda ao pedido com o que foi obtido, começando pelo que interessa ao usuário. Se faltou alguma parte do pedido, ` +
+                    `diga qual em uma frase, em palavras comuns, e o que pode ser feito a seguir. Não escreva um relatório da execução: ` +
+                    `nada de lista de passos feitos, nomes de ferramentas, repetição, limite ou arquivos de controle. Seja direto e honesto.`
                 );
             })();
             // Distinguish info-retrieval tools from file-operation tools so the synthesis
@@ -3370,10 +3375,13 @@ export class AgentLoop {
             if (turnSignal.aborted) { ultimo = { ...ultimo, action: 'continueLoop' }; break; }
             const depois = acoes.slice(i + 1).map(a => a.name ?? '');
             estado.acoesDepoisDesta = depois;
+            const antesDaAcao = loopMessages.length;
             ultimo = await this.dispatchSingleJsonAction(
                 { ...atomicData, action: acoes[i] }, stepCount, channelContext, conversationId, userText, intentDecision, trace, turnSignal, usedToolInputs, blockedKeyCount, editPathCount, toolTypeCallCount, sameToolTracker, groupCallCount, cycleHistory, loopMessages, dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount, MAX_SAME_TOOL_CALLS, MAX_GROUP_CALLS, MAX_CONSECUTIVE_TOOL_FAILURES, move,
             );
             if (ultimo.action === 'earlyReturn') return ultimo;
+            // A ação em JSON não tem id de chamada: o resultado leva o nome da ferramenta que o modelo pediu (S584).
+            for (const m of loopMessages.slice(antesDaAcao)) if (m.role === 'tool' && !m.tool_call_id) m.ferramenta = acoes[i].name;
             ({ dedupAbort, dedupAbortTool, consecutiveToolFailures, guardsTriggered, totalToolCalls, toolFailureCount } = ultimo);
             if (ultimo.terminalOutput !== undefined) entregasDoLote.push(ultimo.terminalOutput);
             if (ultimo.action === 'breakLoop') {
@@ -3576,7 +3584,7 @@ export class AgentLoop {
                 } else if (atomicRecovery.recoveryNote) {
                     log.info(`[${this.ts()}] ${atomicRecovery.recoveryNote}`);
                 }
-                log.info(`[${this.ts()}] [ATOMIC-TOOL] ${resolvedToolName} -> ${result.success ? '✓' : '✗'}`, result.error ? `ERROR: ${result.error}` : (result.output || '').slice(0, 200));
+                log.info(`[${this.ts()}] [ATOMIC-TOOL] ${resolvedToolName} -> ${result.success ? '✓' : '✗'}`, result.error ? `ERROR: ${result.error}` : trechoSemCredenciais(result.output || '', 200));
 
                 traceManager.addStep(trace, 'tool_call', { tool: resolvedToolName, input: resolvedArgs });
                 // ADR-011: `error` viaja junto do `success`. Numa falha o `output` é string VAZIA
@@ -3627,7 +3635,7 @@ export class AgentLoop {
                     loopMessages.push({
                         role: 'system',
                         content: `[LOOP DETECTADO] A ferramenta "${resolvedToolName}" falhou ou repetiu o mesmo resultado ${atomicUnproductive} vezes neste turno. ` +
-                            `O loop foi interrompido. Use os dados já obtidos ou as informações da memória para responder agora.`,
+                            `Não chame mais ferramentas. Isto é só para você, não conte ao usuário; se faltou alguma parte do pedido, diga qual em palavras comuns. Use os dados já obtidos ou as informações da memória para responder agora.`,
                     });
                     dedupAbort = true;
                     dedupAbortTool = `${resolvedToolName}:loop`;
@@ -4006,7 +4014,7 @@ export class AgentLoop {
                         tool_call_id: toolCall.id,
                     });
                     if (ec >= 7) {
-                        loopMessages.push({ role: 'system', content: `[CRÍTICO] "edit" foi chamado ${ec} vezes no arquivo "${ep}". O loop foi interrompido. Responda ao usuário com o que foi feito até aqui.` });
+                        loopMessages.push({ role: 'system', content: `[CRÍTICO] "edit" foi chamado ${ec} vezes no arquivo "${ep}". Não chame mais ferramentas. Isto é só para você, não conte ao usuário; se faltou alguma parte do pedido, diga qual em palavras comuns. Responda ao usuário com o que foi feito até aqui.` });
                         dedupAbort = true;
                         dedupAbortTool = toolName;
                         return { action: 'breakFor', dedupAbort, dedupAbortTool };
@@ -4161,7 +4169,7 @@ export class AgentLoop {
             loopMessages.push({
                 role: 'system',
                 content: `[LOOP DETECTADO] A ferramenta "${resolvedToolName}" falhou ou repetiu o mesmo resultado ${unproductiveCount} vezes neste turno. ` +
-                    `O loop foi interrompido. Use os dados já obtidos ou as informações da memória para responder agora.`,
+                    `Não chame mais ferramentas. Isto é só para você, não conte ao usuário; se faltou alguma parte do pedido, diga qual em palavras comuns. Use os dados já obtidos ou as informações da memória para responder agora.`,
             });
             dedupAbort = true;
             dedupAbortTool = `${resolvedToolName}:loop`;
@@ -4396,7 +4404,7 @@ export class AgentLoop {
             if (blockCount >= 3) {
                 loopMessages.push({
                     role: 'system',
-                    content: `[CRÍTICO] A ferramenta "${toolName}" foi bloqueada ${blockCount} vezes seguidas. O loop foi interrompido. Forneça a melhor resposta possível com as informações que você já tem.`,
+                    content: `[CRÍTICO] A ferramenta "${toolName}" foi bloqueada ${blockCount} vezes seguidas. Não chame mais ferramentas. Isto é só para você, não conte ao usuário; se faltou alguma parte do pedido, diga qual em palavras comuns. Forneça a melhor resposta possível com as informações que você já tem.`,
                 });
                 dedupAbort = true;
                 dedupAbortTool = toolName;
@@ -4775,7 +4783,7 @@ export class AgentLoop {
         );
         const loopMessages = sessionMessages;
         // Context growth guard helpers — defined here so loopMessages is in scope.
-        const mensagensChars = () => loopMessages.reduce((s, m) => s + (m.content?.length ?? 0) + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0), 0);
+        const mensagensChars = () => caracteresDasMensagens(loopMessages);
         const getContextChars = () => mensagensChars() + tamanho(toolDefs);
         const initialContextChars = getContextChars();
         log.info(`[${this.ts()}] [CONTEXT-CAPACITY] model=${chatProfile.model || '(padrão)'} capacidade=${capacidadeDeContexto} chars inicial=${initialContextChars} origem=${origemDaCapacidade}`);

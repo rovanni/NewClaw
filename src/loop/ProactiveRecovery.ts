@@ -15,6 +15,7 @@ import { createLogger } from '../shared/AppLogger';
 import { semSigilosos } from '../shared/argumentosDaChamada';
 import { computeToolInputKey } from './planning/computeToolInputKey';
 import { ToolRegistry, validateToolArgs } from '../core/ToolRegistry';
+import { trechoSemCredenciais } from '../shared/segredos';
 import { permissionRegistry } from '../core/PermissionRegistry';
 import { CORE_TRANSIENT_PATTERNS, NETWORK_PATTERN, RATE_LIMIT_PATTERN, HTTP_429_PATTERN } from '../shared/transientErrorPatterns';
 
@@ -284,7 +285,7 @@ export class ProactiveRecovery {
         usedInputs.add(FALHOU + chaveEntrada);
 
         // A falha original é o fato que o planejador precisa para reformular: antes só aparecia a "recuperação" seguinte.
-        log.warn(`[RECOVERY] "${toolName}" falhou com os argumentos do planejador: ${(step1.result.error || step1.result.output || '(sem mensagem)').replace(/\s+/g, ' ').slice(0, 300)}`);
+        log.warn(`[RECOVERY] "${toolName}" falhou com os argumentos do planejador: ${trechoSemCredenciais(step1.result.error || step1.result.output || '(sem mensagem)', 300).replace(/\s+/g, ' ')}`);
 
         const config = RECOVERY[toolName];
 

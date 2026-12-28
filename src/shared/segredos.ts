@@ -184,10 +184,10 @@ export function mascararProfundo<T>(x: T, conhecidos: SegredoConhecido[] = segre
 export const CREDENCIAL_OCULTADA = '<CREDENCIAL_OCULTADA>';
 
 /** `Authorization: Bearer X`, em cabeçalho, JSON ou linha de comando. */
-const CABECALHO_DE_AUTORIZACAO = /\b((?:proxy-)?authorization["']?[ \t]{0,4}[:=][ \t]{0,4}["']?(?:(?:bearer|basic|digest|token|apikey)[ \t]{1,4})?)([^\s"',;]{8,})/gi;
+const CABECALHO_DE_AUTORIZACAO = /\b((?:proxy-)?authorization\\?["']?[ \t]{0,4}[:=][ \t]{0,4}\\?["']?(?:(?:bearer|basic|digest|token|apikey)[ \t]{1,4})?)([^\s"',;]{8,})/gi;
 const PORTADOR = /\b(bearer[ \t]{1,4})([A-Za-z0-9._~+/=-]{16,})/gi;
 /** `Cookie: a=b; c=d` e `Set-Cookie: a=b; Path=/`: a linha inteira depois do nome do cabeçalho. Sem `=` é prosa. */
-const CABECALHO_DE_COOKIE = /\b((?:set-)?cookie["']?[ \t]{0,4}:[ \t]{0,4}["']?)([^\s"'=;]{1,200}=[^\r\n"']+)/gi;
+const CABECALHO_DE_COOKIE = /\b((?:set-)?cookie\\?["']?[ \t]{0,4}:[ \t]{0,4}\\?["']?)([^\s"'=;]{1,200}=[^\r\n"']+)/gi;
 /** `usuario:senha@host` na autoridade de um endereço de qualquer esquema (http, postgres, ftp…). */
 const SENHA_NO_ENDERECO = /(:\/\/[^\s/:@"']{1,200}:)([^\s/@"']{1,200})(?=@)/g;
 /**
@@ -196,20 +196,28 @@ const SENHA_NO_ENDERECO = /(:\/\/[^\s/:@"']{1,200}:)([^\s/@"']{1,200})(?=@)/g;
  * depois do nome do programa: `mkdir -p pasta` e `-p8080` são comuns.
  */
 const SENHA_EM_ARGUMENTO = [
-    /((?<=\s)(?:-u|--user)[ \t=]{0,4}["'](?:<SEGREDO:\w{1,80}>|[^"'\n:<]{1,100}):)([^"'\n]{1,200})/g,
+    /((?<=\s)(?:-u|--user)[ \t=]{0,4}\\?["'](?:<SEGREDO:\w{1,80}>|[^"'\n:<]{1,100}):)([^"'\n]{1,200})/g,
     /((?<=\s)(?:-u|--user)[ \t=]{0,4}(?!\d+:\d+(?:\s|$))(?:<SEGREDO:\w{1,80}>|[^\s:"'<]{1,100}):)(?!\/\/)([^\s"']{1,200})/g,
-    /(\b(?:mysql|mariadb)(?:-?(?:dump|admin))?(?:\.exe)?[ \t](?:[^\n|;&]{0,500}?[ \t])?-p)("[^"\n]{1,200}"|'[^'\n]{1,200}'|[^\s"']{1,200})/g,
-    /(\b(?:sshpass(?:\.exe)?[ \t]{1,4}-p|redis-cli(?:\.exe)?[ \t](?:[^\n|;&]{0,500}?[ \t])?-a)[ \t]{0,4})("[^"\n]{1,200}"|'[^'\n]{1,200}'|[^\s"']{1,200})/g,
+    /(\b(?:mysql|mariadb)(?:-?(?:dump|admin))?(?:\.exe)?[ \t](?:[^\n|;&]{0,500}?[ \t])?-p)(\\"[^"\n]{1,200}"|"[^"\n]{1,200}"|'[^'\n]{1,200}'|[^\s"']{1,200})/g,
+    /(\b(?:sshpass(?:\.exe)?[ \t]{1,4}-p|redis-cli(?:\.exe)?[ \t](?:[^\n|;&]{0,500}?[ \t])?-a)[ \t]{0,4})(\\"[^"\n]{1,200}"|"[^"\n]{1,200}"|'[^'\n]{1,200}'|[^\s"']{1,200})/g,
 ];
 /**
  * `DB_PASSWORD=x`, `"api_key": "x"`: o rótulo colado a outras palavras ou entre aspas, que `VALOR_ROTULADO` não alcança. Sem o
- * `<` antes do campo: `<SEGREDO:nome>` tem esse formato, e o marcador do cofre seria trocado.
+ * `<` antes do campo: `<SEGREDO:nome>` tem esse formato, e o marcador do cofre seria trocado. Entre aspas, o valor vai até a aspa
+ * que fecha: `;` e `,` fazem parte dele. O nome sensível é exigido já na busca: em `{"command":"DB_PASSWORD=x"}`, o campo `command`
+ * levaria a senha como valor dele, e ela não seria mais examinada.
  */
-const CAMPO_E_VALOR = /(?<![A-Za-z0-9_.<-])([A-Za-z0-9_.-]{1,80})(["']?[ \t]{0,4}[:=][ \t]{0,4}["']?)([^\s"',;]{6,512})/g;
+const CAMPO_E_VALOR = new RegExp(`${/(?<![A-Za-z0-9_.<-])/.source}(?=[A-Za-z0-9_.-]{0,80}?${NOME_SENSIVEL.source.replace(/\((?!\?)/g, '(?:')})${/([A-Za-z0-9_.-]{1,80})(\\?["']?[ \t]{0,4}[:=][ \t]{0,4}\\?["']?)((?<=")[^\s"]{6,512}(?=")|(?<=')[^\s']{6,512}(?=')|[^\s"',;]{6,512})/.source}`, 'gi');
 /** `<password>x</password>`: o mesmo em XML. */
 const CAMPO_EM_XML = /(?<=<)([A-Za-z0-9_.-]{1,80})(>)([^\s<]{6,512})(?=<)/g;
-/** `author` contém "auth", e um número depois de "tokens" é uma contagem, não um acesso. */
-const CAMPO_SEM_CREDENCIAL = /author|tokens$/i;
+/** Num texto em JSON a aspa vem como `\"`: a barra antes dela não é parte da senha, e sem ela o JSON deixa de ser válido. */
+function semBarrasNoFim(v: string): string {
+    let fim = v.length;
+    while (fim > 1 && v[fim - 1] === '\\') fim--;
+    return v.slice(0, fim);
+}
+/** `author` contém "auth", e um número depois de "tokens" é uma contagem, não um acesso; `primeiro_token_ms` é um tempo. */
+const CAMPO_SEM_CREDENCIAL = /author|tokens$|_ms$/i;
 /** Código que busca a credencial em outro lugar (`process.env.X`, `getToken()`): o valor não está no texto. */
 const REFERENCIA_NO_CODIGO = /^(?:process\.env|os\.environ|import\.meta\.env)\b|^[A-Za-z_$][\w$.]{0,80}\(\)/;
 
@@ -256,10 +264,13 @@ export function ocultarCredenciais(texto: string): { texto: string; ocultadas: n
     }
     for (const f of TOKEN_EM_LINK) r = r.replace(f, (m: string, v: string) => trocarValor(m.slice(0, m.length - v.length), v));
     for (const f of [CABECALHO_DE_AUTORIZACAO, PORTADOR, CABECALHO_DE_COOKIE, SENHA_NO_ENDERECO, ...SENHA_EM_ARGUMENTO]) {
-        r = r.replace(f, (_m, antes: string, v: string) => trocarValor(antes, v));
+        r = r.replace(f, (_m, antes: string, bruto: string) => {
+            const v = semBarrasNoFim(bruto);
+            return trocarValor(antes, v) + bruto.slice(v.length);
+        });
     }
     for (const f of [CAMPO_E_VALOR, CAMPO_EM_XML]) r = r.replace(f, (m, campo: string, sinal: string, bruto: string) => {
-        const v = semPontuacaoNoFim(bruto);
+        const v = semBarrasNoFim(semPontuacaoNoFim(bruto));
         return NOME_SENSIVEL.test(campo) && !CAMPO_SEM_CREDENCIAL.test(campo) && !NAO_E_VALOR_SECRETO.test(campo) && ehCredencial(bruto, v)
             ? campo + sinal + ocultar() + bruto.slice(v.length) : m;
     });
@@ -272,6 +283,15 @@ export function ocultarCredenciais(texto: string): { texto: string; ocultadas: n
     const antesDaSenhaDeApp = r;
     r = r.replace(SENHA_DE_APP, (m, i: number) => (PALAVRA_DE_CREDENCIAL.test(vizinhancaNaLinha(antesDaSenhaDeApp, i)) ? ocultar() : m));
     return { texto: r, ocultadas };
+}
+
+/**
+ * O começo de um texto para um registro (log, recibo), sem credencial. A limpeza vem antes do corte: um valor pela metade não
+ * seria reconhecido.
+ */
+export function trechoSemCredenciais(texto: string, limite: number): string {
+    const limpo = ocultarCredenciais(mascararSegredos(texto)).texto;
+    return limpo.length > limite ? `${limpo.slice(0, limite)}…` : limpo;
 }
 
 /**
@@ -318,7 +338,44 @@ function semAspasNasPontas(v: string): string {
  * O que veio antes na conversa e muda o sentido da mensagem: a última fala do assistente. Fato estrutural da conversa, sem
  * LLM — perguntar ao modelo "isto é uma senha?" já seria o vazamento.
  */
-export interface ContextoDaEntrada { ultimaFalaDoAssistente?: string | null }
+export interface ContextoDaEntrada {
+    ultimaFalaDoAssistente?: string | null;
+    /** Quem conhece os comandos e as respostas a um pedido de aprovação diz se o texto inteiro é um deles, e não uma senha (S582). */
+    ehComandoOuResposta?: (texto: string) => boolean;
+    /** A palavra sozinha, só de letras, não é senha: a pessoa disse que não (S586), ou o sistema reenvia o que já foi gravado. */
+    palavraNaoESenha?: boolean;
+}
+
+/** A última fala do assistente trata de uma credencial, e não de desfazer um engano do cofre. */
+function falaDeCredencial(fala: string | null | undefined): boolean {
+    return !!fala && !INSTRUCAO_DE_DESFAZER_COFRE.test(fala) && CREDENCIAL_PEDIDA.test(fala);
+}
+
+/** O texto inteiro como um valor só, sem as aspas e a pontuação em volta. */
+function valorSozinho(texto: string): string {
+    return semAspasNasPontas(semPontuacaoNoFim(texto.trim()));
+}
+
+const SO_LETRAS = /^\p{L}+$/u;
+
+/**
+ * "Obrigada" e "Flamengo" têm o mesmo formato: uma é conversa, a outra pode ser a senha que o assistente acabou de pedir. O
+ * texto não decide, e perguntar a um modelo já seria mostrar a senha a ele: quem responde é a pessoa (S586). Com número ou
+ * símbolo não há dúvida, e o valor vai direto ao cofre.
+ */
+export function palavraPodeSerSenha(texto: string, contexto: ContextoDaEntrada): boolean {
+    const sozinho = valorSozinho(texto);
+    return falaDeCredencial(contexto.ultimaFalaDoAssistente) && SO_LETRAS.test(sozinho) && temCaraDeSenha(sozinho)
+        && !contexto.ehComandoOuResposta?.(sozinho);
+}
+
+/** A resposta a "isso é uma senha?". Só a mensagem inteira conta; `undefined` = a pessoa escreveu outra coisa. */
+export function respostaSobreAPalavra(texto: string): 'senha' | 'conversa' | undefined {
+    const t = valorSozinho(texto).toLowerCase().replace(/\s+/g, ' ');
+    if (/^(?:sim|s|é|é sim|sim,? é|yes|y|sí|si)$/.test(t)) return 'senha';
+    if (/^(?:não|nao|n|não é|nao é|no|no es|não,? obrigad[oa]|no,? gracias|no,? thanks)$/.test(t)) return 'conversa';
+    return undefined;
+}
 
 /**
  * Valores com cara de credencial num texto de entrada (sem decidir nada além disso).
@@ -334,10 +391,7 @@ export function detectarSegredos(texto: string, contexto: ContextoDaEntrada = {}
         for (const m of texto.match(g) ?? []) achados.add(m);
     }
     for (const f of TOKEN_EM_LINK) for (const m of texto.matchAll(f)) achados.add(m[1]);
-    const falaAnterior = contexto.ultimaFalaDoAssistente;
-    const pedidaAgora = !!falaAnterior
-        && !INSTRUCAO_DE_DESFAZER_COFRE.test(falaAnterior)
-        && CREDENCIAL_PEDIDA.test(falaAnterior);
+    const pedidaAgora = falaDeCredencial(contexto.ultimaFalaDoAssistente);
     if (PALAVRA_DE_CREDENCIAL.test(texto) || pedidaAgora) {
         if (PALAVRA_DE_CREDENCIAL.test(texto)) for (const m of texto.match(SENHA_DE_APP) ?? []) achados.add(m);
         for (const re of [VALOR_ROTULADO, VALOR_COLADO_NO_ROTULO]) {
@@ -354,9 +408,10 @@ export function detectarSegredos(texto: string, contexto: ContextoDaEntrada = {}
         }
         // Só a resposta INTEIRA: a senha de app no meio de uma frase sem palavra de credencial continua ambígua ("esta casa fica
         // logo ali" tem o mesmo formato).
-        const sozinho = semAspasNasPontas(semPontuacaoNoFim(texto.trim()));
+        const sozinho = valorSozinho(texto);
+        const ehConversa = contexto.ehComandoOuResposta?.(sozinho) || (contexto.palavraNaoESenha && SO_LETRAS.test(sozinho));
         const ehSenhaDeApp = /^(?:[a-z]{4} ){3}[a-z]{4}$/.test(sozinho);
-        if (ehSenhaDeApp || (!/\s/.test(sozinho) && !/<SEGREDO:/.test(sozinho) && temCaraDeSenha(sozinho))) achados.add(sozinho);
+        if (ehSenhaDeApp || (!ehConversa && !/\s/.test(sozinho) && !/<SEGREDO:/.test(sozinho) && temCaraDeSenha(sozinho))) achados.add(sozinho);
     }
     return [...achados].sort((a, b) => b.length - a.length);
 }
@@ -454,6 +509,26 @@ const AVISO_FALHA: Record<string, (motivo: string) => string> = {
     'en-US': (m) => `🔐 I found something that looks like a password and removed it from the message, but could not store it in the vault (${m}). Try /segredo <name> <value>.`,
     'es-ES': (m) => `🔐 Encontré algo que parece una contraseña y lo quité del mensaje, pero no pude guardarlo en la bóveda (${m}). Prueba /segredo <nombre> <valor>.`,
 };
+
+const PERGUNTA_DA_PALAVRA: Record<string, string> = {
+    'pt-BR': '🔐 Isso que você mandou é uma senha? Responda sim ou não.\nSe for, guardo no cofre. Se não for, sigo a conversa normalmente.',
+    'en-US': '🔐 Is what you just sent a password? Answer yes or no.\nIf it is, I will store it in the vault. If not, I will carry on with the conversation.',
+    'es-ES': '🔐 ¿Lo que enviaste es una contraseña? Responde sí o no.\nSi lo es, la guardo en la bóveda. Si no, sigo con la conversación.',
+};
+
+const PALAVRA_DESCARTADA: Record<string, string> = {
+    'pt-BR': '🔐 Não usei nem guardei a palavra que você mandou antes, porque não sei se era uma senha. Se precisar dela, mande de novo.',
+    'en-US': '🔐 I neither used nor stored the word you sent before, because I do not know whether it was a password. Send it again if you need it.',
+    'es-ES': '🔐 No usé ni guardé la palabra que enviaste antes, porque no sé si era una contraseña. Si la necesitas, envíala de nuevo.',
+};
+
+export function perguntaSobreAPalavra(idioma: string = process.env.APP_LANG || 'pt-BR'): string {
+    return PERGUNTA_DA_PALAVRA[idioma] ?? PERGUNTA_DA_PALAVRA['pt-BR'];
+}
+
+export function avisoDePalavraDescartada(idioma: string = process.env.APP_LANG || 'pt-BR'): string {
+    return PALAVRA_DESCARTADA[idioma] ?? PALAVRA_DESCARTADA['pt-BR'];
+}
 
 export function avisoDeFalhaNoCofre(motivo: string, idioma: string = process.env.APP_LANG || 'pt-BR'): string {
     return (AVISO_FALHA[idioma] ?? AVISO_FALHA['pt-BR'])(motivo);

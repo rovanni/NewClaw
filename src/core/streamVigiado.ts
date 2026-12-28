@@ -14,7 +14,7 @@
  * leitor (`consumirStreamSSE`).
  */
 import { Agent } from 'undici';
-import { silencioDoModeloMs, TELEMETRY_SAMPLE_MS, type AttemptTelemetry, type LLMMessage, type RawApiChunk } from './providerTypes';
+import { caracteresDasMensagens, silencioDoModeloMs, TELEMETRY_SAMPLE_MS, type AttemptTelemetry, type LLMMessage, type RawApiChunk } from './providerTypes';
 import { medidorDoProcesso, CHARS_POR_TOKEN_PTBR, FOLGA } from './medidorDeTrabalho';
 
 interface LogDoVigia {
@@ -42,7 +42,7 @@ export const TRANSPORTE_SEM_PRAZO_PROPRIO = new Agent({ headersTimeout: 0, bodyT
  * e a mais lenta não corta quem trabalha).
  */
 export function prazoDoPrimeiroPedaco(messages: LLMMessage[], modelo: string): { ms: number; tokensDeEntrada: number; origem: string } {
-    const chars = messages.reduce((soma, m) => soma + (m.content?.length || 0), 0);
+    const chars = caracteresDasMensagens(messages);
     // Uma conversão só de caracteres em tokens (a do medidor, medida em pt-BR) para a base e para o prazo medido.
     const tokensDeEntrada = Math.ceil(chars / CHARS_POR_TOKEN_PTBR);
     const base = Math.max(150_000, Math.min(300_000, Math.ceil(tokensDeEntrada / 30) * 1000));

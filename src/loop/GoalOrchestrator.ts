@@ -46,7 +46,7 @@ import { MODALIDADE_FALA, pedidoFalado } from '../channels/ChannelAdapter';
 import type { SessionManager } from '../session/SessionManager';
 import { composeSessionKey, parseSessionKey } from '../session/SessionKeyFactory';
 import type { WorkflowEngine } from './WorkflowEngine';
-import { falhaDaAcaoAprovada, MENSAGEM_ACAO_APROVADA_RODANDO, MENSAGEM_PEDIDO_FECHADO, MENSAGEM_TAREFA_CANCELADA, mensagemDaAcaoCancelada, soRespondeAoPedido, type AcaoAprovada, type AuthDecision, type WorkflowStepResult } from './WorkflowTypes';
+import { decisaoEscrita, falhaDaAcaoAprovada, MENSAGEM_ACAO_APROVADA_RODANDO, MENSAGEM_PEDIDO_FECHADO, MENSAGEM_TAREFA_CANCELADA, mensagemDaAcaoCancelada, soRespondeAoPedido, type AcaoAprovada, type AuthDecision, type WorkflowStepResult } from './WorkflowTypes';
 
 const log = createLogger('GoalOrchestrator');
 
@@ -112,7 +112,7 @@ export class GoalOrchestrator {
 
     constructor(
         private readonly agentLoop: AgentLoop,
-        providerFactory: ProviderFactory,
+        private readonly providerFactory: ProviderFactory,
         goalStore: GoalStore,
         private readonly memory: MemoryManager,
     ) {
@@ -281,25 +281,6 @@ export class GoalOrchestrator {
         return vivas.length > 0;
     }
 
-    /** Aprovação ou recusa curta escrita no lugar do botão; `undefined` = a mensagem é outra coisa. */
-    private decisaoEscrita(message: string): 'approved' | 'rejected' | undefined {
-        const userText = message.trim();
-        // "(?!\w)" no lugar do "\b" final: achado em auditoria (07/07/2026) — "tá" (confirmação
-        // informal muito comum em pt-BR: "tá", "tá!", "tá bom") termina em "á" (acentuado); "\b"
-        // no JS (sem flag "u") nunca fecha depois de acento seguido de espaço/pontuação/fim de
-        // string, então "tá"/"tá!" sozinhos NUNCA eram reconhecidos como aprovação — o goal
-        // ficava travado em 'blocked' esperando uma confirmação mais "clara" que já tinha sido
-        // dada. Mesma classe de bug já corrigida em GoalExtractor.ts/AgentLoop.ts/
-        // memory_write.ts nesta sessão.
-        const isShortApproval = userText.length < 80 &&
-            /^(sim|pode|pode\s+fazer|ok|fa[cç]a|faz|confirmo|aprovado|autorizo|pode\s+ir|pode\s+executar|yes|go|proceed|confirm|tá|ta\s+bom|beleza|claro|certo|execute|executar|confirmar)(?!\w)/i
-                .test(userText);
-        const isShortRejection = userText.length < 80 &&
-            /^(não|nao|no\b|cancela|cancelar|para|stop|recusa|aborta|abortar|negativo)(?!\w)/i
-                .test(userText);
-        return isShortApproval ? 'approved' : isShortRejection ? 'rejected' : undefined;
-    }
-
     /** Entrega ao AgentLoop — a menos que o turno já tenha sido cancelado (o cancelamento nunca se perde entre as fases). */
     private async entregarAoAgente(
         signal: AbortSignal, conversationId: string, message: string, userId: string, context?: ChannelContext,
@@ -359,7 +340,7 @@ export class GoalOrchestrator {
 
         // O prazo venceu agora, com esta mensagem: o "sim" era para o pedido que acabou de sair, não um pedido novo. Se a tarefa
         // pode continuar, quem lê o "sim" é o classificador: retomar pede uma aprovação nova, nunca usa a antiga.
-        const decisaoTardia = esperavaAprovacao && !activeGoal ? this.decisaoEscrita(message) : undefined;
+        const decisaoTardia = esperavaAprovacao && !activeGoal ? decisaoEscrita(message) : undefined;
         if (decisaoTardia && soRespondeAoPedido(message) && !(parado && decisaoTardia === 'approved')) {
             log.info(`[GoalOrchestrator] [AUTH-DETECTED] txn=${esperavaAprovacao} vencido — pedido não está mais aberto`);
             return MENSAGEM_PEDIDO_FECHADO;
@@ -368,7 +349,7 @@ export class GoalOrchestrator {
         if (activeGoal?.status === 'blocked' && activeGoal.pendingTxnId) {
             log.info(`[GoalOrchestrator] goal=${activeGoal.id} blocked waiting auth txn=${activeGoal.pendingTxnId}`);
 
-            const decision = this.decisaoEscrita(message);
+            const decision = decisaoEscrita(message);
             if (decision) {
                 const txnId = activeGoal.pendingTxnId;
                 log.info(`[GoalOrchestrator] [AUTH-DETECTED] goal=${activeGoal.id} txn=${txnId} decision=${decision} source=text channel=${context?.channel ?? 'unknown'}`);
@@ -576,8 +557,11 @@ export class GoalOrchestrator {
             pedidoCompleto = decisao.pedidoCompleto;
             if (decisao.acao === 'perguntar') {
                 log.info(`[SUFICIENCIA] faltando=[${decisao.faltando.join(' | ')}] — pergunta ao usuário; pedido guardado para session=${sessionKey}`);
-                // Escrita pelo modelo no idioma do pedido; sem ela, os dados que faltam (o Core não emite texto de UI).
-                return this.guardarEsclarecimento(sessionKey, message, decisao.pergunta ?? decisao.faltando.join('? ') + '?');
+                // Escrita pelo modelo no idioma do pedido. O juiz às vezes deixa o campo vazio, e o nome interno do dado virava a
+                // pergunta ("Recorte geográfico dos estaduais (PR/SC/SP)?", produção 28/12/2026): aí outra chamada a escreve.
+                const pergunta = decisao.pergunta?.trim() || await this.escreverPergunta(message, decisao.faltando, signal);
+                if (signal.aborted) return MENSAGEM_PEDIDO_INTERROMPIDO;
+                return this.guardarEsclarecimento(sessionKey, message, pergunta);
             }
         }
 
@@ -993,6 +977,26 @@ export class GoalOrchestrator {
     private guardarEsclarecimento(sessionKey: string, originalMessage: string, pergunta: string): string {
         this.pendingClarifications.set(sessionKey, { originalMessage, timestamp: Date.now(), pergunta });
         return pergunta;
+    }
+
+    /**
+     * A pergunta ao usuário quando o juiz disse o que falta e não a escreveu. Sem modelo que responda, os dados que faltam (o
+     * Core não tem texto de interface em idioma fixo).
+     */
+    private async escreverPergunta(pedido: string, faltando: string[], signal?: AbortSignal): Promise<string> {
+        const semModelo = `${faltando.join('? ')}?`;
+        try {
+            const r = await this.providerFactory.chatWithFallback([{
+                role: 'user',
+                content: `O usuário fez o pedido abaixo e faltam dados que só ele sabe. Escreva a pergunta que pede exatamente esses dados: curta, cordial, em palavras comuns e no MESMO IDIOMA do pedido. Um valor entre parênteses ao lado do dado é uma suposição: ofereça-o como opção, não o afirme. Responda só com a pergunta.\n\nPEDIDO: ${pedido}\n\nDADOS QUE FALTAM:\n${faltando.map(f => `- ${f}`).join('\n')}`,
+            }], undefined, undefined, 30_000, signal, undefined, { diag: { component: 'GoalOrchestrator', phase: 'pergunta-ao-usuario' } });
+            const texto = r.status === 'success' ? r.content?.trim() : '';
+            if (texto) return texto;
+            log.warn(`[SUFICIENCIA] a pergunta não foi escrita (status=${r.status}) — vão os dados que faltam`);
+        } catch (err) {
+            log.warn(`[SUFICIENCIA] a pergunta não foi escrita — vão os dados que faltam: ${String(err).slice(0, 160)}`);
+        }
+        return semModelo;
     }
 
     private async verificarSuficiencia(

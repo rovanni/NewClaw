@@ -192,6 +192,8 @@ export const descritorConclusaoDoObjetivo: DescritorDeValidacao<DecisaoDeConclus
         'Se o plano declarou um contrato de resposta ou havia entrega prevista, ele foi cumprido (ou a mudança foi explicada ao usuário)?',
         'Interpretação de saídas: comandos de edição in-place (sed -i, python3 -c com open().write() etc.) produzem saída VAZIA quando bem-sucedidos — saída vazia sem mensagem de erro é sucesso; uma leitura posterior que mostra o conteúdo modificado confirma a edição. Se o conteúdo real do arquivo está disponível, é ELE a fonte primária de verdade.',
         'Se há artefatos já entregues listados, o resumo deve mencioná-los (nome do arquivo) como o resultado entregue — não descreva só os passos do ciclo atual como se fossem o objetivo. Se o progresso por componente mostra 70% ou mais concluído, trate a entrega parcial como aprovada, com o resumo dizendo o que ficou pendente.',
+        // S587: um corte de vídeo que gravou arquivo vazio saiu com código 0 e foi aprovado pelo juiz pequeno. Última do checklist, como na medição.
+        'O código de saída 0 diz só que o comando terminou, não que produziu o que se queria. Leia o que a saída, a contagem e o tamanho informam sobre o RESULTADO: se eles dizem que nada foi produzido, copiado, enviado ou alterado quando o pedido exigia isso, o pedido não foi atendido, mesmo que a resposta ao usuário afirme o contrário. Aviso que não atinge o resultado não reprova, e zero pode ser a resposta certa (nada encontrado, nada a fazer) quando a resposta diz isso.',
     ],
     agregacao: 'modelo',
     camposExtras: [

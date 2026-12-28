@@ -82,22 +82,53 @@ export interface LLMMessage {
     images?: string[];
     toolCalls?: ToolCall[];
     tool_call_id?: string;
+    /** Num resultado sem `tool_call_id`, a ferramenta que o produziu: ação pedida em JSON no texto, resultados levados à síntese. */
+    ferramenta?: string;
 }
 
+/** Marca de um resultado cuja chamada não está no histórico: vai como texto, declarado como resultado de ferramenta. */
+const RESULTADO_SEM_CHAMADA = '[resultado de ferramenta]';
+/** O que o modelo lê no lugar do resultado de uma chamada que não tem nenhum. É o fato, sem supor o motivo. */
+export const CHAMADA_SEM_RESULTADO = '[nenhum resultado registrado para esta chamada]';
+
 /**
- * Resultado de ferramenta sem a chamada correspondente antes dele: vai como texto, declarado como resultado de ferramenta.
+ * O histórico de ferramentas na forma que os provedores exigem: cada chamada seguida do resultado dela.
  *
- * As APIs da Anthropic e da OpenAI recusam (HTTP 400) um resultado cuja chamada não está no histórico. Isso acontece quando a
- * resposta final leva só os resultados do turno, sem as idas e vindas, e quando o modelo pede a ferramenta em JSON no texto.
- * É a regra que o GeminiProvider já aplica. O Ollama aceita e não passa por aqui.
+ *   - o resultado vai logo depois da mensagem que fez a chamada, na ordem das chamadas. O AgentLoop põe avisos `system` entre
+ *     os dois (falha de ferramenta, recuperação automática); eles seguem depois dos resultados, com o texto intacto;
+ *   - chamada sem resultado recebe um que diz isso;
+ *   - resultado sem chamada (a resposta final leva só os resultados do turno; o modelo pediu a ferramenta em JSON no texto) vai
+ *     como texto, nunca com um nome de ferramenta inventado.
+ *
+ * Fora dessa forma, as APIs da Anthropic e da OpenAI recusam o pedido (HTTP 400), e o Ollama descarta o resultado em silêncio em
+ * parte dos modelos: o renderizador do gemma4 só escreve as mensagens `tool` coladas numa mensagem com `tool_calls`. Medido em
+ * 27/12/2026 com o gemma4 local: 0 de 32 respostas usaram o resultado; o modelo pedia a mesma ferramenta de novo (S584).
  */
-export function resultadosOrfaosComoTexto(messages: LLMMessage[]): LLMMessage[] {
-    const chamadas = new Set<string>();
-    return messages.map(m => {
-        for (const tc of m.toolCalls ?? []) chamadas.add(tc.id);
-        if (m.role !== 'tool' || (m.tool_call_id && chamadas.has(m.tool_call_id))) return m;
-        return { role: 'user', content: `[resultado de ferramenta]\n${m.content}` };
+export function historicoDeFerramentas(messages: LLMMessage[]): LLMMessage[] {
+    const saida: LLMMessage[] = [];
+    const jaEnviados = new Set<LLMMessage>();
+    messages.forEach((m, i) => {
+        if (jaEnviados.has(m)) return;
+        if (m.role === 'tool') {
+            saida.push({ role: 'user', content: `${RESULTADO_SEM_CHAMADA}\n${m.content}`, ...(m.images ? { images: m.images } : {}) });
+            return;
+        }
+        saida.push(m);
+        for (const tc of m.toolCalls ?? []) {
+            // Há servidor que repete o id a cada volta (`call_0`): a busca para na próxima mensagem que usa o mesmo id.
+            const proxima = messages.findIndex((r, j) => j > i && r.toolCalls?.some(t => t.id === tc.id));
+            const resultado = messages.slice(i + 1, proxima < 0 ? undefined : proxima)
+                .find(r => r.role === 'tool' && r.tool_call_id === tc.id && !jaEnviados.has(r));
+            if (resultado) jaEnviados.add(resultado);
+            saida.push(resultado ?? { role: 'tool', content: CHAMADA_SEM_RESULTADO, tool_call_id: tc.id });
+        }
     });
+    return saida;
+}
+
+/** Caracteres que as mensagens levam ao modelo: o texto e as chamadas de ferramenta, que também são lidas por ele. */
+export function caracteresDasMensagens(messages: LLMMessage[]): number {
+    return messages.reduce((soma, m) => soma + (typeof m.content === 'string' ? m.content.length : 0) + (m.toolCalls?.length ? JSON.stringify(m.toolCalls).length : 0), 0);
 }
 
 export interface LLMResponse {

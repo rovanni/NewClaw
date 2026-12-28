@@ -1,4 +1,4 @@
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, OpenAIChatResponse, RawToolCall, ModelInfo, AttemptTelemetry, corpoJsonDaChamada, resultadosOrfaosComoTexto } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, OpenAIChatResponse, RawToolCall, ModelInfo, AttemptTelemetry, corpoJsonDaChamada, historicoDeFerramentas } from './providerTypes';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { createLogger } from '../shared/AppLogger';
 import { guessCapabilities } from './modelCapabilityHeuristics';
@@ -143,7 +143,7 @@ export function normalizeSystemMessages(messages: LLMMessage[]): LLMMessage[] {
  * trazia esse texto como volta do assistente, e no passo 3 o modelo o repetiu sem chamar nada — o loop
  * entregou "[Tool call: memory_admin]" ao usuário e nada foi salvo.
  *
- * Tradução de formato, não de conteúdo (ARCHITECTURE.md, princípio 7). O Ollama não passa por aqui.
+ * Tradução de formato, não de conteúdo (ARCHITECTURE.md, princípio 7). O Ollama tem a tradução dele (`paraMensagensDoOllama`).
  */
 export function toOpenAIMessage(m: LLMMessage): Record<string, unknown> {
     const { toolCalls, images: _images, ...resto } = m;
@@ -300,7 +300,7 @@ export class OpenAIProvider implements ILLMProvider {
                 // Imagem viaja dentro de `content` (ver toOpenAIContent) — um campo
                 // `images` solto seria ignorado pelo servidor, e a visão responderia
                 // sobre uma imagem que nunca chegou.
-                messages: normalizeSystemMessages(resultadosOrfaosComoTexto(messages)).map(toOpenAIMessage),
+                messages: normalizeSystemMessages(historicoDeFerramentas(messages)).map(toOpenAIMessage),
                 tools: tools ? tools.map(t => ({
                     type: 'function',
                     function: { name: t.name, description: t.description, parameters: t.parameters }

@@ -323,3 +323,25 @@ também").**
 - Modelos podem mandar `reminder` para um pedido que precisa de dado no disparo ("me avisa a cotação às 9h"). A
   descrição do tipo diz que o texto sai como está; a cotação tem tipo próprio (`crypto`).
 - O canal `web` sem página aberta pode não mostrar a entrega (vale também para o caminho do agente, não muda aqui).
+
+## Adendo de 28/12/2026 — o disparo `custom` pode ficar em silêncio (S588)
+
+**Problema.** A tarefa "a cada 30 min, sem e-mails novos → NÃO envie nenhuma mensagem" enviou "(sem avisos — …)", "—" e outro
+texto em três rodadas seguidas sem novidade. O disparo entregava toda resposta do turno: o modelo não tinha como obedecer. E o
+aviso escrito pelo agente não era gravado no histórico; só o `reminder` era.
+
+**Decisão.**
+- Quem decide se há o que avisar é o modelo, que leu a instrução e o resultado. O pedido do disparo diz como: responder só
+  `[SEM_AVISO]`. O Core reconhece a marca, sem interpretar a prosa.
+- Texto sem letra, número nem emoji também não é entregue: não há aviso nele.
+- Marca acompanhada de texto entrega o texto, sem a marca. Perder um alerta é pior que ruído.
+- O aviso entregue entra no histórico, como o `reminder`. O log diz quando um disparo terminou em silêncio.
+
+**Investigado antes (ARCH-REUSE).** `textoDoLembreteNoHorario` só cobre o texto fixo. As responsabilidades (ADR-056) decidem a
+novidade sem modelo, por fonte declarada, e não atendem a instrução livre. Reconhecer frases como "sem novidades" foi
+descartado: seria regex decidindo semântica, e em um idioma só.
+
+**Falha do canal (S593, 28/12/2026).** O aviso agendado é gravado em `avisos_agendados_na_fila` antes do envio e só sai de lá
+quando o canal confirma; aí entra no histórico. A política é a da fila das responsabilidades (ADR-056, RD-4 e P13): nova
+tentativa em 1 min, dobrando até 30, sem desistir; cópia no painel depois de 3 falhas; o reenvio diz de quando é o aviso e, com
+resultado desconhecido, que ele pode ter chegado antes. Canal que não envia por conta própria (WhatsApp, Signal): direto ao painel.

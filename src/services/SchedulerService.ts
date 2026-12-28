@@ -160,6 +160,41 @@ export function textoDoLembreteNoHorario(task: Pick<ScheduledTask, 'action_type'
     return typeof mensagem === 'string' && mensagem.trim() ? mensagem : undefined;
 }
 
+/**
+ * S588 (28/12/2026): como o agente termina um disparo sem avisar. Quem decide se há o que avisar é o modelo, que leu a instrução
+ * e o resultado; o Core só reconhece a marca. Incidente (produção): "sem e-mails novos → NÃO envie nenhuma mensagem" chegava ao
+ * modelo, mas toda resposta era entregue, e ele mandou "(sem avisos — …)", "—" e outro texto em três rodadas seguidas.
+ */
+export const MARCA_SEM_AVISO = '[SEM_AVISO]';
+
+/** O pedido de uma tarefa `custom` ao agente: a instrução gravada mais o fato de como o disparo entrega ou silencia. */
+export function pedidoDaTarefaAgendada(instrucao: string): string {
+    return `[AGENDADO] ${instrucao}\n\n[ENTREGA DESTE DISPARO: o texto da sua resposta final é enviado ao usuário como o aviso. ` +
+        `Se a instrução acima manda não avisar no caso que você encontrou, responda só ${MARCA_SEM_AVISO}, sem mais nada, e nada será enviado. ` +
+        'Se há o que avisar, ou se a tarefa falhou, escreva o aviso normalmente.]';
+}
+
+/**
+ * O que o disparo entrega do texto do turno, ou `undefined` para não entregar. Sem a marca, só o texto que não tem letra, número
+ * nem emoji ("—") fica de fora: não há aviso nele. Marca acompanhada de texto entrega o texto: perder um alerta é pior que ruído,
+ * e o recibo do que foi alterado (ADR-028) também vem depois dela.
+ */
+export function avisoDoDisparo(texto: string): string | undefined {
+    const resto = texto.split(MARCA_SEM_AVISO).join('').trim();
+    return /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(resto) ? resto : undefined;
+}
+
+/** Entrega o aviso, quando há um. `false`: disparo em silêncio. Quem entrega grava no histórico, quando o aviso chega. */
+export async function entregarAvisoDoDisparo(
+    texto: string,
+    entregar: (aviso: string) => Promise<unknown>,
+): Promise<boolean> {
+    const aviso = avisoDoDisparo(texto);
+    if (aviso === undefined) return false;
+    await entregar(aviso);
+    return true;
+}
+
 /** `datetime('now')` do SQLite é UTC sem fuso ("AAAA-MM-DD HH:MM:SS"); `null` se ausente ou ilegível. */
 function lerDataDoSqlite(valor: string | null | undefined): Date | null {
     if (!valor) return null;

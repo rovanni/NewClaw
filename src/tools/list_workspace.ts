@@ -12,11 +12,11 @@ function humanSize(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function listDir(dir: string, prefix: string, depth: number, maxDepth: number, pattern: string, lines: string[]): void {
+function listDir(dir: string, prefix: string, depth: number, maxDepth: number, pattern: string, lines: string[], semLeitura: string[]): void {
     if (depth > maxDepth || lines.length >= MAX_LINES) return;
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
-    catch { return; }
+    catch (e) { semLeitura.push(`${dir} (${(e as NodeJS.ErrnoException).code ?? 'erro'})`); return; }
 
     entries.sort((a, b) => {
         if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
@@ -26,7 +26,7 @@ function listDir(dir: string, prefix: string, depth: number, maxDepth: number, p
     entries.forEach((entry, i) => {
         if (lines.length >= MAX_LINES) return;
         if (pattern && !entry.name.toLowerCase().includes(pattern.toLowerCase())) {
-            if (entry.isDirectory()) listDir(path.join(dir, entry.name), prefix + '    ', depth + 1, maxDepth, pattern, lines);
+            if (entry.isDirectory()) listDir(path.join(dir, entry.name), prefix + '    ', depth + 1, maxDepth, pattern, lines, semLeitura);
             return;
         }
         const isLast = i === entries.length - 1;
@@ -35,7 +35,7 @@ function listDir(dir: string, prefix: string, depth: number, maxDepth: number, p
 
         if (entry.isDirectory()) {
             lines.push(`${prefix}${connector}${entry.name}/`);
-            listDir(path.join(dir, entry.name), childPrefix, depth + 1, maxDepth, pattern, lines);
+            listDir(path.join(dir, entry.name), childPrefix, depth + 1, maxDepth, pattern, lines, semLeitura);
         } else {
             try {
                 const stat = fs.statSync(path.join(dir, entry.name));
@@ -73,7 +73,7 @@ export class ListWorkspaceTool implements ToolExecutor {
 
     async execute(args: Record<string, unknown>): Promise<ToolResult> {
         const rawPath = ((args.path as string) || '').trim();
-        const pattern = (args.pattern as string) || '';
+        const pattern = String(args.pattern ?? '').trim();
         const depth = Math.min(Math.max(Number(args.depth) || 2, 1), 4);
 
         // Resolve workspace a cada execução (não singleton) usando a mesma lógica das outras tools.
@@ -101,16 +101,27 @@ export class ListWorkspaceTool implements ToolExecutor {
             return { success: false, output: '', error: `Pasta "${rawPath || 'workspace'}" não encontrada.` };
         }
 
-        const lines: string[] = [];
-        const header = `${targetDir}/`;
-        lines.push(header);
-        listDir(targetDir, '', 0, depth, pattern, lines);
+        if (!fs.statSync(targetDir).isDirectory()) {
+            return { success: false, output: '', error: `"${rawPath}" é um arquivo, não uma pasta.` };
+        }
 
-        if (lines.length === 1) {
+        const lines: string[] = [`${targetDir}/`];
+        const semLeitura: string[] = [];
+        listDir(targetDir, '', 0, depth, pattern, lines, semLeitura);
+
+        // "(vazio)" só quando a pasta está vazia. Teste real (27/12/2026): o filtro não casou com nada, a resposta foi "(vazio)", e o
+        // agente concluiu que não havia arquivo nenhum, com dois na pasta. O que existe vai junto, para o nome certo ser achado.
+        if (lines.length === 1 && pattern) {
+            semLeitura.length = 0;   // a segunda leitura passa pelas mesmas pastas
+            listDir(targetDir, '', 0, depth, '', lines, semLeitura);
+            if (lines.length > 1) lines.splice(1, 0, `Nenhum nome contém "${pattern}" (o filtro é um trecho do nome, sem curingas; até ${depth} níveis de subpasta). Sem o filtro:`);
+        }
+        if (lines.length === 1 && semLeitura.length === 0) {
             lines.push('  (vazio)');
         } else if (lines.length >= MAX_LINES) {
             lines.push(`\n⚠️ Resultado limitado a ${MAX_LINES} entradas. Use o parâmetro "path" para navegar subpastas específicas.`);
         }
+        if (semLeitura.length > 0) lines.push(`\n⚠️ Não foi possível ler: ${semLeitura.join(', ')}.`);
 
         return { success: true, output: lines.join('\n') };
     }

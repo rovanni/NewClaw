@@ -46,10 +46,11 @@ import { composeSessionKey, parseSessionKey, fromFileSafeId, toFileSafeId } from
 import { SessionContext } from '../session/SessionContext';
 import { ClassificationMemory } from '../memory/ClassificationMemory';
 import { DecisionMemory } from '../memory/DecisionMemory';
-import { SchedulerService, textoDoLembreteNoHorario } from '../services/SchedulerService';
+import { SchedulerService, textoDoLembreteNoHorario, pedidoDaTarefaAgendada, entregarAvisoDoDisparo } from '../services/SchedulerService';
 import { ResponsabilidadesStore } from '../services/ResponsabilidadesStore';
 import { VigiaDasFontes } from '../services/VigiaDasFontes';
 import { EntregaDosAvisos } from '../services/EntregaDosAvisos';
+import { EntregaDosAgendados } from '../services/EntregaDosAgendados';
 import { ScheduleTool } from '../tools/schedule_tool';
 import { SessionLearner } from '../session/SessionLearner';
 import { MemoryGovernor } from '../memory/MemoryGovernor';
@@ -125,6 +126,7 @@ export class AgentController {
     private vigia!: VigiaDasFontes;
     /** ADR-056, RD-4: a fila de entrega dos avisos das responsabilidades. */
     private entregas!: EntregaDosAvisos;
+    private agendados!: EntregaDosAgendados;
     private messageBus: MessageBus;
     private _eventBus = eventBus;
     private circuitBreakers = circuitRegistry;
@@ -592,6 +594,13 @@ export class AgentController {
 
         // ADR-056, RD-4: a entrega dos avisos lê as ocorrências do banco (a geração não sabe dela). Destino pelo ADR-049, lido
         // na hora; envio com confirmação do canal; texto = cabeçalho de fatos + turno de nível 2 sem ferramenta (D10, seção 10).
+        this.agendados = new EntregaDosAgendados({
+            db: this.db,
+            canalEnvia: (canal) => typeof this.messageBus.getAdapter(canal as ChannelType)?.sendToChat === 'function',
+            enviar: (a) => this.messageBus.sendToChat(a.canal as ChannelType, a.conversa, { text: a.texto, format: 'markdown', options: a.opcoes, confirmarEntrega: true }),
+            registrar: (a) => this.registrarAvisoAgendado(a.canal, a.conversa, a.texto),
+            gravarNoPainel: (texto, tarefa) => this.avisosDoDono.gravarAvisoDoPainel(texto, tarefa),
+        });
         this.entregas = new EntregaDosAvisos({
             db: this.db,
             store: this.responsabilidades,
@@ -665,7 +674,7 @@ export class AgentController {
                     prompt = `[AGENDADO] Envie cotações atuais de criptomoedas (BTC e ETH). Preço em USD + variação 24h. Seja conciso.`;
                 } else {
                     const params = JSON.parse(task.action_params || '{}');
-                    prompt = `[AGENDADO] ${params.message || task.label}`;
+                    prompt = pedidoDaTarefaAgendada(params.message || task.label);
                 }
                 // ADR-046, D8 (08/12/2026): o lembrete no horário é entregue como foi gravado, sem turno do agente. Um aviso
                 // fixo não precisa de modelo nem de ferramenta, e o turno dava ao agente a chance de agir (a tarefa #1 da
@@ -704,18 +713,22 @@ export class AgentController {
                 };
                 // ADR-049, T8: o painel não tem push; o aviso fica gravado e o painel mostra a notificação do sistema. A
                 // conversa (`chatId`/`channel`) é a da própria tarefa: o histórico e o turno do agente continuam nela.
+                // Mesmo par do createWorkflowCallback: entrega no canal e grava no histórico, para o agente saber, no próximo
+                // turno, que o aviso saiu. Até 28/12/2026 só o lembrete gravava; o aviso escrito pelo agente se perdia.
+                const registrar = (texto: string) => this.registrarAvisoAgendado(channel, chatId, texto);
                 const entregar = async (texto: string, options?: import('../channels/ChannelAdapter').NormalizedResponse['options']) => {
-                    if (paraOPainel) { this.avisosDoDono.gravarAvisoDoPainel(texto, taskId); return; }
-                    await this.messageBus.sendToChat(channel as import('../channels/ChannelAdapter').ChannelType, chatId, { text: texto, format: 'markdown', options });
+                    if (paraOPainel) {
+                        this.avisosDoDono.gravarAvisoDoPainel(texto, taskId);
+                        await registrar(texto).catch(err => log.error('[Scheduler] record_reminder_failed', err));
+                        return;
+                    }
+                    // S593: o canal que falha na hora não perde o aviso; ele entra no histórico quando chega.
+                    await this.agendados.entregar({ tarefa: taskId, canal: channel, conversa: chatId, texto, opcoes: options });
                 };
                 log.info(`[EVENTBUS] Processing scheduler.trigger #${taskId} → chat ${chatId} (${channel})${entregaDireta !== undefined ? ' — lembrete entregue como gravado, sem turno do agente' : ''}`);
                 if (entregaDireta !== undefined) {
-                    // Mesmo par do createWorkflowCallback: entrega no canal e grava no histórico, para o agente saber, no
-                    // próximo turno, que o aviso saiu.
-                    const sessionKey = { channel, userId: chatId };
+                    // O lembrete sai como foi gravado, qualquer que seja o texto (ADR-046, D8).
                     await entregar(entregaDireta);
-                    await this.sessionManager.recordAssistantMessage(sessionKey, entregaDireta, { model: 'agendador' })
-                        .catch(err => log.error('[Scheduler] record_reminder_failed', err));
                     this._eventBus.emitAppEvent({
                         type: EventTypes.SCHEDULER_COMPLETED,
                         payload: { taskId, chatId },
@@ -735,14 +748,26 @@ export class AgentController {
                 // A entrega final (sendToChat abaixo) já usava o channel real corretamente —
                 // essa era exatamente a assimetria leitura/escrita que a auditoria pediu pra achar.
                 const schedulerContext: ChannelContext = { channel, chatId, userId: chatId, correlationId: event.correlationId };
-                const result = await executarNaConversa(composeSessionKey({ channel, userId: chatId }), () => this.agentLoop.process(chatId, prompt, chatId, schedulerContext));
-                await entregar(typeof result === 'string' ? result : result.text, typeof result === 'string' ? undefined : result.options);
-                this._eventBus.emitAppEvent({
-                    type: EventTypes.SCHEDULER_COMPLETED,
-                    payload: { taskId, chatId },
-                    source: 'agent',
-                    correlationId: event.correlationId,
+                // Na fila da conversa, como uma mensagem: dois disparos no mesmo minuto rodam um depois do outro.
+                const aceito = this.messageBus.enfileirarNaConversa({ channel, userId: chatId }, async () => {
+                  try {
+                    const result = await executarNaConversa(composeSessionKey({ channel, userId: chatId }), () => this.agentLoop.process(chatId, prompt, chatId, schedulerContext));
+                    // Turno que não passa pela fila (objetivo retomado) ainda pode ocupar a trava: a recusa não é um aviso.
+                    if (typeof result !== 'string' && result.concurrentTurnRejected) throw new Error('outro turno ocupava a conversa; a tarefa não rodou');
+                    const texto = typeof result === 'string' ? result : result.text;
+                    const saiu = await entregarAvisoDoDisparo(texto, aviso => entregar(aviso, typeof result === 'string' ? undefined : result.options));
+                    if (!saiu) log.info(`[Scheduler] tarefa #${taskId}: disparo sem aviso, nada enviado (resposta="${texto.trim().slice(0, 40)}")`);
+                    this._eventBus.emitAppEvent({
+                        type: EventTypes.SCHEDULER_COMPLETED,
+                        payload: { taskId, chatId },
+                        source: 'agent',
+                        correlationId: event.correlationId,
+                    });
+                  } catch (e) {
+                    log.error(`[Scheduler] tarefa #${taskId}: disparo falhou`, e);
+                  }
                 });
+                if (!aceito) log.error(`[Scheduler] tarefa #${taskId}: fila da conversa cheia, o disparo não rodou`);
             } catch (e) {
                 log.error(`[EVENTBUS] scheduler.trigger handler failed:`, e);
             }
@@ -751,6 +776,9 @@ export class AgentController {
         this.lifecycle.registerTimeout('scheduler.startAll', () => {
             // ADR-056: o relógio das fontes é conferido antes de armar os timers (cria, troca ou pausa as tarefas de fonte).
             this.vigia.sincronizarTodas();
+            // S593: antes dos timers, para não confundir um disparo novo com um envio cortado pelo reinício.
+            this.agendados.recuperarAposReinicio();
+            void this.agendados.despachar();
             this.scheduler.startAll();
             // RD-4: o envio cortado pelo fim do processo volta como reenvio; o que estava pendente sai agora.
             this.entregas.recuperarAposReinicio();
@@ -762,10 +790,16 @@ export class AgentController {
         this.lifecycle.registerService('sessionAutoCleaner', () => this.sessionAutoCleaner.stop());
         this.lifecycle.registerService('scheduler', () => this.scheduler.stopAll());
         this.lifecycle.registerService('entregaDosAvisos', () => this.entregas.parar());
+        this.lifecycle.registerService('entregaDosAgendados', () => this.agendados.parar());
         this.lifecycle.registerService('messageBus', () => this.messageBus.stopAll());
         this.lifecycle.registerService('eventLoopMonitor', () => getEventLoopMonitor().stop());
 
         this.registerSkills();
+    }
+
+    /** O aviso agendado que chegou entra no histórico da conversa, para o agente saber, no próximo turno, o que saiu. */
+    private registrarAvisoAgendado(channel: string, chatId: string, texto: string): Promise<unknown> {
+        return this.sessionManager.recordAssistantMessage({ channel, userId: chatId }, texto, { model: 'agendador' });
     }
 
     async start(): Promise<void> {

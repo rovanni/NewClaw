@@ -97,7 +97,7 @@ export const descritorSuficienciaDoPedido: DescritorDeValidacao<DecisaoDeSuficie
     citacaoExigidaEm: ['sim'],
     camposExtras: [{
         nome: 'pergunta_ao_usuario',
-        instrucao: 'Escreva sempre que houver itens: a pergunta curta e cordial que pediria ao usuário exatamente os dados listados, no MESMO IDIOMA do pedido do usuário. O sistema só a usa se algum dado não estiver comprovado. Vazio quando não há itens.',
+        instrucao: 'Obrigatória quando algum item tem confere="nao"; escreva sempre que houver itens: a pergunta curta e cordial que pediria ao usuário exatamente os dados listados, no MESMO IDIOMA do pedido do usuário. O sistema só a usa se algum dado não estiver comprovado. Vazio quando não há itens.',
     }, {
         // ADR-029 (24/10/2026): "Pode fazer?" virou um objetivo literal "Pode fazer?" — este juiz já tinha entendido, pela
         // conversa, que era criar a versão do CamScanner em Rust+HTML, mas só a decisão seguir/perguntar era usada.

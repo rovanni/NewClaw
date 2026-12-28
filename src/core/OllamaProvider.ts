@@ -1,9 +1,10 @@
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
-import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, StreamChunk, OpenAIChatResponse, RawApiChunk, RawToolCall, ModelInfo, NiveisDeRaciocinio, PedidoDeRaciocinio, AttemptTelemetry, mensagemSemModeloEscolhido, silencioDoModeloMs, corpoJsonDaChamada } from './providerTypes';
+import { ILLMProvider, LLMMessage, LLMResponse, ToolDefinition, ChatOptions, StreamChunk, OpenAIChatResponse, RawApiChunk, RawToolCall, ToolCall, ModelInfo, NiveisDeRaciocinio, PedidoDeRaciocinio, AttemptTelemetry, mensagemSemModeloEscolhido, silencioDoModeloMs, corpoJsonDaChamada, historicoDeFerramentas } from './providerTypes';
 import { guessCapabilities, mapOllamaCapabilities } from './modelCapabilityHeuristics';
 import { taskQueue, TaskPriority } from './providerQueue';
 import { assertNotSsrfTarget } from './ssrfGuard';
+import { AcaoDoProtocolo, parseLLMResponse } from '../shared/protocolJson';
 import { isChunkActive, prazoDoPrimeiroPedaco, TelemetriaAoVivo, VigiaDeSilencio } from './streamVigiado';
 
 const log = createLogger('Providerfactory');
@@ -43,13 +44,95 @@ function contagem(n: unknown): number | undefined {
     return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
+/**
+ * O texto é só marcador de controle do modelo (`<|tool_response>`, `<|im_end|>`)? É resposta vazia: o modelo encerrou sem escrever nada, e
+ * o servidor devolveu o marcador como texto. Teste real (27/12/2026): um token gerado, entregue ao usuário como resposta.
+ * Um marcador é UM token; escrito como texto (alguém perguntou por ele) são vários, e aí é resposta. Com raciocínio a contagem é dos dois
+ * juntos e não separa os casos: vale a forma.
+ */
+function soMarcadorDeControle(texto: string, tokensGerados: number | undefined, raciocinou: boolean): boolean {
+    const limpo = texto.trim();
+    if (!/^(?:<\|\w+\|?>\s*|<\w+\|>\s*)+$/.test(limpo)) return false;
+    return raciocinou || !tokensGerados || tokensGerados <= (limpo.match(/>/g) ?? []).length + 1;   // +1: há servidor que conta o token de fim
+}
+
 // Ollama native returns args as object; OpenAI-compat mode returns JSON string.
 function parseToolArgs(args: unknown): Record<string, unknown> {
     if (!args) return {};
     if (typeof args === 'string') {
-        try { return JSON.parse(args); } catch { return {}; }
+        try { args = JSON.parse(args); } catch { return {}; }
     }
-    return args as Record<string, unknown>;
+    // O Ollama recusa a chamada (HTTP 400) quando os argumentos que voltam no histórico não são um objeto.
+    return args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {};
+}
+
+/** As ferramentas que esta mensagem pede em JSON no texto (`thought`/`action`), na ordem; vazio quando ela não pede nenhuma. */
+function acoesNoTexto(content: string): AcaoDoProtocolo[] {
+    const lido = parseLLMResponse(content);
+    return lido?.action?.type === 'tool' ? lido.actions ?? [lido.action] : [];
+}
+
+/**
+ * Resultado sem `tool_call_id` cuja ferramenta é conhecida: ganha a chamada, na mensagem do assistente que a pediu em JSON (com os
+ * argumentos de lá) ou, na síntese, numa mensagem só com as chamadas (os argumentos já estão no texto de cada resultado).
+ *
+ * Sem isso o resultado iria como mensagem do usuário, e o modelo toma por pedido o que uma página lida diz.
+ * Só no Ollama: OpenAI, Anthropic e Gemini têm regras próprias para a chamada no histórico (assinatura do raciocínio, lista de
+ * ferramentas obrigatória) que não foram medidas aqui; neles o resultado segue como texto (`historicoDeFerramentas`).
+ */
+function comAChamadaDeCadaResultado(messages: LLMMessage[]): LLMMessage[] {
+    const saida: LLMMessage[] = [];
+    let pedinte: LLMMessage | undefined;
+    let semResultado: ToolCall[] = [];
+    messages.forEach((m, i) => {
+        if (m.role === 'tool' && !m.tool_call_id && m.ferramenta) {
+            if (!pedinte) saida.push(pedinte = { role: 'assistant', content: '' });
+            if (!pedinte.toolCalls?.length) {
+                // Todas as pedidas entram, não só as que têm resultado: a chamada substitui o JSON no texto (paraMensagensDoOllama).
+                semResultado = acoesNoTexto(pedinte.content).map((a, n) => ({ id: `acao_${i}_${n}`, name: a.name ?? '', arguments: a.input ?? {} }));
+                pedinte.toolCalls = [...semResultado];
+            }
+            let chamada = semResultado.find(c => c.name === m.ferramenta);
+            if (chamada) semResultado = semResultado.filter(c => c !== chamada);
+            else pedinte.toolCalls.push(chamada = { id: `resultado_${i}`, name: m.ferramenta, arguments: {} });
+            saida.push({ ...m, tool_call_id: chamada.id });
+            return;
+        }
+        if (m.role === 'user') pedinte = undefined;
+        if (m.role === 'assistant') {
+            const copia = { ...m };
+            pedinte = m.toolCalls?.length ? undefined : copia;
+            saida.push(copia);
+            return;
+        }
+        saida.push(m);
+    });
+    return saida;
+}
+
+/**
+ * O histórico no formato do `/api/chat` do Ollama (docs.ollama.com, "Tool calling"; `api/types.go`, `Message`): a mensagem do
+ * assistente leva `tool_calls`, com os argumentos em objeto (na OpenAI são texto), e cada resultado leva `tool_name`. O
+ * `tool_call_id` liga o resultado à chamada quando a mesma ferramenta foi chamada mais de uma vez (GLM e Qwen ordenam por ele).
+ *
+ * O JSON em que o modelo pediu a ferramenta sai do texto quando a chamada vai: o Ollama escreve o texto DEPOIS dos resultados no
+ * gemma4 (`gemma4.go`, v0.40), e o modelo, vendo ali uma mensagem sua já encerrada, respondia vazio em 56 de 90 vezes (com a
+ * chamada no lugar do JSON, 7 de 90; medido em 27/12/2026). Texto comum junto da chamada fica.
+ *
+ * Até 27/12/2026 iam só papel, texto e imagens: o modelo não via o que tinha pedido, e o gemma4 não via nem o resultado.
+ */
+export function paraMensagensDoOllama(messages: LLMMessage[]): Array<Record<string, unknown>> {
+    const nomePorId = new Map<string, string>();
+    return historicoDeFerramentas(comAChamadaDeCadaResultado(messages)).map(m => {
+        for (const tc of m.toolCalls ?? []) nomePorId.set(tc.id, tc.name);
+        return {
+            role: m.role, content: m.toolCalls?.length && acoesNoTexto(m.content).length > 0 ? '' : m.content, images: m.images,
+            ...(m.toolCalls?.length ? {
+                tool_calls: m.toolCalls.map((tc, index) => ({ id: tc.id, function: { index, name: tc.name, arguments: parseToolArgs(tc.arguments) } })),
+            } : {}),
+            ...(m.role === 'tool' ? { tool_name: nomePorId.get(m.tool_call_id ?? ''), tool_call_id: m.tool_call_id } : {}),
+        };
+    });
 }
 
 /**
@@ -345,7 +428,7 @@ export class OllamaProvider implements ILLMProvider {
 
         const requestBody: Record<string, unknown> = {
             model: this.model,
-            messages: messages.map(m => ({ role: m.role, content: m.content, images: m.images })),
+            messages: paraMensagensDoOllama(messages),
             stream: true,
             ...campoThink(raciocinio),
             ...(saidaJson ? { format: 'json' } : {}),   // saída estruturada (ver ChatFallbackOptions.saidaJson)
@@ -559,6 +642,11 @@ export class OllamaProvider implements ILLMProvider {
         const elapsed = Date.now() - startTime;
         const interrupted = streamFailed || !sawDone || doneReason === 'length';
         registrarTelemetria();
+        if (soMarcadorDeControle(content, usage?.completion_tokens, !!thinking)) {
+            log.warn(`[${consumeId}] [STREAM-CONSUME] só marcador de controle no lugar da resposta (${content.trim()}) — tratada como vazia`);
+            content = '';
+            thinking = '';   // o modelo já tinha saído do raciocínio: ele não é a resposta que faltou
+        }
 
         // Some models (e.g. deepseek-v4-flash:cloud via Ollama) return their full response
         // in message.thinking instead of message.content. When content is empty but thinking
@@ -628,7 +716,7 @@ export class OllamaProvider implements ILLMProvider {
                 signal: controller.signal,
                 body: corpoJsonDaChamada({
                     model: this.model,
-                    messages,
+                    messages: paraMensagensDoOllama(messages),
                     stream: false,
                     ...campoThink(raciocinio),
                     ...(saidaJson ? { format: 'json' } : {}),
@@ -652,7 +740,9 @@ export class OllamaProvider implements ILLMProvider {
                 tele.entradaEnviadaTokens = contagem(nativa.prompt_eval_count);
                 tele.entradaEmCacheTokens = contagem(nativa.prompt_eval_cached_count);
             }
-            const content = message?.content || (cutByLimit ? '' : (message as unknown as { thinking?: string })?.thinking) || '';
+            const pensado = (message as unknown as { thinking?: string })?.thinking;
+            const soMarcador = soMarcadorDeControle(message?.content || '', contagem((data as { eval_count?: unknown }).eval_count), !!pensado);
+            const content = soMarcador ? '' : message?.content || (cutByLimit ? '' : pensado) || '';
             return {
                 content,
                 toolCalls: message?.tool_calls?.map((tc: RawToolCall, i: number) => ({

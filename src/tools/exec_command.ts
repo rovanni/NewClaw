@@ -18,7 +18,7 @@ import { extractVerifiedArtifacts } from '../loop/planning/artifactContract';
 import { amostradorDaPlataforma, AmostraDeAtividade } from './atividadeDoProcesso';
 import { sinalDoTurno, aguardarComandos } from '../shared/turnCancellation';
 import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
-import { mascararSegredos } from '../shared/segredos';
+import { mascararSegredos, trechoSemCredenciais } from '../shared/segredos';
 import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { registroDeProcessos, ProcessoRegistrado } from './registroDeProcessos';
 import { fatosDoAmbiente, shellsDisponiveis, decodificarSaidaDoConsole, type ShellDeclaravel } from '../shared/ambienteDeExecucao';
@@ -162,12 +162,17 @@ const COMANDO_DENTRO_DO_COMANDO = /`|(?<!\\)\(|(?<!\$)\{/;
 /** Onde não dá para saber, sem ser o próprio shell, em que ponto uma aspa abre ou fecha. */
 const ASPAS_INCERTAS = /\\["']|`|<#|[\u2018-\u201E]|[\r\n]/;
 
+/** O shell declarado, lido do mesmo jeito por quem executa e por quem decide a autorização. `cmd.exe` é o próprio `cmd`. */
+function shellPedidoEm(shell: unknown): string {
+    return typeof shell === 'string' ? shell.trim().toLowerCase().replace(/\.exe$/, '') : '';
+}
+
 /**
  * O `|` de `grep "a|b"` é texto, não operador: some daqui. Aspas simples não valem no `cmd` (`echo 'a & del x'` apaga), o shell do
  * Windows quando a chamada não declara outro nem o comando vai para o PowerShell. Na dúvida nada some, e o operador pede autorização.
  */
 function semOperadorEntreAspas(cmd: string, shell: unknown): string {
-    const declarado = typeof shell === 'string' ? shell.trim().toLowerCase() : '';   // a mesma leitura de `execute`
+    const declarado = shellPedidoEm(shell);
     const noCmd = declarado ? declarado === 'cmd' : process.platform === 'win32' && !needsPowerShellWrap(cmd);
     if (ASPAS_INCERTAS.test(cmd) || (noCmd && cmd.includes('^'))) return cmd;
     return cmd.replace(noCmd ? /"[^"]*"/g : /"[^"]*"|'[^']*'/g, t => (t[0] === '"' && t.includes('$(') ? t : t.replace(/[|&;<>(){}]/g, '_')));
@@ -669,7 +674,7 @@ function applyFixup(stepName: string, command: string, ctx: FixupContext): strin
     // modelo pediu era reescrito em silêncio, e nada no log dizia que houve troca. Não é
     // preferência de observabilidade — é a diferença entre depurar e adivinhar.
     if (next !== command) {
-        log.info(`[AUTO-FIX] fix=${step.name} original="${command.slice(0, 120)}"`);
+        log.info(`[AUTO-FIX] fix=${step.name} original="${trechoSemCredenciais(command, 120)}"`);
     }
     return next;
 }
@@ -728,7 +733,7 @@ export class ExecCommandTool implements ToolExecutor {
 
         // ADR-026 (etapa 1): o shell declarado por quem escreveu o comando. Só um dos MEDIDOS nesta máquina; fora deles, o fato
         // volta ao agente em vez de o código escolher outro.
-        const shellPedido = typeof args.shell === 'string' && args.shell.trim() ? args.shell.trim().toLowerCase() : undefined;
+        const shellPedido = shellPedidoEm(args.shell);
         const disponiveis = shellsDisponiveis();
         let shellDeclarado: ShellDeclaravel | undefined;
         if (shellPedido) {
@@ -1109,7 +1114,7 @@ export class ExecCommandTool implements ToolExecutor {
             if (relogioDaEspera) clearTimeout(relogioDaEspera);
             if (aTempo) { registroDeProcessos.remover(reg.numero); return comExecucao(aTempo); }
             emSegundoPlano = true;
-            log.info(`[EXEC-SEGUNDO-PLANO] nº ${reg.numero} segue rodando após ${Math.round(espera / 1000)} s — pid=${reg.pid} comando="${command.slice(0, 120)}"`);
+            log.info(`[EXEC-SEGUNDO-PLANO] nº ${reg.numero} segue rodando após ${Math.round(espera / 1000)} s — pid=${reg.pid} comando="${trechoSemCredenciais(command, 120)}"`);
             return comExecucao(estadoDoProcesso(reg, 'segue rodando em segundo plano'));
         }
         const r = await fim;

@@ -8,6 +8,7 @@
  * NormalizedResponse → mensagens Discord (embeds, files, etc.)
  */
 
+import { tabelasEmLista } from '../shared/tabelaEmLista';
 import {
     Client,
     GatewayIntentBits,
@@ -215,10 +216,11 @@ export class DiscordAdapter implements ChannelAdapter {
 
             if (response.format === 'markdown') {
                 // Discord supports markdown natively
-                if (response.text.length <= maxLen) {
-                    await channel.send(response.text);
+                const texto = tabelasEmLista(response.text); // o Discord não desenha tabela
+                if (texto.length <= maxLen) {
+                    await channel.send(texto);
                 } else {
-                    const chunks = this.splitIntoChunks(response.text, maxLen);
+                    const chunks = this.splitIntoChunks(texto, maxLen);
                     for (const chunk of chunks) {
                         await channel.send(chunk);
                         await new Promise(r => setTimeout(r, 100));

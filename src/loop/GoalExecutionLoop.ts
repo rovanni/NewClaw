@@ -5910,7 +5910,7 @@ ${REGRA_DA_RESPOSTA_FALADA}` : ''}`;
                 const reason = desfecho === 'erro'
                     ? 'Erro técnico durante a validação de conclusão — objetivo não pôde ser confirmado como concluído.'
                     : desfecho === 'saida_invalida'
-                        ? 'LLM de validação não retornou JSON válido'
+                        ? `A resposta do LLM de validação não pôde ser usada (${veredito.naoAvaliavelPorque ?? 'fora do formato'}) — objetivo não pôde ser confirmado como concluído.`
                         : 'Validação técnica indisponível (chamada ao LLM de validação falhou) — objetivo não pôde ser confirmado como concluído.';
                 return { achieved: false, reason };
             }

@@ -12,6 +12,7 @@
 
 import { ToolExecutor, ToolResult, ConfirmacaoDoDono } from '../loop/agentLoopTypes';
 import { MemoryManager, MemoryNode } from '../memory/MemoryManager';
+import { MemoryGovernor } from '../memory/MemoryGovernor';
 import type { MemoryFacade } from '../memory/MemoryFacade';
 import { modeloDeEmbedding } from '../memory/EmbeddingService';
 import { isProtectedNode, descreverNo, nomeDoNo } from '../memory/MemoryFacade';
@@ -44,13 +45,13 @@ export class MemoryWriteTool implements ToolExecutor {
             },
             id: { type: 'string', description: 'ID do nó — ou o NOME exato do nó, como memory_search mostra. Obrigatório para update/delete/reinforce. Para merge: o nó que vai absorver.' },
             type: { type: 'string', enum: ['identity', 'preference', 'project', 'context', 'fact', 'skill', 'infrastructure', 'trait', 'rule', 'strategy', 'knowledge'], description: 'Tipo do nó (apenas para create)' },
-            name: { type: 'string', description: 'Nome do nó (create/update)' },
+            name: { type: 'string', description: 'Nome do nó (create/update), como uma pessoa escreveria, com espaços: aparece para o usuário no recibo. Não é um identificador.' },
             content: { type: 'string', description: 'Conteúdo do nó (create/update)' },
             from: { type: 'string', description: 'ID ou nome exato do nó de origem (connect)' },
             to: { type: 'string', description: 'ID ou nome exato do nó de destino (connect)' },
             relation: { type: 'string', description: 'Tipo da relação (connect)' },
             merge_ids: { type: 'array', items: { type: 'string' }, description: 'Lista de IDs a mesclar no nó principal (merge). Esses nós serão removidos.' },
-            domain: { type: 'string', enum: ['core_identity', 'user_modeling', 'memory_graph', 'active_context', 'skills_tools', 'governance_safety', 'cognitive_architecture'], description: 'Domínio cognitivo do nó (create/update)' },
+            domain: { type: 'string', enum: ['core_identity', 'user_modeling', 'memory_graph', 'active_context', 'skills_tools', 'governance_safety', 'cognitive_architecture'], description: `Domínio cognitivo do nó (create/update). active_context é só para estado passageiro: vence em ${MemoryGovernor.DEFAULT_TTLS.active_context} dias sem atualização (projeto não vence).` },
             outcome: { type: 'string', enum: ['success', 'failure', 'partial'], description: 'Resultado da execução (reinforce)' },
             context: { type: 'string', description: 'Descrição opcional do contexto de execução (reinforce)' }
         },
@@ -310,7 +311,7 @@ export class MemoryWriteTool implements ToolExecutor {
             existing.name = name;
             existing.type = type as MemoryNode['type'];
             existing.content = content;
-            this.memoryManager.addNode(existing);
+            this.gravarAtualizado(existing);
 
             if (domain) this.facade.setNodeDomain(id, domain as string);
             await this.regenerateEmbedding(id, existing);
@@ -432,7 +433,9 @@ export class MemoryWriteTool implements ToolExecutor {
 
         if (name) node.name = name;
         if (content) node.content = content;
-        this.memoryManager.addNode(node);
+        // O arquivamento troca o tipo por `context` e guarda o de antes.
+        if (String(node.metadata?.archived) === 'true' && node.metadata?.original_type) node.type = node.metadata.original_type as MemoryNode['type'];
+        this.gravarAtualizado(node);
 
         if (domain) this.facade.setNodeDomain(id, domain as string);
 
@@ -442,6 +445,22 @@ export class MemoryWriteTool implements ToolExecutor {
         try { this.getCognitiveIndex().getSummaries([id]); } catch { /* non-fatal */ }
 
         return { success: true, output: `✅ Nó "${id}" atualizado.`, alteracao: `Atualizou: ${nomeDoNo(node)}` };
+    }
+
+    /**
+     * Grava o nó que o agente atualizou e o põe de volta em uso (S590, 28/12/2026). Antes, atualizar um nó vencido ou arquivado
+     * respondia "atualizado" e ele continuava fora da memória: o projeto venceu em 16/12 e ficou assim nas atualizações de 28/12.
+     */
+    private gravarAtualizado(node: MemoryNode): void {
+        if (String(node.metadata?.archived) === 'true') {
+            const { archived: _a, archived_at: _b, original_type: _c, ...metadata } = node.metadata ?? {};
+            node.metadata = metadata;
+            // Sem valor, a gravação classifica o conteúdo como num nó novo; o 0,1 do arquivamento não é a confiança dele.
+            node.confidence = undefined;
+            node.weight = undefined;
+        }
+        this.memoryManager.addNode(node);
+        this.facade.renovarValidade(node.id);
     }
 
     // ── CONNECT ────────────────────────────────────────────────

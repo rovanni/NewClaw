@@ -69,7 +69,9 @@ export class ConversationQueueManager {
      */
     enqueue(
         conversationId: string,
-        task: () => Promise<void>
+        task: () => Promise<void>,
+        /** false: trabalho que não veio de mensagem (disparo agendado). Não gasta o ACK da próxima mensagem do usuário. */
+        pedeAck = true
     ): EnqueueResult | BackpressureResult {
         const entry = this.getOrCreate(conversationId);
         const { queue } = entry;
@@ -87,7 +89,7 @@ export class ConversationQueueManager {
         const isBusy = running > 0 || waiting > 0;
 
         // Envia ACK somente no PRIMEIRO enqueue extra por burst
-        const sendAck = isBusy && !entry.ackSentForCurrentBurst;
+        const sendAck = pedeAck && isBusy && !entry.ackSentForCurrentBurst;
         if (sendAck) {
             entry.ackSentForCurrentBurst = true;
         }

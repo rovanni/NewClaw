@@ -113,7 +113,7 @@ async function main(): Promise<void> {
         assert(iSuf > 0 && iSuf < iTimedOut && iSuf < iDivisao, 'roda depois do roteador e ANTES da divisão goal × agente (os dois caminhos passam por ela)');
         assert(/\(routerRequiresTools \|\| routerRequiresGoal\) && process\.env\.VALIDACAO_SUFICIENCIA !== 'off'/.test(src), 'só para pedidos de ferramenta/planejamento; desligável');
         const blocoPergunta = src.slice(src.indexOf("if (decisao.acao === 'perguntar') {"), src.indexOf("if (decisao.acao === 'perguntar') {") + 800);
-        assert(/return this\.guardarEsclarecimento\(sessionKey, message, decisao\.pergunta/.test(blocoPergunta),
+        assert(/const pergunta = decisao\.pergunta\?\.trim\(\) \|\|[\s\S]+return this\.guardarEsclarecimento\(sessionKey, message, pergunta\)/.test(blocoPergunta),
             'pergunta → guarda o pedido com a pergunta (a resposta volta junta) e devolve a pergunta do modelo');
         assert(/this\.pendingClarifications\.set\(sessionKey, \{ originalMessage, timestamp: Date\.now\(\), pergunta \}\)/.test(src)
             && !/this\.pendingClarifications\.set\(sessionKey, \{ originalMessage: message, timestamp: Date\.now\(\) \}\)/.test(src),
