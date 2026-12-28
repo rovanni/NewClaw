@@ -44,6 +44,17 @@ function contagem(n: unknown): number | undefined {
     return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
+/**
+ * O texto é só marcador de controle do modelo (`<|tool_response>`, `<|im_end|>`)? É resposta vazia: o modelo encerrou sem escrever nada, e
+ * o servidor devolveu o marcador como texto. Teste real (27/12/2026): um token gerado, entregue ao usuário como resposta.
+ * Um marcador é UM token; escrito como texto (alguém perguntou por ele) são vários, e aí é resposta.
+ */
+function soMarcadorDeControle(texto: string, tokensGerados: number | undefined): boolean {
+    const limpo = texto.trim();
+    if (!/^(?:<\|\w+\|?>\s*|<\w+\|>\s*)+$/.test(limpo)) return false;
+    return !tokensGerados || tokensGerados <= (limpo.match(/>/g) ?? []).length + 1;   // +1: há servidor que conta o token de fim
+}
+
 // Ollama native returns args as object; OpenAI-compat mode returns JSON string.
 function parseToolArgs(args: unknown): Record<string, unknown> {
     if (!args) return {};
@@ -630,6 +641,10 @@ export class OllamaProvider implements ILLMProvider {
         const elapsed = Date.now() - startTime;
         const interrupted = streamFailed || !sawDone || doneReason === 'length';
         registrarTelemetria();
+        if (soMarcadorDeControle(content, usage?.completion_tokens)) {
+            log.warn(`[${consumeId}] [STREAM-CONSUME] só marcador de controle no lugar da resposta (${content.trim()}) — tratada como vazia`);
+            content = '';
+        }
 
         // Some models (e.g. deepseek-v4-flash:cloud via Ollama) return their full response
         // in message.thinking instead of message.content. When content is empty but thinking
@@ -723,7 +738,8 @@ export class OllamaProvider implements ILLMProvider {
                 tele.entradaEnviadaTokens = contagem(nativa.prompt_eval_count);
                 tele.entradaEmCacheTokens = contagem(nativa.prompt_eval_cached_count);
             }
-            const content = message?.content || (cutByLimit ? '' : (message as unknown as { thinking?: string })?.thinking) || '';
+            const escrito = message?.content && !soMarcadorDeControle(message.content, contagem((data as { eval_count?: unknown }).eval_count)) ? message.content : '';
+            const content = escrito || (cutByLimit ? '' : (message as unknown as { thinking?: string })?.thinking) || '';
             return {
                 content,
                 toolCalls: message?.tool_calls?.map((tc: RawToolCall, i: number) => ({

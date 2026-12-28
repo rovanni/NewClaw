@@ -15,9 +15,13 @@
  * (f) Um resultado de ferramenta voltar a ir ao Ollama como mensagem do usuário quando se sabe quem o produziu: o modelo toma por
  * pedido o que uma página lida diz (medido: 20 de 20 sem a chamada, 2 de 20 com ela).
  *
+ * (g) O marcador de controle que o modelo escreve no lugar da resposta (`<|tool_response>`, um token só) ser entregue ao usuário, em vez
+ * de contar como resposta vazia, que é pedida de novo.
+ *
  * Execução: npx ts-node src/__tests__/regression/S584_HistoricoDeFerramentasChegaAoModelo.test.ts
  */
 import { OllamaProvider, paraMensagensDoOllama } from '../../core/OllamaProvider';
+import { ProviderFactory } from '../../core/ProviderFactory';
 import { OpenAIProvider } from '../../core/OpenAIProvider';
 import { AnthropicProvider } from '../../core/AnthropicProvider';
 import { converterParaGemini } from '../../core/GeminiProvider';
@@ -244,6 +248,35 @@ async function main(): Promise<void> {
         const sintese = (AgentLoop as unknown as { resultadosParaSintese(t: unknown, m: LLMMessage[], n: number): LLMMessage[] }).resultadosParaSintese(
             { steps: [{ type: 'tool_call', data: { tool: 'web_search', input: { q: 'x' } } }, { type: 'tool_result', data: { tool: 'web_search', success: true, output: 'achado' } }] }, [], 100_000);
         assert(sintese.length === 1 && sintese[0].ferramenta === 'web_search' && sintese[0].content.includes('achado'), 'síntese: o resultado leva o nome da ferramenta', sintese);
+    }
+
+    console.log('\n=== S584-8 — marcador de controle no lugar da resposta é resposta vazia ===');
+    {
+        // Cada chamada recebe o próximo texto do roteiro; devolve o que chegou a quem pediu e quantas chamadas houve.
+        const pedir = async (roteiro: Array<[string, number]>): Promise<{ content: string; chamadas: number }> => {
+            const real = globalThis.fetch;
+            let chamadas = 0;
+            globalThis.fetch = (async (url: unknown) => {
+                if (!String(url).endsWith('/api/chat')) return new Response('{}', { status: 200 });
+                const [content, eval_count] = roteiro[Math.min(chamadas++, roteiro.length - 1)];
+                return new Response(JSON.stringify({ message: { role: 'assistant', content }, done: true, done_reason: 'stop', eval_count }) + '\n', { status: 200 });
+            }) as unknown as typeof fetch;
+            try {
+                const pf = new ProviderFactory({ defaultProvider: 'ollama', ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'm' } as unknown as ConstructorParameters<typeof ProviderFactory>[0]);
+                const r = await pf.chatWithFallback([{ role: 'user', content: 'oi' }], undefined, 'ollama');
+                return { content: r.content, chamadas };
+            } finally { globalThis.fetch = real; }
+        };
+        for (const marcador of ['<|tool_response>', '<|im_end|>', '<tool_call|>', ' <|im_end|>\n<|im_end|> ']) {
+            const r = await pedir([[marcador, 1], ['Marina.', 3]]);
+            assert(r.content === 'Marina.' && r.chamadas === 2, `${JSON.stringify(marcador)} sozinho: a resposta é pedida de novo`, r);
+        }
+        const sempre = await pedir([['<|tool_response>', 1]]);
+        assert(!sempre.content.includes('tool_response') && sempre.chamadas === 3, 'só marcador em todas, com e sem streaming: nunca é entregue', sempre);
+        for (const [texto, tokens] of [['O marcador é <|im_end|>.', 9], ['<|im_end|>', 7], ['<b>', 1], ['<|', 1]] as Array<[string, number]>) {
+            const r = await pedir([[texto, tokens]]);
+            assert(r.content === texto && r.chamadas === 1, `${JSON.stringify(texto)} (${tokens} tokens) é resposta`, r);
+        }
     }
 
     console.log(`\n${'─'.repeat(60)}`);
