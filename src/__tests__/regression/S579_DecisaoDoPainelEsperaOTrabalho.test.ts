@@ -96,10 +96,10 @@ async function main(): Promise<void> {
         console.log('\n=== S579-4 — falhas ===');
         adapter.workflowCallback = async () => { throw new Error('quebrou'); };
         const cedo = await cru('s579-cedo');
-        assert(cedo.status === 500 && ((await cedo.json()) as any).error === 'quebrou', 'falha logo no início → 500 com o motivo', cedo.status);
+        assert(cedo.status === 500 && ((await cedo.json()) as any).code === 'erro_interno', 'falha logo no início → 500 com o código da falha (o motivo vai para o log: S595)', cedo.status);
         adapter.workflowCallback = async (userId) => { await adapter.sendDocument(userId, Buffer.from('x'), 'parcial.txt'); await passar(200); throw new Error('quebrou depois'); };
         const tarde = await decidir('s579-tarde');
-        assert(tarde.kind === 'rejected' && tarde.error === 'quebrou depois', 'falha depois do primeiro sinal de vida → o cliente recebe o motivo', tarde);
+        assert(tarde.kind === 'rejected' && /erro interno/.test(tarde.error), 'falha depois do primeiro sinal de vida → o cliente recebe a falha', tarde);
         assert(filaDe('s579-tarde')?.[0]?.attachments?.[0]?.fileName === 'parcial.txt', 'o arquivo já pronto não se perde: vai na próxima resposta', filaDe('s579-tarde'));
         adapter.workflowCallback = async () => { /* termina sem responder */ };
         const mudo = await cru('s579-mudo');
