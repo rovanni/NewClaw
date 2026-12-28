@@ -737,16 +737,26 @@ export class AgentController {
                 // A entrega final (sendToChat abaixo) já usava o channel real corretamente —
                 // essa era exatamente a assimetria leitura/escrita que a auditoria pediu pra achar.
                 const schedulerContext: ChannelContext = { channel, chatId, userId: chatId, correlationId: event.correlationId };
-                const result = await executarNaConversa(composeSessionKey({ channel, userId: chatId }), () => this.agentLoop.process(chatId, prompt, chatId, schedulerContext));
-                const texto = typeof result === 'string' ? result : result.text;
-                const saiu = await entregarAvisoDoDisparo(texto, aviso => entregar(aviso, typeof result === 'string' ? undefined : result.options), registrar);
-                if (!saiu) log.info(`[Scheduler] tarefa #${taskId}: disparo sem aviso, nada enviado (resposta="${texto.trim().slice(0, 40)}")`);
-                this._eventBus.emitAppEvent({
-                    type: EventTypes.SCHEDULER_COMPLETED,
-                    payload: { taskId, chatId },
-                    source: 'agent',
-                    correlationId: event.correlationId,
+                // Na fila da conversa, como uma mensagem: dois disparos no mesmo minuto rodam um depois do outro.
+                const aceito = this.messageBus.enfileirarNaConversa({ channel, userId: chatId }, async () => {
+                  try {
+                    const result = await executarNaConversa(composeSessionKey({ channel, userId: chatId }), () => this.agentLoop.process(chatId, prompt, chatId, schedulerContext));
+                    // Turno que não passa pela fila (objetivo retomado) ainda pode ocupar a trava: a recusa não é um aviso.
+                    if (typeof result !== 'string' && result.concurrentTurnRejected) throw new Error('outro turno ocupava a conversa; a tarefa não rodou');
+                    const texto = typeof result === 'string' ? result : result.text;
+                    const saiu = await entregarAvisoDoDisparo(texto, aviso => entregar(aviso, typeof result === 'string' ? undefined : result.options), registrar);
+                    if (!saiu) log.info(`[Scheduler] tarefa #${taskId}: disparo sem aviso, nada enviado (resposta="${texto.trim().slice(0, 40)}")`);
+                    this._eventBus.emitAppEvent({
+                        type: EventTypes.SCHEDULER_COMPLETED,
+                        payload: { taskId, chatId },
+                        source: 'agent',
+                        correlationId: event.correlationId,
+                    });
+                  } catch (e) {
+                    log.error(`[Scheduler] tarefa #${taskId}: disparo falhou`, e);
+                  }
                 });
+                if (!aceito) log.error(`[Scheduler] tarefa #${taskId}: fila da conversa cheia, o disparo não rodou`);
             } catch (e) {
                 log.error(`[EVENTBUS] scheduler.trigger handler failed:`, e);
             }

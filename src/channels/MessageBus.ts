@@ -645,6 +645,16 @@ export class MessageBus {
     }
 
     /**
+     * Roda na fila da conversa um trabalho que não veio de mensagem (o disparo agendado). Fora da fila, dois disparos no mesmo
+     * minuto, ou um disparo durante uma conversa, batiam na trava de turno: a tarefa não rodava e a pessoa recebia "Ainda estou
+     * processando sua mensagem anterior" sem ter mandado nada (produção, 28/12/2026 11:00). Não espera o fim: `/cancelar` pode
+     * tirar da fila o que ainda não começou. Devolve false com a fila cheia.
+     */
+    enfileirarNaConversa(alvo: { channel: string; userId: string }, trabalho: () => Promise<void>): boolean {
+        return !('rejected' in this.conversationQueues.enqueue(composeSessionKey(alvo), trabalho, false));
+    }
+
+    /**
      * Rede de segurança para complemento "órfão": um complemento capturado por
      * GoalOrchestrator.trySupplementActiveGoal() só é lido no próximo checkpoint de ciclo do
      * goal (GoalExecutionLoop.ts). Se o goal terminar (completed/failed/abandoned) ANTES desse
