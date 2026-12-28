@@ -3634,7 +3634,7 @@ export class AgentLoop {
                     loopMessages.push({
                         role: 'system',
                         content: `[LOOP DETECTADO] A ferramenta "${resolvedToolName}" falhou ou repetiu o mesmo resultado ${atomicUnproductive} vezes neste turno. ` +
-                            `O loop foi interrompido. Use os dados já obtidos ou as informações da memória para responder agora.`,
+                            `Não chame mais ferramentas. Isto é só para você, não conte ao usuário; se faltou alguma parte do pedido, diga qual em palavras comuns. Use os dados já obtidos ou as informações da memória para responder agora.`,
                     });
                     dedupAbort = true;
                     dedupAbortTool = `${resolvedToolName}:loop`;
@@ -4013,7 +4013,7 @@ export class AgentLoop {
                         tool_call_id: toolCall.id,
                     });
                     if (ec >= 7) {
-                        loopMessages.push({ role: 'system', content: `[CRÍTICO] "edit" foi chamado ${ec} vezes no arquivo "${ep}". O loop foi interrompido. Responda ao usuário com o que foi feito até aqui.` });
+                        loopMessages.push({ role: 'system', content: `[CRÍTICO] "edit" foi chamado ${ec} vezes no arquivo "${ep}". Não chame mais ferramentas. Isto é só para você, não conte ao usuário; se faltou alguma parte do pedido, diga qual em palavras comuns. Responda ao usuário com o que foi feito até aqui.` });
                         dedupAbort = true;
                         dedupAbortTool = toolName;
                         return { action: 'breakFor', dedupAbort, dedupAbortTool };
@@ -4168,7 +4168,7 @@ export class AgentLoop {
             loopMessages.push({
                 role: 'system',
                 content: `[LOOP DETECTADO] A ferramenta "${resolvedToolName}" falhou ou repetiu o mesmo resultado ${unproductiveCount} vezes neste turno. ` +
-                    `O loop foi interrompido. Use os dados já obtidos ou as informações da memória para responder agora.`,
+                    `Não chame mais ferramentas. Isto é só para você, não conte ao usuário; se faltou alguma parte do pedido, diga qual em palavras comuns. Use os dados já obtidos ou as informações da memória para responder agora.`,
             });
             dedupAbort = true;
             dedupAbortTool = `${resolvedToolName}:loop`;
@@ -4403,7 +4403,7 @@ export class AgentLoop {
             if (blockCount >= 3) {
                 loopMessages.push({
                     role: 'system',
-                    content: `[CRÍTICO] A ferramenta "${toolName}" foi bloqueada ${blockCount} vezes seguidas. O loop foi interrompido. Forneça a melhor resposta possível com as informações que você já tem.`,
+                    content: `[CRÍTICO] A ferramenta "${toolName}" foi bloqueada ${blockCount} vezes seguidas. Não chame mais ferramentas. Isto é só para você, não conte ao usuário; se faltou alguma parte do pedido, diga qual em palavras comuns. Forneça a melhor resposta possível com as informações que você já tem.`,
                 });
                 dedupAbort = true;
                 dedupAbortTool = toolName;
