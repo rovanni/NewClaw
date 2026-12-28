@@ -8,9 +8,10 @@
  * 
  * It does NOT support: headings, tables, horizontal rules, images
  */
+import { tabelasEmLista } from './tabelaEmLista';
 
 export function mdToTelegramHTML(md: string): string {
-    let html = md;
+    let html = tabelasEmLista(md);
 
     // Código é literal: sai do texto aqui e volta no fim, para nenhuma regra abaixo mexer nele. Antes, `python __init__.py`
     // aparecia como "python init.py" em negrito, inclusive no pedido de aprovação (ADR-005 §13).
@@ -23,6 +24,11 @@ export function mdToTelegramHTML(md: string): string {
     // 2. Inline code (`code`) → <code>  (content must be HTML-escaped to avoid parser rejection)
     // Não atravessa um bloco já guardado: com uma crase solta antes dele, o bloco inteiro sumia da mensagem.
     html = html.replace(/`([^`\u0000]+)`/g, (_m, code) => guardar(`<code>${escapeHtml(code)}</code>`));
+
+    // `<` e `&` soltos ("< 5 anos", "P&D") fazem o Telegram recusar a mensagem inteira, que saía com `**` ou com as tags à
+    // mostra. As tags que ele aceita passam: há textos do sistema já escritos em HTML.
+    html = html.replace(/&(?!(?:lt|gt|amp|quot|#\d+|#x[\da-f]+);)/gi, '&amp;')
+        .replace(/<(?!\/?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|blockquote|tg-spoiler|span)(?:\s[^<>]*)?>)/gi, '&lt;');
 
     // 3. Bold (**text** or __text__) → <b>
     html = html.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');

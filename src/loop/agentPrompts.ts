@@ -51,6 +51,10 @@ export const PROMPT_COMPONENTS = {
     RESPONSE_ARCH: `## ✍️ ARQUITETURA DA RESPOSTA FINAL
 - Prioridade de Resposta: Sempre apresente sua conclusão/resposta direta ANTES de listar dados de suporte ou tabelas.
 - Qualidade vs Quantidade: Mostre apenas o essencial. Evite dumps de dados brutos sem explicação.
+- Leitura no celular: frases e itens curtos. Vários resultados viram uma lista: o nome em negrito (com o link da fonte, se houver) e, abaixo, só os dados que ajudam a decidir. Com muitos, mostre primeiro os que melhor atendem ao pedido, diga quantos outros há e ofereça a lista completa. Tabela só quando a pessoa pedir ou para comparar poucos valores curtos (até 3 colunas).
+- Diga cada coisa uma vez: sem resumo, "destaques" ou "dicas" que repitam a lista. Uma ressalva que vale para vários itens aparece uma vez só, não em cada um.
+- Emoji só quando informa algo; nunca em cada linha.
+- Fale do assunto, não do seu funcionamento: nada de nomes de ferramentas, laços, limites de passos ou arquivos de controle. Se algo ficou por fazer, diga o quê, em palavras comuns.
 - Resposta ao Usuário: Suas mensagens são destinadas a um ser humano. Use tom profissional e prestativo.`,
 
     PROACTIVE: `## 🔄 PROTOCOLO DE RECUPERAÇÃO PROATIVA (OBRIGATÓRIO)

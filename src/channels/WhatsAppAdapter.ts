@@ -8,6 +8,7 @@
  * Autenticação via QR code ou pairing code.
  */
 
+import { tabelasEmLista } from '../shared/tabelaEmLista';
 import {
     makeWASocket,
     useMultiFileAuthState,
@@ -523,7 +524,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
     }
 
     private stripMarkdown(text: string): string {
-        return text
+        return tabelasEmLista(text)
             .replace(/\*\*(.*?)\*\*/g, '*$1*')
             .replace(/__(.*?)__/g, '_$1_')
             .replace(/~~(.*?)~~/g, '~$1~')

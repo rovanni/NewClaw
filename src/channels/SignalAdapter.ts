@@ -15,6 +15,7 @@
  *   5. Configurar SIGNAL_PHONE_NUMBER no .env
  */
 
+import { tabelasEmLista } from '../shared/tabelaEmLista';
 import { execFile } from 'child_process';
 import { errorMessage } from '../shared/errors';
 import { createServer, type Server } from 'http';
@@ -199,7 +200,7 @@ export class SignalAdapter implements ChannelAdapter {
             const hasStructuredOptions = response.options && response.options.length > 0
                 && response.options[0].value.startsWith('auth:');
 
-            let text = response.text;
+            let text = response.format === 'markdown' ? tabelasEmLista(response.text) : response.text;
             if (hasStructuredOptions && response.options) {
                 const optionsText = response.options
                     .map(opt => `${opt.label}: ${opt.value}`)
