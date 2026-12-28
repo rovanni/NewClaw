@@ -29,10 +29,11 @@ import {
 } from './ChannelAdapter';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
-import { protegerEntrada, mascararSegredos, detectarSegredos, avisoDeSegredoGuardado, avisoDeFalhaNoCofre } from '../shared/segredos';
+import { protegerEntrada, mascararSegredos, detectarSegredos, avisoDeSegredoGuardado, avisoDeFalhaNoCofre, type ContextoDaEntrada } from '../shared/segredos';
 import { ConversationQueueManager } from '../core/ConversationQueueManager';
 import { DEFAULT_BUDGET, historicoNoOrcamento } from '../loop/ContextBuilder';
 import type { GoalOrchestrator } from '../loop/GoalOrchestrator';
+import { ehSoUmaDecisao } from '../loop/WorkflowTypes';
 import type { ChannelContext } from '../loop/agentLoopTypes';
 
 const log = createLogger('MessageBus');
@@ -388,6 +389,17 @@ export class MessageBus {
         log.warn('resposta_sem_destino', `o canal ${msg.channel} não tem contexto vivo nem sendToChat; resposta não entregue`, { channel: msg.channel, userId: msg.userId });
     }
 
+    /** O que o cofre precisa saber da conversa. Um comando registrado, ou o "Confirmo" de um pedido, não é senha (S582). */
+    private contextoDoCofre(msg: NormalizedMessage): ContextoDaEntrada {
+        return {
+            ultimaFalaDoAssistente: this.ultimaFalaDoAssistente(msg),
+            ehComandoOuResposta: (texto) => {
+                const comando = texto.toLowerCase();
+                return this.priorityCommandHandlers.has(comando) || this.commandHandlers.has(comando) || ehSoUmaDecisao(texto);
+            },
+        };
+    }
+
     /** Contexto do cofre (S460). Falha ao ler o histórico não impede a proteção — só a deixa sem esse contexto. */
     private ultimaFalaDoAssistente(msg: NormalizedMessage): string | null {
         try { return this.sessionManager.ultimaFalaDoAssistente({ channel: msg.channel, userId: msg.userId }); } catch { return null; }
@@ -434,13 +446,13 @@ export class MessageBus {
         let guardados: string[] = [];
         let falhaNoCofre = '';
         try {
-            const protegida = protegerEntrada(msg.text, undefined, { ultimaFalaDoAssistente: this.ultimaFalaDoAssistente(msg) });
+            const protegida = protegerEntrada(msg.text, undefined, this.contextoDoCofre(msg));
             msg = { ...msg, text: protegida.texto };
             guardados = protegida.guardados;
         } catch (e) {
             falhaNoCofre = errorMessage(e);
             let texto = mascararSegredos(msg.text);
-            for (const v of detectarSegredos(texto, { ultimaFalaDoAssistente: this.ultimaFalaDoAssistente(msg) })) texto = texto.split(v).join('<SEGREDO:nao_guardado>');
+            for (const v of detectarSegredos(texto, this.contextoDoCofre(msg))) texto = texto.split(v).join('<SEGREDO:nao_guardado>');
             msg = { ...msg, text: texto };
         }
         if ((guardados.length > 0 || falhaNoCofre) && adapter) {

@@ -12,7 +12,7 @@ import { resolveHost, isDestructive } from './server_config';
 import { createLogger } from '../shared/AppLogger';
 import { errorMessage } from '../shared/errors';
 import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
-import { mascararSegredos } from '../shared/segredos';
+import { mascararSegredos, trechoSemCredenciais } from '../shared/segredos';
 import { linhaDaExecucao } from '../shared/argumentosDaChamada';
 import { podeMudarOAmbiente } from './exec_command';
 import { sinalDoTurno } from '../shared/turnCancellation';
@@ -123,7 +123,7 @@ export class SshExecTool implements ToolExecutor {
         const execucao = (fimDele: string): Pick<ToolResult, 'execucao'> =>
             podeMudarOAmbiente(this.name, args) ? { execucao: linhaDaExecucao(`Comando em ${hostAlias}`, command, fimDele) } : {};
 
-        log.info(`[SSH] Executing on ${sshTarget}: ${command.slice(0, 80)}${command.length > 80 ? '...' : ''}`);
+        log.info(`[SSH] Executing on ${sshTarget}: ${trechoSemCredenciais(command, 80)}`);
 
         try {
             const output = await new Promise<string>((resolve, reject) => {

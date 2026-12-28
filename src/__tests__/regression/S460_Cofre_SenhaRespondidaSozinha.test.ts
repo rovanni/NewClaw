@@ -51,9 +51,9 @@ console.log('\nFiação: MessageBus passa a última fala do assistente; SessionM
     const raiz = path.join(__dirname, '..', '..');
     const bus = fs.readFileSync(path.join(raiz, 'channels', 'MessageBus.ts'), 'utf-8');
     const sm = fs.readFileSync(path.join(raiz, 'session', 'SessionManager.ts'), 'utf-8');
-    assert(/protegerEntrada\(msg\.text, undefined, \{ ultimaFalaDoAssistente: this\.ultimaFalaDoAssistente\(msg\) \}\)/.test(bus),
+    assert(/protegerEntrada\(msg\.text, undefined, this\.contextoDoCofre\(msg\)\)/.test(bus) && /ultimaFalaDoAssistente: this\.ultimaFalaDoAssistente\(msg\)/.test(bus),
         'protegerEntrada recebe a última fala do assistente');
-    assert(/detectarSegredos\(texto, \{ ultimaFalaDoAssistente: this\.ultimaFalaDoAssistente\(msg\) \}\)/.test(bus),
+    assert(/detectarSegredos\(texto, this\.contextoDoCofre\(msg\)\)/.test(bus),
         'o caminho de falha do cofre usa o mesmo contexto (nada passa em claro)');
     const corpo = sm.slice(sm.indexOf('ultimaFalaDoAssistente(key'));
     assert(/this\.memory\.getRecentMessages\(this\.conversationId\(key\), 1\)/.test(corpo.slice(0, 400)) && /role === 'assistant'/.test(corpo.slice(0, 400)),
