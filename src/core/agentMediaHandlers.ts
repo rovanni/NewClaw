@@ -59,8 +59,8 @@ export interface VisionProfile {
     provider?: string;
 }
 
-/** O menor caso real de repetição no log (26/12/2026): "[Música]" cinco vezes. Abaixo disso, "sim, sim, sim" é fala. */
-const MINIMO_DE_PALAVRAS_REPETIDAS = 5;
+/** Três iguais ("sim, sim, sim") é fala; de quatro em diante é o laço do Whisper (na produção, 26/12/2026: "[Música]" cinco vezes). */
+const MINIMO_DE_PALAVRAS_REPETIDAS = 4;
 
 /**
  * Detecta a transcrição em laço do Whisper (a mesma palavra repetida em música, silêncio ou ruído), que não é fala.

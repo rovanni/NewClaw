@@ -24,7 +24,7 @@ function assert(c: boolean, m: string): void {
 console.log('\n🧪 S589 — pergunta curta por voz\n');
 for (const t of ['Como assim, remitente de teste?', 'Como fazer uma gelatina?', 'Quanto é 600 mais 600?', 'Quando é 12 mais 45', 'Onde fica isso?', 'Quem é ele?', 'Que horas são agora?', 'Como você disse em inglês?', 'Sim, sim, sim.', 'Não, não, não!'])
     assert(!isLikelyHallucination(t), `é fala: "${t}"`);
-for (const t of ['[Música]\n [Música]\n [Música]\n [Música]\n [Música]', 'tente tente tente tente tente tente', 'e aí e aí e aí e aí e aí e aí'])
+for (const t of ['tente tente tente tente', '[Música]\n [Música]\n [Música]\n [Música]\n [Música]', 'tente tente tente tente tente tente', 'e aí e aí e aí e aí e aí e aí'])
     assert(isLikelyHallucination(t), `é laço: "${t.replace(/\n/g, ' ')}"`);
 
 console.log(`\n${passed} passaram, ${failed} falharam`);
