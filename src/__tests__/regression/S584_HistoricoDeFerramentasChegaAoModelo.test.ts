@@ -253,13 +253,17 @@ async function main(): Promise<void> {
     console.log('\n=== S584-8 — marcador de controle no lugar da resposta é resposta vazia ===');
     {
         // Cada chamada recebe o próximo texto do roteiro; devolve o que chegou a quem pediu e quantas chamadas houve.
-        const pedir = async (roteiro: Array<[string, number]>): Promise<{ content: string; chamadas: number }> => {
+        const pedir = async (roteiro: Array<[string, number, string?]>): Promise<{ content: string; chamadas: number }> => {
             const real = globalThis.fetch;
             let chamadas = 0;
-            globalThis.fetch = (async (url: unknown) => {
+            globalThis.fetch = (async (url: unknown, init?: { body?: string }) => {
                 if (!String(url).endsWith('/api/chat')) return new Response('{}', { status: 200 });
-                const [content, eval_count] = roteiro[Math.min(chamadas++, roteiro.length - 1)];
-                return new Response(JSON.stringify({ message: { role: 'assistant', content }, done: true, done_reason: 'stop', eval_count }) + '\n', { status: 200 });
+                const [content, eval_count, thinking] = roteiro[Math.min(chamadas++, roteiro.length - 1)];
+                const fim = { done: true, done_reason: 'stop', eval_count };
+                // Por streaming o Ollama manda o raciocínio e o texto em pedaços separados; sem streaming, juntos.
+                const linhas = JSON.parse(init?.body ?? '{}').stream === false ? [{ message: { role: 'assistant', content, thinking }, ...fim }]
+                    : [...(thinking ? [{ message: { role: 'assistant', content: '', thinking } }] : []), { message: { role: 'assistant', content } }, { message: { role: 'assistant', content: '' }, ...fim }];
+                return new Response(linhas.map(l => JSON.stringify(l) + '\n').join(''), { status: 200 });
             }) as unknown as typeof fetch;
             try {
                 const pf = new ProviderFactory({ defaultProvider: 'ollama', ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'm' } as unknown as ConstructorParameters<typeof ProviderFactory>[0]);
@@ -273,6 +277,12 @@ async function main(): Promise<void> {
         }
         const sempre = await pedir([['<|tool_response>', 1]]);
         assert(!sempre.content.includes('tool_response') && sempre.chamadas === 3, 'só marcador em todas, com e sem streaming: nunca é entregue', sempre);
+        const pensou = await pedir([['<|tool_response>', 301, 'preciso ler o arquivo'], ['Marina.', 3]]);
+        assert(pensou.content === 'Marina.' && pensou.chamadas === 2, 'depois do raciocínio, que entra na contagem: pedida de novo', pensou);
+        const semprePensou = await pedir([['<|tool_response>', 301, 'preciso ler o arquivo']]);
+        assert(!/tool_response|preciso ler/.test(semprePensou.content) && semprePensou.chamadas === 3, 'nem o marcador nem o raciocínio são entregues no lugar da resposta', semprePensou);
+        const soPensou = await pedir([['', 9, 'A responsável é Marina.']]);
+        assert(soPensou.content === 'A responsável é Marina.', 'modelo que responde no campo do raciocínio segue valendo', soPensou);
         for (const [texto, tokens] of [['O marcador é <|im_end|>.', 9], ['<|im_end|>', 7], ['<b>', 1], ['<|', 1]] as Array<[string, number]>) {
             const r = await pedir([[texto, tokens]]);
             assert(r.content === texto && r.chamadas === 1, `${JSON.stringify(texto)} (${tokens} tokens) é resposta`, r);

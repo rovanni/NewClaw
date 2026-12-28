@@ -47,12 +47,13 @@ function contagem(n: unknown): number | undefined {
 /**
  * O texto é só marcador de controle do modelo (`<|tool_response>`, `<|im_end|>`)? É resposta vazia: o modelo encerrou sem escrever nada, e
  * o servidor devolveu o marcador como texto. Teste real (27/12/2026): um token gerado, entregue ao usuário como resposta.
- * Um marcador é UM token; escrito como texto (alguém perguntou por ele) são vários, e aí é resposta.
+ * Um marcador é UM token; escrito como texto (alguém perguntou por ele) são vários, e aí é resposta. Com raciocínio a contagem é dos dois
+ * juntos e não separa os casos: vale a forma.
  */
-function soMarcadorDeControle(texto: string, tokensGerados: number | undefined): boolean {
+function soMarcadorDeControle(texto: string, tokensGerados: number | undefined, raciocinou: boolean): boolean {
     const limpo = texto.trim();
     if (!/^(?:<\|\w+\|?>\s*|<\w+\|>\s*)+$/.test(limpo)) return false;
-    return !tokensGerados || tokensGerados <= (limpo.match(/>/g) ?? []).length + 1;   // +1: há servidor que conta o token de fim
+    return raciocinou || !tokensGerados || tokensGerados <= (limpo.match(/>/g) ?? []).length + 1;   // +1: há servidor que conta o token de fim
 }
 
 // Ollama native returns args as object; OpenAI-compat mode returns JSON string.
@@ -641,9 +642,10 @@ export class OllamaProvider implements ILLMProvider {
         const elapsed = Date.now() - startTime;
         const interrupted = streamFailed || !sawDone || doneReason === 'length';
         registrarTelemetria();
-        if (soMarcadorDeControle(content, usage?.completion_tokens)) {
+        if (soMarcadorDeControle(content, usage?.completion_tokens, !!thinking)) {
             log.warn(`[${consumeId}] [STREAM-CONSUME] só marcador de controle no lugar da resposta (${content.trim()}) — tratada como vazia`);
             content = '';
+            thinking = '';   // o modelo já tinha saído do raciocínio: ele não é a resposta que faltou
         }
 
         // Some models (e.g. deepseek-v4-flash:cloud via Ollama) return their full response
@@ -738,8 +740,9 @@ export class OllamaProvider implements ILLMProvider {
                 tele.entradaEnviadaTokens = contagem(nativa.prompt_eval_count);
                 tele.entradaEmCacheTokens = contagem(nativa.prompt_eval_cached_count);
             }
-            const escrito = message?.content && !soMarcadorDeControle(message.content, contagem((data as { eval_count?: unknown }).eval_count)) ? message.content : '';
-            const content = escrito || (cutByLimit ? '' : (message as unknown as { thinking?: string })?.thinking) || '';
+            const pensado = (message as unknown as { thinking?: string })?.thinking;
+            const soMarcador = soMarcadorDeControle(message?.content || '', contagem((data as { eval_count?: unknown }).eval_count), !!pensado);
+            const content = soMarcador ? '' : message?.content || (cutByLimit ? '' : pensado) || '';
             return {
                 content,
                 toolCalls: message?.tool_calls?.map((tc: RawToolCall, i: number) => ({
