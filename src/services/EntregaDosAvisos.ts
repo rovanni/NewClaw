@@ -275,7 +275,7 @@ export function chaveDoComplemento(entregaDoCabecalho: number): string {
     return `entrega:${entregaDoCabecalho}:complemento`;
 }
 
-const AVISO_DE_REENVIO = '↻ Reenvio: o envio anterior deste aviso não foi confirmado; ele pode ter chegado antes.';
+export const AVISO_DE_REENVIO = '↻ Reenvio: o envio anterior deste aviso não foi confirmado; ele pode ter chegado antes.';
 
 export class EntregaDosAvisos {
     private readonly limites: LimitesDaEntrega;

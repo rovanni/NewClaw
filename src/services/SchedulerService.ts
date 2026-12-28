@@ -184,16 +184,14 @@ export function avisoDoDisparo(texto: string): string | undefined {
     return /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(resto) ? resto : undefined;
 }
 
-/** Entrega o aviso e o grava no histórico, para o agente saber, no próximo turno, o que saiu. `false`: disparo em silêncio. */
+/** Entrega o aviso, quando há um. `false`: disparo em silêncio. Quem entrega grava no histórico, quando o aviso chega. */
 export async function entregarAvisoDoDisparo(
     texto: string,
-    entregar: (aviso: string) => Promise<void>,
-    registrar: (aviso: string) => Promise<unknown>,
+    entregar: (aviso: string) => Promise<unknown>,
 ): Promise<boolean> {
     const aviso = avisoDoDisparo(texto);
     if (aviso === undefined) return false;
     await entregar(aviso);
-    await registrar(aviso).catch(err => log.error('record_scheduled_message_failed', err));
     return true;
 }
 
