@@ -8,6 +8,7 @@
  * Todo output recebe NormalizedResponse.
  */
 
+import { tabelasEmLista } from '../shared/tabelaEmLista';
 import { Bot, Context, InputFile, InlineKeyboard, GrammyError, HttpError } from 'grammy';
 import { errorMessage } from '../shared/errors';
 import {
@@ -349,7 +350,7 @@ export class TelegramAdapter implements ChannelAdapter {
                     try {
                         await ctx.reply(html, { parse_mode: 'HTML', reply_markup: keyboard });
                     } catch {
-                        await ctx.reply(response.text, { reply_markup: keyboard });
+                        await ctx.reply(tabelasEmLista(response.text), { reply_markup: keyboard });
                     }
                 } else {
                     const chunks = this.splitIntoChunks(html, maxLen);
@@ -422,7 +423,7 @@ export class TelegramAdapter implements ChannelAdapter {
         };
         try {
             if (text.length <= maxLen) {
-                await enviarParte(text, response.text);
+                await enviarParte(text, response.format === 'markdown' ? tabelasEmLista(response.text) : response.text);
             } else {
                 const chunks = this.splitIntoChunks(text, maxLen);
                 for (const chunk of chunks) {

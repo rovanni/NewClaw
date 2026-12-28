@@ -3148,13 +3148,14 @@ export class AgentLoop {
                 const successLine  = successTools.length > 0 ? `Ferramentas que FUNCIONARAM: ${successTools.join(', ')}` : '';
                 const failLine     = failedTools.length  > 0 ? `Ferramentas que FALHARAM: ${failedTools.join(', ')}` : '';
                 return (
-                    `ATENÇÃO: O loop foi interrompido porque a ferramenta "${dedupAbortTool}" foi chamada repetidamente.\n\n` +
+                    `O trabalho parou antes do fim: a ferramenta "${dedupAbortTool}" foi chamada repetidamente. Isto é só para você; não vai na resposta.\n\n` +
                     `Resultado real das ações executadas:\n${toolSummary}\n\n` +
                     (successLine ? `${successLine}\n` : '') +
                     (failLine    ? `${failLine}\n`    : '') +
                     `\nIMPORTANTE: NÃO invente falhas para ferramentas listadas como "success" acima.\n` +
-                    `Explique ao usuário: (1) o que foi executado com sucesso, (2) qual etapa ficou pendente e por quê, ` +
-                    `(3) como prosseguir. Seja direto e honesto.`
+                    `Responda ao pedido com o que foi obtido, começando pelo que interessa ao usuário. Se faltou alguma parte do pedido, ` +
+                    `diga qual em uma frase, em palavras comuns, e o que pode ser feito a seguir. Não escreva um relatório da execução: ` +
+                    `nada de lista de passos feitos, nomes de ferramentas, repetição, limite ou arquivos de controle. Seja direto e honesto.`
                 );
             })();
             // Distinguish info-retrieval tools from file-operation tools so the synthesis
