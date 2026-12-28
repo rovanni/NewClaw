@@ -178,7 +178,7 @@ export function createChatRouter(ctx: DashboardContext): Router {
                     // Só o comando/alvo, para a interface poder mostrar o que está sendo aprovado.
                     // Nunca o objeto inteiro de params: pode conter conteúdo grande de arquivo.
                     // A credencial que veio do resultado de outro passo não aparece, como no texto do pedido (ADR-005 §13).
-                    detail: typeof t.params?.command === 'string' ? comandoParaOCartao(t.params.command)
+                    detail: typeof t.params?.command === 'string' ? [confirmacao?.acao, comandoParaOCartao(t.params.command)].filter(Boolean).join('\n')
                         : confirmacao ? [confirmacao.acao, ...confirmacao.detalhes.map(d => `• ${d}`)].join('\n')
                         : undefined,
                     createdAt: t.createdAt,

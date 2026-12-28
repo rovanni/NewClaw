@@ -209,10 +209,14 @@ export interface ToolExecutor {
     execute(args: Record<string, unknown>): Promise<ToolResult>;
 }
 
-/** ADR-028: o que uma chamada apagaria, mostrado no pedido de confirmação. */
+/** ADR-028: o que uma chamada apagaria, mostrado no pedido de confirmação. Também a troca de chave de servidor (ADR-005 §14). */
 export interface ConfirmacaoDoDono {
     acao: string;
     detalhes: string[];
+    /** O que a pessoa precisa saber antes de confirmar. Sem ele, vale o aviso de apagar dado. */
+    aviso?: string;
+    /** O pedido mostra também os argumentos da chamada: aqui é o comando que diz o que vai mudar. */
+    mostrarArgumentos?: true;
 }
 
 export interface LoopMetrics {

@@ -6,7 +6,7 @@
  *           Uses -i to specify the SSH key explicitly.
  */
 
-import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
+import { ToolExecutor, ToolResult, ConfirmacaoDoDono } from '../loop/agentLoopTypes';
 import { execFile, type ExecFileException } from 'child_process';
 import { resolveHost, isDestructive } from './server_config';
 import { createLogger } from '../shared/AppLogger';
@@ -14,7 +14,8 @@ import { errorMessage } from '../shared/errors';
 import { mensagemNoLimite } from '../shared/orcamentoDeTexto';
 import { mascararSegredos, trechoSemCredenciais } from '../shared/segredos';
 import { linhaDaExecucao } from '../shared/argumentosDaChamada';
-import { podeMudarOAmbiente } from './exec_command';
+import { isReadOnlyExecCommand, podeMudarOAmbiente } from './exec_command';
+import { confirmacaoDaTrocaDeChave, mudaConfiancaDeHost, recusaPorChaveTrocada } from '../shared/confiancaDeHostSsh';
 import { sinalDoTurno } from '../shared/turnCancellation';
 
 const log = createLogger('SshExecTool');
@@ -75,6 +76,13 @@ export class SshExecTool implements ToolExecutor {
         },
         required: ['host', 'command']
     };
+
+    /** O comando roda no servidor e muda em quem ELE confia: a mesma pergunta do `exec_command` (ADR-005 §14). */
+    confirmacaoDoDono(args: Record<string, unknown>): ConfirmacaoDoDono | null {
+        const comando = String(args.command ?? '');
+        if (!mudaConfiancaDeHost(comando) || isReadOnlyExecCommand('exec_command', { command: comando })) return null;
+        return confirmacaoDaTrocaDeChave(String(args.host ?? ''));
+    }
 
     async execute(args: Record<string, any>): Promise<ToolResult> {
         const hostAlias = args.host as string;
@@ -163,6 +171,8 @@ export class SshExecTool implements ToolExecutor {
 
             // Friendly error messages — falhas de CONEXÃO SSH (chave/rede), distintas de um
             // comando remoto que rodou e saiu com exit code ≠ 0 (tratado no fallback abaixo).
+            const chaveTrocada = recusaPorChaveTrocada(conexao, sshTarget);
+            if (chaveTrocada) return { success: false, output: '', error: chaveTrocada };
             if (conexao.includes('Permission denied')) {
                 return {
                     success: false,

@@ -6,10 +6,11 @@
  * Suporta execução remota via ssh://host/command.
  */
 
-import { ToolExecutor, ToolResult } from '../loop/agentLoopTypes';
+import { ToolExecutor, ToolResult, ConfirmacaoDoDono } from '../loop/agentLoopTypes';
 import { spawn, execFile, type SpawnOptions } from 'child_process';
 import fs from 'fs';
 import { resolveHost, isDestructive } from './server_config';
+import { confirmacaoDaTrocaDeChave, mudaConfiancaDeHost } from '../shared/confiancaDeHostSsh';
 import path from 'path';
 import { errorMessage } from '../shared/errors';
 import { createLogger } from '../shared/AppLogger';
@@ -706,6 +707,13 @@ export class ExecCommandTool implements ToolExecutor {
         },
         required: []
     }; }
+
+    /** Trocar ou dispensar a chave de um servidor é decisão da pessoa, em todos os modos (ADR-005 §14). */
+    confirmacaoDoDono(args: Record<string, unknown>): ConfirmacaoDoDono | null {
+        const comando = String(args.command ?? '');
+        if (!mudaConfiancaDeHost(comando) || isReadOnlyExecCommand(this.name, args)) return null;
+        return confirmacaoDaTrocaDeChave(comando.match(/^ssh:\/\/([a-zA-Z0-9_-]+)\//)?.[1] ?? 'a máquina do NewClaw');
+    }
 
     async execute(args: Record<string, any>): Promise<ToolResult> {
         let command = args.command as string;
