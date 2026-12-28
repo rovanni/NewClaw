@@ -35,3 +35,9 @@ export function toError(e: unknown): Error {
 export function isNodeError(e: unknown): e is NodeJS.ErrnoException {
     return e instanceof Error && ('code' in e || 'errno' in e);
 }
+
+/**
+ * Erro cuja mensagem foi escrita para a pessoa ler: diz o que ela pode fazer e não traz caminho da máquina, SQL nem resposta crua
+ * de biblioteca. É o único erro lançado que o painel mostra como veio (`dashboard/routes/respostaDeErro.ts`).
+ */
+export class ErroParaOUsuario extends Error {}

@@ -1,6 +1,6 @@
 import express, { Router, Request, Response } from 'express';
 import { exec, spawn } from 'child_process';
-import { errorMessage } from '../../shared/errors';
+import { ErroParaOUsuario, errorMessage } from '../../shared/errors';
 import { createLogger } from '../../shared/AppLogger';
 import fs from 'fs';
 import path from 'path';
@@ -10,6 +10,7 @@ import { rateLimit } from 'express-rate-limit';
 import { configuracaoDoSync, nomeDaSubpasta, lerManifesto, ultimoRelatorio } from '../../core/syncAgent';
 import { applyEnvUpdates } from '../../shared/envSerializer';
 import { decodificarSaidaDoConsole, leitorDeSaidaDoConsole } from '../../shared/ambienteDeExecucao';
+import { responderErro } from './respostaDeErro';
 
 const log = createLogger('Maintenance');
 
@@ -51,7 +52,8 @@ function validateSqliteFile(filePath: string): void {
     try {
         const row = db.prepare('PRAGMA integrity_check').get() as { integrity_check: string } | undefined;
         if (row?.integrity_check !== 'ok') {
-            throw new Error(`Arquivo SQLite corrompido: integrity_check retornou "${row?.integrity_check}"`);
+            log.warn(`integrity_check: ${row?.integrity_check}`);
+            throw new ErroParaOUsuario('O banco está corrompido.');
         }
     } finally {
         db.close();
@@ -346,7 +348,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             saveBackupConfig(cfg);
             res.json({ success: true, config: cfg });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -364,7 +366,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
                 .slice(0, 50);
             res.json({ success: true, backups: files });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -383,7 +385,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             log.info(`Backup do sistema criado: ${dest}`);
             res.json({ success: true, backup: { name: `system-${ts}.bak`, size: stat.size, sizeHuman: formatBytes(stat.size), createdAt: stat.mtime.toISOString() } });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -408,7 +410,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             log.info(`Backup do banco criado: ${dest}`);
             res.json({ success: true, backup: { name: `database-${ts}.db`, size: stat.size, sizeHuman: formatBytes(stat.size), createdAt: stat.mtime.toISOString() } });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -441,7 +443,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             try {
                 validateSqliteFile(filePath);
             } catch (validationErr) {
-                return res.status(422).json({ success: false, error: `Backup inválido ou corrompido — restauração cancelada. ${errorMessage(validationErr)}` });
+                return responderErro(res, validationErr, { status: 422, antes: 'Backup inválido ou corrompido — restauração cancelada:' });
             }
 
             // Database: cria backup de segurança via Online Backup API, depois aplica restore
@@ -483,7 +485,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             setTimeout(() => process.exit(0), 500);
             return res.json({ success: true, message: 'Restauração do banco agendada. O processo será reiniciado.' });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -501,7 +503,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             log.info(`Backup do conhecimento criado: ${name} (${formatBytes(stat.size)}; memórias=${manifesto.contagens.memorias}, skills=${manifesto.contagens.skills})`);
             res.json({ success: true, backup: { name, size: stat.size, sizeHuman: formatBytes(stat.size), createdAt: stat.mtime.toISOString() }, manifesto });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -514,7 +516,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             const { manifesto, avisos } = await lerPacote(filePath);
             res.json({ success: true, manifesto, avisos });
         } catch (err) {
-            res.status(422).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err, { status: 422 });
         }
     });
 
@@ -530,7 +532,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             res.json({ success: true, relatorio, message: 'Conhecimento restaurado. O NewClaw será reiniciado para carregar o banco.' });
             setTimeout(() => process.exit(0), 800);
         } catch (err) {
-            res.status(422).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err, { status: 422 });
         }
     });
 
@@ -545,7 +547,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             log.info(`Conhecimento importado de ${safe}: memórias=${relatorio.memorias.importadas} (já existiam ${relatorio.memorias.jaExistiam}, revisar ${relatorio.memorias.paraRevisar}) skills novas=${relatorio.skills.novas}`);
             res.json({ success: true, relatorio });
         } catch (err) {
-            res.status(err instanceof SincronizacaoEmAndamento ? 409 : 422).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err, { status: err instanceof SincronizacaoEmAndamento ? 409 : 422 });
         }
     });
 
@@ -578,7 +580,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
                         validateSqliteFile(tmp);
                     } catch (validationErr) {
                         fs.unlinkSync(tmp);
-                        return res.status(422).json({ success: false, error: `Arquivo SQLite inválido ou corrompido — upload rejeitado. ${errorMessage(validationErr)}` });
+                        return responderErro(res, validationErr, { status: 422, antes: 'Arquivo SQLite inválido ou corrompido — upload rejeitado:' });
                     }
                 }
 
@@ -588,7 +590,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
                         await lerPacote(tmp);
                     } catch (validationErr) {
                         fs.unlinkSync(tmp);
-                        return res.status(422).json({ success: false, error: `Backup de conhecimento inválido — envio rejeitado: ${errorMessage(validationErr)}` });
+                        return responderErro(res, validationErr, { status: 422, antes: 'Backup de conhecimento inválido — envio rejeitado:' });
                     }
                 }
 
@@ -597,7 +599,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
                 log.info(`Backup enviado: ${safe} (${formatBytes(stat.size)})`);
                 res.json({ success: true, backup: { name: safe, size: stat.size, sizeHuman: formatBytes(stat.size), createdAt: stat.mtime.toISOString() } });
             } catch (err) {
-                res.status(500).json({ success: false, error: errorMessage(err) });
+                responderErro(res, err);
             }
         }
     );
@@ -614,14 +616,13 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             // the connection, causing "O arquivo não estava disponível no site" in the browser.
             res.download(filePath, filename, (err) => {
                 if (err && !res.headersSent) {
-                    log.error(`Erro ao enviar backup ${filename}: ${errorMessage(err)}`);
-                    res.status(500).json({ success: false, error: errorMessage(err) });
+                    responderErro(res, err);
                 } else if (err) {
                     log.error(`Erro durante streaming de ${filename}: ${errorMessage(err)}`);
                 }
             });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -664,7 +665,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
                 relatorio: ultimoRelatorio(c) ?? null,
             });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -685,9 +686,9 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             if (pasta) {
                 try {
                     fs.accessSync(pasta, fs.constants.R_OK | fs.constants.W_OK);
-                    if (!fs.statSync(pasta).isDirectory()) throw new Error('não é uma pasta');
+                    if (!fs.statSync(pasta).isDirectory()) throw new ErroParaOUsuario('não é uma pasta');
                 } catch (e) {
-                    return res.status(400).json({ success: false, error: `pasta indisponível ou sem permissão de escrita: ${errorMessage(e)}` });
+                    return responderErro(res, e, { status: 400, antes: 'pasta indisponível ou sem permissão de escrita:' });
                 }
             }
             if (ligado && (!pasta || !nome)) return res.status(400).json({ success: false, error: 'para ligar, informe a pasta e o nome desta instalação' });
@@ -709,7 +710,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
             log.info(`[SYNC] configuração salva: ligado=${updates.SYNC_LIGADO} nome=${nome || '-'} intervalo=${updates.SYNC_INTERVALO_MIN} agendado=${agendado}`);
             res.json({ success: true, config: configuracaoDoSync(), agendado });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -722,7 +723,7 @@ export function createMaintenanceRouter(ctx: { controller?: unknown } = {}): Rou
         try {
             res.json({ success: true, relatorio: await agente.agora() });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 

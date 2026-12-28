@@ -5,6 +5,7 @@
  * shell, dentro da pasta da integração) e controla o processo dela no PM2. Não sabe qual integração é: tudo vem do
  * manifesto. Rede, processos e PM2 entram por injeção, para os testes rodarem sem nada disso.
  */
+import { ErroParaOUsuario } from '../../shared/errors';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -62,7 +63,7 @@ const CACHE_MS = 5 * 60 * 1000;
 /** `revisar`: a atualização precisa que a pessoa veja as escolhas e as licenças de novo (o painel abre a configuração). */
 export type MotivoDoErro = 'revisar';
 
-export class ErroDaIntegracao extends Error {
+export class ErroDaIntegracao extends ErroParaOUsuario {
     constructor(message: string, readonly status = 400, readonly motivo?: MotivoDoErro) { super(message); }
 }
 

@@ -24,6 +24,7 @@ import { LOCAL_MODEL_EXTENSIONS } from '../../shared/localModelFile';
 import { perfilDoJuizDoProcesso } from '../../validation/perfilDoJuiz';
 import { medirVelocidadeDoJuiz } from '../../validation/sondagemDoJuiz';
 import { obterMotor } from '../../validation/motorPadrao';
+import { responderErro, textoDoErro } from './respostaDeErro';
 
 const log = createLogger('ModelsRoute');
 
@@ -351,7 +352,7 @@ export function createModelsRouter(ctx: DashboardContext): Router {
             const models = await ctx.modelRegistryService.getCatalog(forceRefresh);
             res.json({ success: true, models, health: ctx.modelRegistryService.getLastHealth() });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -378,7 +379,7 @@ export function createModelsRouter(ctx: DashboardContext): Router {
                 }));
             res.json({ success: true, modelos });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -403,7 +404,7 @@ export function createModelsRouter(ctx: DashboardContext): Router {
                 res.json({ success: true, resultado });
             } finally { medindo.delete(modelo); }
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -445,7 +446,7 @@ export function createModelsRouter(ctx: DashboardContext): Router {
         } catch (err) {
             // Pasta inexistente/sem permissão é resultado da busca, não erro do dashboard — a UI
             // precisa da mensagem para mostrar ao usuário o que corrigir no caminho digitado.
-            return res.json({ success: true, configured: true, dir, models: [], error: errorMessage(err) });
+            return res.json({ success: true, configured: true, dir, models: [], error: textoDoErro(res, err) });
         }
 
         // Ids que algum provider realmente serve agora (o discovery já roda para Ollama e para
@@ -572,7 +573,7 @@ export function createModelsRouter(ctx: DashboardContext): Router {
                 .filter(e => e.isFile() && LOCAL_MODEL_EXTENSIONS.includes(path.extname(e.name).toLowerCase()))
                 .map(e => e.name);
         } catch (err) {
-            return res.status(400).json({ success: false, error: errorMessage(err) });
+            return responderErro(res, err, { status: 400 });
         }
         const file = available.find(name => name === requested);
         if (!file) return res.status(400).json({ success: false, error: `Modelo "${requested}" não encontrado na pasta configurada` });
@@ -624,7 +625,7 @@ export function createModelsRouter(ctx: DashboardContext): Router {
             child.unref();
             fs.closeSync(logFd);
         } catch (err) {
-            return res.status(500).json({ success: false, error: `Falha ao iniciar o servidor: ${errorMessage(err)}` });
+            return responderErro(res, err, { antes: 'Falha ao iniciar o servidor:' });
         }
         // PID em disco para que o dashboard reencontre o servidor depois de um restart — sem isto
         // ele sobreviveria, mas ficaria "órfão": a UI não saberia qual modelo está no ar nem teria
@@ -633,7 +634,7 @@ export function createModelsRouter(ctx: DashboardContext): Router {
 
         localServer = { child, file, port, startedAt: Date.now() };
         let exitedEarly = '';
-        child.on('error', err => { exitedEarly = errorMessage(err); });
+        child.on('error', err => { exitedEarly = textoDoErro(res, err); });
         child.on('exit', code => {
             if (localServer?.child === child) localServer = null;
             if (!exitedEarly) {

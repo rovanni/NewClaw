@@ -7,8 +7,8 @@
  * PUT  /api/avisos/canal         troca o canal { canal, conversa? } (D2; o painel é do dono, T5)
  */
 import { Router, Request, Response } from 'express';
-import { errorMessage } from '../../shared/errors';
 import { DashboardContext } from './types';
+import { responderErro } from './respostaDeErro';
 
 export function createAvisosRouter(ctx: DashboardContext): Router {
     const router = Router();
@@ -26,7 +26,7 @@ export function createAvisosRouter(ctx: DashboardContext): Router {
             if (bruto !== undefined && depois === undefined) return res.status(400).json({ error: '"depois" precisa ser um número inteiro.' });
             res.json({ success: true, avisos: avisos.avisos(depois) });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -37,7 +37,7 @@ export function createAvisosRouter(ctx: DashboardContext): Router {
             if (!/^\d+$/.test(id)) return res.status(400).json({ error: 'id inválido.' });
             res.json({ success: true, marcado: avisos.marcarVisto(Number(id)) });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -47,7 +47,7 @@ export function createAvisosRouter(ctx: DashboardContext): Router {
             const preferencia = avisos.preferencia();
             res.json({ success: true, preferencia, descricao: preferencia ? avisos.descrever(preferencia) : null, opcoes: avisos.opcoes() });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -61,7 +61,7 @@ export function createAvisosRouter(ctx: DashboardContext): Router {
             if (!r.ok) return res.status(400).json({ error: r.erro });
             res.json({ success: true, preferencia: r.preferencia, descricao: avisos.descrever(r.preferencia) });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 

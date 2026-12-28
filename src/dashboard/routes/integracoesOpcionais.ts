@@ -16,9 +16,9 @@
  * checagem de origem contra CSRF.
  */
 import { Router, Request, Response } from 'express';
-import { errorMessage } from '../../shared/errors';
 import { createLogger } from '../../shared/AppLogger';
 import { ErroDaIntegracao, GerenciadorDeIntegracoes } from '../integracoesOpcionais/gerenciador';
+import { responderErro, textoDoErro } from './respostaDeErro';
 
 const log = createLogger('IntegracoesOpcionais');
 
@@ -26,10 +26,9 @@ export function createIntegracoesOpcionaisRouter(gerenciador: GerenciadorDeInteg
     const router = Router();
 
     const responder = (res: Response, e: unknown) => {
-        const status = e instanceof ErroDaIntegracao ? e.status : 500;
-        if (status >= 500) log.warn(`integração opcional: ${errorMessage(e)}`);
-        const motivo = e instanceof ErroDaIntegracao ? e.motivo : undefined;
-        res.status(status).json({ error: errorMessage(e), ...(motivo ? { motivo } : {}) });
+        if (!(e instanceof ErroDaIntegracao)) return responderErro(res, e);
+        if (e.status >= 500) log.warn(`integração opcional: ${e.message}`);
+        res.status(e.status).json({ error: e.message, ...(e.motivo ? { motivo: e.motivo } : {}) });
     };
     const escolhasDo = (req: Request): Record<string, unknown> => {
         const e = req.body?.escolhas;
@@ -43,7 +42,7 @@ export function createIntegracoesOpcionaisRouter(gerenciador: GerenciadorDeInteg
                 const m = await gerenciador.manifesto(item.id);
                 lista.push({ id: m.id, nome: m.nome, descricao: m.descricao, site: m.site, ...(m.icone ? { icone: m.icone } : {}), ...(await gerenciador.estado(m)) });
             } catch (e) {
-                lista.push({ id: item.id, erro: errorMessage(e) });
+                lista.push({ id: item.id, erro: textoDoErro(res, e) });
             }
         }
         res.json({ integracoes: lista });

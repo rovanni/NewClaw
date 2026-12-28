@@ -1,7 +1,6 @@
 import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import crypto from 'crypto';
-import { errorMessage } from '../../shared/errors';
 import { createLogger } from '../../shared/AppLogger';
 import { TrabalhoSemResposta } from '../../channels/WebChannelAdapter';
 import { DashboardContext } from './types';
@@ -13,6 +12,7 @@ import { comandoParaOCartao } from '../../loop/AuthorizationManager';
 import { VERSAO_DO_CONTRATO, projetarTrabalho, revisaoDoTrabalho, clienteValido, modeloQueRespondeu } from '../../shared/contratoDoTurno';
 import { composeSessionKey, parseSessionKey } from '../../session/SessionKeyFactory';
 import type { Goal } from '../../loop/GoalTypes';
+import { responderErro } from './respostaDeErro';
 
 // Reexportados para não quebrar call sites externos (ex: S14 test) — implementação real mora em
 // channels/ChannelAdapter.ts desde a issue 040/041 (ver comentário lá: Core também precisa desta
@@ -383,7 +383,7 @@ export function createChatRouter(ctx: DashboardContext): Router {
                 sessionId
             });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -447,7 +447,7 @@ export function createChatRouter(ctx: DashboardContext): Router {
                 ...(modelo ? { modelo } : {}),
             });
         } catch (err) {
-            res.status(500).json({ success: false, error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 

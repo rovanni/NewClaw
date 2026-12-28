@@ -3,6 +3,7 @@ import { errorMessage } from '../../shared/errors';
 import { createLogger } from '../../shared/AppLogger';
 import { MemoryManager } from '../../memory/MemoryManager';
 import { DashboardContext, DashboardNode, DashboardEdge } from './types';
+import { responderErro } from './respostaDeErro';
 
 const log = createLogger('Dashboardserver');
 
@@ -187,7 +188,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             const { nodes, edges } = ctx.memoryManager.getDashboardRepository().getGraph(type, limit);
             res.json({ success: true, nodes, edges });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -199,7 +200,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             const { nodes, edges } = ctx.memoryManager.getDashboardRepository().getNodeNeighborhood(nodeId, depth);
             res.json({ success: true, nodes, edges, center: nodeId, depth });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -224,7 +225,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
         try {
             const snapshots = ctx.memoryManager.listSnapshots() ?? [];
             res.json({ success: true, snapshots });
-        } catch (err) { res.status(500).json({ error: errorMessage(err) }); }
+        } catch (err) { responderErro(res, err); }
     });
 
     router.post('/snapshots', (req: Request, res: Response) => {
@@ -232,7 +233,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
         try {
             const id = ctx.memoryManager.createSnapshot(req.body.label as string);
             res.json({ success: true, id });
-        } catch (err) { res.status(500).json({ error: errorMessage(err) }); }
+        } catch (err) { responderErro(res, err); }
     });
 
     router.post('/snapshots/:id/restore', (req: Request, res: Response) => {
@@ -240,7 +241,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
         try {
             const ok = ctx.memoryManager.restoreSnapshot(String(req.params.id));
             ok ? res.json({ success: true }) : res.status(404).json({ error: 'Snapshot not found' });
-        } catch (err) { res.status(500).json({ error: errorMessage(err) }); }
+        } catch (err) { responderErro(res, err); }
     });
 
     router.delete('/snapshots/:id', (req: Request, res: Response) => {
@@ -248,7 +249,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
         try {
             const ok = ctx.memoryManager.deleteSnapshot(String(req.params.id));
             ok ? res.json({ success: true }) : res.status(404).json({ error: 'Snapshot not found' });
-        } catch (err) { res.status(500).json({ error: errorMessage(err) }); }
+        } catch (err) { responderErro(res, err); }
     });
 
     router.get('/stats', (_req: Request, res: Response) => {
@@ -262,7 +263,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
                 centrality: computeCentrality(allNodesForCentrality, allEdgesForCentrality)
             });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -273,7 +274,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             const review = computeMemoryReview(nodes as DashboardNode[], edges as DashboardEdge[]);
             res.json({ success: true, review });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -295,7 +296,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             log.info(`Nodes merged: keep=${keepId}, removed=${mergeId}`);
             res.json({ success: true, snapshotId, keptNodeId: keepId, removedNodeId: mergeId });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -307,7 +308,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             const nodes = ctx.memoryManager.getDashboardRepository().listNodes(type, limit);
             res.json({ success: true, nodes });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -363,7 +364,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             const method = usedEmbedding ? 'combined' : (nodes.length > 0 ? 'fts5_like' : 'none');
             return res.json({ success: true, nodes, method });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -388,7 +389,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
                 }
             });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -408,7 +409,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             }
             res.json({ success: true, node, edges });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -426,7 +427,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             log.info(`Node updated: ${id}`);
             res.json({ success: true });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -444,7 +445,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             log.info(`Node created: ${id} (${type})`);
             res.json({ success: true });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -459,7 +460,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             log.info(`Node deleted: ${id}`);
             res.json({ success: true });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -472,7 +473,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             log.info(`Edge created: ${from} -${relation}-> ${to}`);
             res.json({ success: true });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -484,7 +485,7 @@ export function createMemoryRouter(ctx: DashboardContext): Router {
             log.info(`Edge deleted: ${from} -${relation}-> ${to}`);
             res.json({ success: true });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 

@@ -13,6 +13,7 @@
  * memória, com nomes validados (sem travessia de caminho) e teto de tamanho; o banco é validado (integrity_check) e a
  * versão do esquema conferida antes de qualquer escrita; antes de restaurar, o estado atual vira um pacote de segurança.
  */
+import { ErroParaOUsuario } from '../shared/errors';
 import fs from 'fs';
 import os from 'os';
 import crypto from 'crypto';
@@ -193,18 +194,18 @@ export async function lerPacote(arquivo: string): Promise<PacoteLido> {
     let total = 0;
     for (const [nome, entrada] of Object.entries(zip.files)) {
         if (entrada.dir) continue;
-        if (!nomeSeguro(nome)) throw new Error(`o arquivo contém um item fora do formato esperado ("${nome.slice(0, 80)}") — restauração cancelada`);
+        if (!nomeSeguro(nome)) throw new ErroParaOUsuario(`o arquivo contém um item fora do formato esperado ("${nome.slice(0, 80)}") — restauração cancelada`);
         total += ((entrada as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize) ?? 0;
     }
-    if (total > TETO_DESCOMPACTADO) throw new Error('o pacote é grande demais para ser restaurado com segurança');
+    if (total > TETO_DESCOMPACTADO) throw new ErroParaOUsuario('o pacote é grande demais para ser restaurado com segurança');
     const m = zip.file(ARQ_MANIFESTO);
-    if (!m) throw new Error('não é um backup do NewClaw (falta o manifesto)');
+    if (!m) throw new ErroParaOUsuario('não é um backup do NewClaw (falta o manifesto)');
     const manifesto = JSON.parse(await m.async('string')) as Manifesto;
     if (typeof manifesto.formato !== 'number' || manifesto.formato > VERSAO_DO_FORMATO) {
-        throw new Error('este backup foi feito por uma versão mais nova do NewClaw — atualize antes de restaurar');
+        throw new ErroParaOUsuario('este backup foi feito por uma versão mais nova do NewClaw — atualize antes de restaurar');
     }
     if ((manifesto.esquema ?? 0) > VERSAO_DO_ESQUEMA) {
-        throw new Error('o banco deste backup é de uma versão mais nova do NewClaw — atualize antes de restaurar');
+        throw new ErroParaOUsuario('o banco deste backup é de uma versão mais nova do NewClaw — atualize antes de restaurar');
     }
     const avisos: string[] = [];
     if (manifesto.sistema !== process.platform) {
@@ -249,9 +250,9 @@ export async function restaurarPacote(arquivo: string, opcoes: { restaurarSegred
         const db = new Database(bancoTmp, { readonly: true });
         try {
             const ok = (db.prepare('PRAGMA integrity_check').get() as { integrity_check?: string } | undefined)?.integrity_check;
-            if (ok !== 'ok') throw new Error('o banco do backup está corrompido — restauração cancelada');
+            if (ok !== 'ok') throw new ErroParaOUsuario('o banco do backup está corrompido — restauração cancelada');
             const versao = Number(db.pragma('user_version', { simple: true })) || 0;
-            if (versao > VERSAO_DO_ESQUEMA) throw new Error('o banco deste backup é de uma versão mais nova do NewClaw — atualize antes de restaurar');
+            if (versao > VERSAO_DO_ESQUEMA) throw new ErroParaOUsuario('o banco deste backup é de uma versão mais nova do NewClaw — atualize antes de restaurar');
         } finally { db.close(); }
     }
 
@@ -360,7 +361,7 @@ export async function importarPacote(arquivo: string, c: Caminhos = caminhosDaIn
         const chk = new Database(bancoTmp, { readonly: true });
         try {
             const ok = (chk.prepare('PRAGMA integrity_check').get() as { integrity_check?: string } | undefined)?.integrity_check;
-            if (ok !== 'ok') throw new Error('o banco do backup está corrompido — importação cancelada');
+            if (ok !== 'ok') throw new ErroParaOUsuario('o banco do backup está corrompido — importação cancelada');
         } finally { chk.close(); }
     }
 
@@ -523,7 +524,7 @@ export function algoEntrou(r: RelatorioDeImportacao): boolean {
 
 // ── Trava (ADR-034): uma operação de conhecimento por vez ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export class SincronizacaoEmAndamento extends Error {
+export class SincronizacaoEmAndamento extends ErroParaOUsuario {
     constructor() { super('já há uma sincronização ou importação em andamento'); }
 }
 

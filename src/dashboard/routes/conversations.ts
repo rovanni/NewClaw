@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
-import { errorMessage } from '../../shared/errors';
 import { DashboardContext } from './types';
+import { responderErro } from './respostaDeErro';
 
 export function createConversationsRouter(ctx: DashboardContext): Router {
     const router = Router();
@@ -24,7 +24,7 @@ export function createConversationsRouter(ctx: DashboardContext): Router {
                 conversations: convs.map(c => ({ ...c, sessionId: c.user_id })),
             });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -35,7 +35,7 @@ export function createConversationsRouter(ctx: DashboardContext): Router {
             const { conversations, messages } = repo.exportAllConversations();
             res.json({ success: true, export: { conversations, messages, exportedAt: new Date().toISOString() } });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -46,7 +46,7 @@ export function createConversationsRouter(ctx: DashboardContext): Router {
             const deleted = repo.deleteAllWebConversations();
             res.json({ success: true, deleted });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -59,7 +59,7 @@ export function createConversationsRouter(ctx: DashboardContext): Router {
             const msgs = repo.getMessagesByConversation(convId, limit);
             res.json({ success: true, messages: msgs });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 

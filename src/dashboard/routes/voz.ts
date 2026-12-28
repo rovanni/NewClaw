@@ -13,8 +13,10 @@
  * `PUT` leva a lista inteira com a `revisao` que a janela leu: se outra janela mudou a lista antes, responde 409 e não
  * sobrescreve. O "Desfazer" da janela é um `PUT` da lista anterior.
  */
+import { ErroParaOUsuario } from '../../shared/errors';
 import { Router, Request, Response } from 'express';
 import type { DashboardContext } from './types';
+import { responderErro } from './respostaDeErro';
 
 /** Versão desta rota, anunciada em `GET /api/status` → `status.contracts.voz_vocabulario`. */
 export const VOZ_VOCABULARIO_VERSION = 1;
@@ -59,7 +61,7 @@ export function lerVocabulario(guarda: GuardaDeConfiguracao): Vocabulario {
     if (bruto === null) return { ...VAZIO, palavras: [] };
     const lido = JSON.parse(bruto) as Vocabulario;
     if (!lido || typeof lido.revisao !== 'number' || !Array.isArray(lido.palavras)) {
-        throw new Error(`o valor guardado em "${CHAVE_DO_VOCABULARIO}" não tem a forma esperada`);
+        throw new ErroParaOUsuario(`o valor guardado em "${CHAVE_DO_VOCABULARIO}" não tem a forma esperada`);
     }
     return lido;
 }
@@ -114,7 +116,7 @@ export function createVozRouter(ctx: Pick<DashboardContext, 'memoryManager'>, re
         try {
             res.json({ success: true, ...lerVocabulario(g) });
         } catch (e) {
-            res.status(500).json({ success: false, error: (e as Error).message });
+            responderErro(res, e);
         }
     });
 
@@ -129,7 +131,7 @@ export function createVozRouter(ctx: Pick<DashboardContext, 'memoryManager'>, re
         const conferido = conferirPalavras(corpo.palavras, relogio().toISOString());
         if ('erro' in conferido) { res.status(400).json({ success: false, error: conferido.erro }); return; }
         let atual: Vocabulario;
-        try { atual = lerVocabulario(g); } catch (e) { res.status(500).json({ success: false, error: (e as Error).message }); return; }
+        try { atual = lerVocabulario(g); } catch (e) { responderErro(res, e); return; }
         // Leitura, conferência e gravação no mesmo trecho síncrono (better-sqlite3): nenhum outro pedido entra no meio.
         if (corpo.revisao !== atual.revisao) {
             res.status(409).json({ success: false, error: 'a lista mudou em outra janela; leia de novo', ...atual });

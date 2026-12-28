@@ -1,8 +1,8 @@
 import { Router, Request, Response } from 'express';
-import { errorMessage } from '../../shared/errors';
 import { DashboardContext } from './types';
 import { OperationalMode, MODE_LABELS, MODE_DESCRIPTIONS, isValidMode } from '../../core/CapabilityMode';
 import { permissionRegistry } from '../../core/PermissionRegistry';
+import { responderErro } from './respostaDeErro';
 
 export function createSystemRouter(ctx: DashboardContext): Router {
     const router = Router();
@@ -15,7 +15,7 @@ export function createSystemRouter(ctx: DashboardContext): Router {
             const profile = ctx.ownerProfileService.getProfile();
             res.json({ success: true, profile });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -31,7 +31,7 @@ export function createSystemRouter(ctx: DashboardContext): Router {
             ctx.ownerProfileService.updateFromDashboard(ownerName.trim(), locked === true);
             res.json({ success: true, profile: ctx.ownerProfileService.getProfile() });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -40,7 +40,7 @@ export function createSystemRouter(ctx: DashboardContext): Router {
             const events = ctx.ownerProfileService?.getAuditLog(100) ?? [];
             res.json({ success: true, events });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -57,7 +57,7 @@ export function createSystemRouter(ctx: DashboardContext): Router {
             }));
             res.json({ success: true, current: state, modes });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
@@ -82,7 +82,7 @@ export function createSystemRouter(ctx: DashboardContext): Router {
             }
             res.json({ success: true, current: permissionRegistry.toJSON() });
         } catch (err) {
-            res.status(500).json({ error: errorMessage(err) });
+            responderErro(res, err);
         }
     });
 
