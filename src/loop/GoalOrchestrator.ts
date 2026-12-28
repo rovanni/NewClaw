@@ -110,7 +110,7 @@ export class GoalOrchestrator {
 
     constructor(
         private readonly agentLoop: AgentLoop,
-        providerFactory: ProviderFactory,
+        private readonly providerFactory: ProviderFactory,
         goalStore: GoalStore,
         private readonly memory: MemoryManager,
     ) {
@@ -542,8 +542,11 @@ export class GoalOrchestrator {
             pedidoCompleto = decisao.pedidoCompleto;
             if (decisao.acao === 'perguntar') {
                 log.info(`[SUFICIENCIA] faltando=[${decisao.faltando.join(' | ')}] — pergunta ao usuário; pedido guardado para session=${sessionKey}`);
-                // Escrita pelo modelo no idioma do pedido; sem ela, os dados que faltam (o Core não emite texto de UI).
-                return this.guardarEsclarecimento(sessionKey, message, decisao.pergunta ?? decisao.faltando.join('? ') + '?');
+                // Escrita pelo modelo no idioma do pedido. O juiz às vezes deixa o campo vazio, e o nome interno do dado virava a
+                // pergunta ("Recorte geográfico dos estaduais (PR/SC/SP)?", produção 28/12/2026): aí outra chamada a escreve.
+                const pergunta = decisao.pergunta?.trim() || await this.escreverPergunta(message, decisao.faltando, signal);
+                if (signal.aborted) return MENSAGEM_PEDIDO_INTERROMPIDO;
+                return this.guardarEsclarecimento(sessionKey, message, pergunta);
             }
         }
 
@@ -924,6 +927,26 @@ export class GoalOrchestrator {
     private guardarEsclarecimento(sessionKey: string, originalMessage: string, pergunta: string): string {
         this.pendingClarifications.set(sessionKey, { originalMessage, timestamp: Date.now(), pergunta });
         return pergunta;
+    }
+
+    /**
+     * A pergunta ao usuário quando o juiz disse o que falta e não a escreveu. Sem modelo que responda, os dados que faltam (o
+     * Core não tem texto de interface em idioma fixo).
+     */
+    private async escreverPergunta(pedido: string, faltando: string[], signal?: AbortSignal): Promise<string> {
+        const semModelo = `${faltando.join('? ')}?`;
+        try {
+            const r = await this.providerFactory.chatWithFallback([{
+                role: 'user',
+                content: `O usuário fez o pedido abaixo e faltam dados que só ele sabe. Escreva a pergunta que pede exatamente esses dados: curta, cordial, em palavras comuns e no MESMO IDIOMA do pedido. Um valor entre parênteses ao lado do dado é uma suposição: ofereça-o como opção, não o afirme. Responda só com a pergunta.\n\nPEDIDO: ${pedido}\n\nDADOS QUE FALTAM:\n${faltando.map(f => `- ${f}`).join('\n')}`,
+            }], undefined, undefined, 30_000, signal, undefined, { diag: { component: 'GoalOrchestrator', phase: 'pergunta-ao-usuario' } });
+            const texto = r.status === 'success' ? r.content?.trim() : '';
+            if (texto) return texto;
+            log.warn(`[SUFICIENCIA] a pergunta não foi escrita (status=${r.status}) — vão os dados que faltam`);
+        } catch (err) {
+            log.warn(`[SUFICIENCIA] a pergunta não foi escrita — vão os dados que faltam: ${String(err).slice(0, 160)}`);
+        }
+        return semModelo;
     }
 
     private async verificarSuficiencia(

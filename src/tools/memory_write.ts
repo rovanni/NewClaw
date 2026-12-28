@@ -45,7 +45,7 @@ export class MemoryWriteTool implements ToolExecutor {
             },
             id: { type: 'string', description: 'ID do nó — ou o NOME exato do nó, como memory_search mostra. Obrigatório para update/delete/reinforce. Para merge: o nó que vai absorver.' },
             type: { type: 'string', enum: ['identity', 'preference', 'project', 'context', 'fact', 'skill', 'infrastructure', 'trait', 'rule', 'strategy', 'knowledge'], description: 'Tipo do nó (apenas para create)' },
-            name: { type: 'string', description: 'Nome do nó (create/update)' },
+            name: { type: 'string', description: 'Nome do nó (create/update), como uma pessoa escreveria, com espaços: aparece para o usuário no recibo. Não é um identificador.' },
             content: { type: 'string', description: 'Conteúdo do nó (create/update)' },
             from: { type: 'string', description: 'ID ou nome exato do nó de origem (connect)' },
             to: { type: 'string', description: 'ID ou nome exato do nó de destino (connect)' },

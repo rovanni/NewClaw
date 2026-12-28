@@ -163,6 +163,17 @@ export class ScheduleTool implements ToolExecutor {
 
                 const label = args.label || `Agendamento ${actionInfo.action_type}`;
 
+                // O passo repetido criava o agendamento de novo, e a pessoa recebia tudo em dobro (produção, 28/12/2026). Igual é o
+                // mesmo horário, tipo, conteúdo e destino, ligado; o rótulo não conta. Outro texto no mesmo horário é outro
+                // agendamento: se é repetição, quem sabe é o agente, que recebe o fato no recibo.
+                const noHorario = this.scheduler.listTasks().filter(t => t.active && visivel(t) && t.cron_expr === cronExpr);
+                const igual = noHorario.find(t => t.action_type === actionInfo.action_type && t.action_params === actionInfo.action_params
+                    && t.chat_id === chatId && t.channel === this.currentChannel);
+                if (igual) return {
+                    success: true,
+                    output: `✅ Este agendamento já existe e está ativo; nada novo foi criado.\n📋 ID: #${igual.id}\n🏷️ ${igual.label}\n⏰ ${this.scheduler.describeCron(cronExpr)}${oQueVaiNoDisparo(igual.action_type, igual.action_params, igual.label)}`,
+                };
+
                 const task = this.scheduler.createTask(
                     chatId, label, cronExpr,
                     actionInfo.action_type, actionInfo.action_params,
@@ -171,12 +182,13 @@ export class ScheduleTool implements ToolExecutor {
 
                 const timeDesc = this.scheduler.describeCron(cronExpr);
                 const umaVez = ehDataUnica(cronExpr);
+                const outros = noHorario.length > 0 ? `\n\nℹ️ Já havia no mesmo horário: ${noHorario.map(t => `#${t.id} "${t.label}"`).join(', ')}. Se for repetido, remova um dos dois.` : '';
                 // ADR-028 (18/11/2026): o recibo diz o que ficou gravado, com o horário que vai valer. Caso real
                 // (instância isolada, Bonsai 27B): o pedido era "toda segunda às 9h", a tarefa nasceu diária, o objetivo
                 // terminou em falha e a resposta não contava que a tarefa diária tinha ficado ativa.
                 return {
                     success: true,
-                    output: `✅ Agendamento criado!\n📋 ID: #${task.id}\n🏷️ ${label}\n⏰ ${timeDesc}\n📌 Tipo: ${actionInfo.action_type}${oQueVaiNoDisparo(actionInfo.action_type, actionInfo.action_params, label)}${this.avisos ? `\n📨 O aviso chega em: ${this.avisos.descrever(this.avisos.destinoDoDisparo(task))}` : ''}\n\n${umaVez ? 'Vou te avisar nesse horário, uma vez só; depois o lembrete fica desativado na lista.' : 'Vou te enviar automaticamente nesses horários!'}`,
+                    output: `✅ Agendamento criado!\n📋 ID: #${task.id}\n🏷️ ${label}\n⏰ ${timeDesc}\n📌 Tipo: ${actionInfo.action_type}${oQueVaiNoDisparo(actionInfo.action_type, actionInfo.action_params, label)}${this.avisos ? `\n📨 O aviso chega em: ${this.avisos.descrever(this.avisos.destinoDoDisparo(task))}` : ''}\n\n${umaVez ? 'Vou te avisar nesse horário, uma vez só; depois o lembrete fica desativado na lista.' : 'Vou te enviar automaticamente nesses horários!'}${outros}`,
                     alteracao: `Criou o agendamento "${label}" (#${task.id}), ativo: ${timeDesc}`,
                 };
             }
