@@ -342,6 +342,39 @@ export interface ContextoDaEntrada {
     ultimaFalaDoAssistente?: string | null;
     /** Quem conhece os comandos e as respostas a um pedido de aprovação diz se o texto inteiro é um deles, e não uma senha (S582). */
     ehComandoOuResposta?: (texto: string) => boolean;
+    /** A palavra sozinha, só de letras, não é senha: a pessoa disse que não (S586), ou o sistema reenvia o que já foi gravado. */
+    palavraNaoESenha?: boolean;
+}
+
+/** A última fala do assistente trata de uma credencial, e não de desfazer um engano do cofre. */
+function falaDeCredencial(fala: string | null | undefined): boolean {
+    return !!fala && !INSTRUCAO_DE_DESFAZER_COFRE.test(fala) && CREDENCIAL_PEDIDA.test(fala);
+}
+
+/** O texto inteiro como um valor só, sem as aspas e a pontuação em volta. */
+function valorSozinho(texto: string): string {
+    return semAspasNasPontas(semPontuacaoNoFim(texto.trim()));
+}
+
+const SO_LETRAS = /^\p{L}+$/u;
+
+/**
+ * "Obrigada" e "Flamengo" têm o mesmo formato: uma é conversa, a outra pode ser a senha que o assistente acabou de pedir. O
+ * texto não decide, e perguntar a um modelo já seria mostrar a senha a ele: quem responde é a pessoa (S586). Com número ou
+ * símbolo não há dúvida, e o valor vai direto ao cofre.
+ */
+export function palavraPodeSerSenha(texto: string, contexto: ContextoDaEntrada): boolean {
+    const sozinho = valorSozinho(texto);
+    return falaDeCredencial(contexto.ultimaFalaDoAssistente) && SO_LETRAS.test(sozinho) && temCaraDeSenha(sozinho)
+        && !contexto.ehComandoOuResposta?.(sozinho);
+}
+
+/** A resposta a "isso é uma senha?". Só a mensagem inteira conta; `undefined` = a pessoa escreveu outra coisa. */
+export function respostaSobreAPalavra(texto: string): 'senha' | 'conversa' | undefined {
+    const t = valorSozinho(texto).toLowerCase().replace(/\s+/g, ' ');
+    if (/^(?:sim|s|é|é sim|sim,? é|yes|y|sí|si)$/.test(t)) return 'senha';
+    if (/^(?:não|nao|n|não é|nao é|no|no es|não,? obrigad[oa]|no,? gracias|no,? thanks)$/.test(t)) return 'conversa';
+    return undefined;
 }
 
 /**
@@ -358,10 +391,7 @@ export function detectarSegredos(texto: string, contexto: ContextoDaEntrada = {}
         for (const m of texto.match(g) ?? []) achados.add(m);
     }
     for (const f of TOKEN_EM_LINK) for (const m of texto.matchAll(f)) achados.add(m[1]);
-    const falaAnterior = contexto.ultimaFalaDoAssistente;
-    const pedidaAgora = !!falaAnterior
-        && !INSTRUCAO_DE_DESFAZER_COFRE.test(falaAnterior)
-        && CREDENCIAL_PEDIDA.test(falaAnterior);
+    const pedidaAgora = falaDeCredencial(contexto.ultimaFalaDoAssistente);
     if (PALAVRA_DE_CREDENCIAL.test(texto) || pedidaAgora) {
         if (PALAVRA_DE_CREDENCIAL.test(texto)) for (const m of texto.match(SENHA_DE_APP) ?? []) achados.add(m);
         for (const re of [VALOR_ROTULADO, VALOR_COLADO_NO_ROTULO]) {
@@ -378,9 +408,10 @@ export function detectarSegredos(texto: string, contexto: ContextoDaEntrada = {}
         }
         // Só a resposta INTEIRA: a senha de app no meio de uma frase sem palavra de credencial continua ambígua ("esta casa fica
         // logo ali" tem o mesmo formato).
-        const sozinho = semAspasNasPontas(semPontuacaoNoFim(texto.trim()));
+        const sozinho = valorSozinho(texto);
+        const ehConversa = contexto.ehComandoOuResposta?.(sozinho) || (contexto.palavraNaoESenha && SO_LETRAS.test(sozinho));
         const ehSenhaDeApp = /^(?:[a-z]{4} ){3}[a-z]{4}$/.test(sozinho);
-        if (ehSenhaDeApp || (!contexto.ehComandoOuResposta?.(sozinho) && !/\s/.test(sozinho) && !/<SEGREDO:/.test(sozinho) && temCaraDeSenha(sozinho))) achados.add(sozinho);
+        if (ehSenhaDeApp || (!ehConversa && !/\s/.test(sozinho) && !/<SEGREDO:/.test(sozinho) && temCaraDeSenha(sozinho))) achados.add(sozinho);
     }
     return [...achados].sort((a, b) => b.length - a.length);
 }
@@ -478,6 +509,26 @@ const AVISO_FALHA: Record<string, (motivo: string) => string> = {
     'en-US': (m) => `🔐 I found something that looks like a password and removed it from the message, but could not store it in the vault (${m}). Try /segredo <name> <value>.`,
     'es-ES': (m) => `🔐 Encontré algo que parece una contraseña y lo quité del mensaje, pero no pude guardarlo en la bóveda (${m}). Prueba /segredo <nombre> <valor>.`,
 };
+
+const PERGUNTA_DA_PALAVRA: Record<string, string> = {
+    'pt-BR': '🔐 Isso que você mandou é uma senha? Responda sim ou não.\nSe for, guardo no cofre. Se não for, sigo a conversa normalmente.',
+    'en-US': '🔐 Is what you just sent a password? Answer yes or no.\nIf it is, I will store it in the vault. If not, I will carry on with the conversation.',
+    'es-ES': '🔐 ¿Lo que enviaste es una contraseña? Responde sí o no.\nSi lo es, la guardo en la bóveda. Si no, sigo con la conversación.',
+};
+
+const PALAVRA_DESCARTADA: Record<string, string> = {
+    'pt-BR': '🔐 Não usei nem guardei a palavra que você mandou antes, porque não sei se era uma senha. Se precisar dela, mande de novo.',
+    'en-US': '🔐 I neither used nor stored the word you sent before, because I do not know whether it was a password. Send it again if you need it.',
+    'es-ES': '🔐 No usé ni guardé la palabra que enviaste antes, porque no sé si era una contraseña. Si la necesitas, envíala de nuevo.',
+};
+
+export function perguntaSobreAPalavra(idioma: string = process.env.APP_LANG || 'pt-BR'): string {
+    return PERGUNTA_DA_PALAVRA[idioma] ?? PERGUNTA_DA_PALAVRA['pt-BR'];
+}
+
+export function avisoDePalavraDescartada(idioma: string = process.env.APP_LANG || 'pt-BR'): string {
+    return PALAVRA_DESCARTADA[idioma] ?? PALAVRA_DESCARTADA['pt-BR'];
+}
 
 export function avisoDeFalhaNoCofre(motivo: string, idioma: string = process.env.APP_LANG || 'pt-BR'): string {
     return (AVISO_FALHA[idioma] ?? AVISO_FALHA['pt-BR'])(motivo);

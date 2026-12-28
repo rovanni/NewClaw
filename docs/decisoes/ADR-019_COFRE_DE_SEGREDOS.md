@@ -99,3 +99,28 @@ Uma função só faz a troca, `semSigilosos` (`src/shared/argumentosDaChamada.ts
   caracteres não é procurado: casaria com pedaços de qualquer texto.
 - O planejador vê a marca, não o valor. Para digitar de novo, ele usa o pedido da pessoa, o marcador do cofre ou pergunta.
 - O que já estava gravado antes desta mudança não é limpo.
+
+## Emenda de 27/12/2026 — na dúvida, a pessoa diz se é senha (`S586`)
+
+**Problema.** Depois de uma fala do assistente que citava uma credencial, uma resposta de uma palavra só, com maiúscula e 8 letras
+ou mais, ia ao cofre como senha: "Obrigada", "Continue", "Perfeito". A conversa perdia a resposta. "Flamengo" tem o mesmo
+formato e pode ser a senha pedida.
+
+**Regra.** Uma palavra só de letras, nesse contexto, não vai ao cofre nem ao turno: o NewClaw pergunta "é uma senha?". Até a
+resposta, a mensagem fica só na memória do processo, fora do log, do banco e do modelo.
+
+| Resposta | O que acontece |
+|---|---|
+| sim | O valor vai ao cofre, e o turno recebe o marcador |
+| não | A palavra segue como conversa |
+| outra mensagem | A palavra é descartada, a pessoa é avisada, e a mensagem nova segue o caminho dela |
+
+| Pergunta | Decisão | Por quê |
+|---|---|---|
+| Por que não exigir que a pessoa diga "a senha é…"? | Quem responde a "qual é a senha?" manda só a senha | Voltaria o vazamento do `S460` |
+| Por que não separar "pediu a senha" de "só citou a senha"? | Pergunta nos dois casos | Uma regra de texto erraria parte das falas, e cada erro deixaria uma senha em claro. O custo é uma pergunta a mais |
+| Por que não uma lista de palavras de conversa? | Não há lista completa | O que ficasse de fora continuaria virando senha |
+| E com número ou símbolo? | Vai direto ao cofre, como antes | Não há dúvida |
+
+**Limites.** Um reinício entre a pergunta e a resposta descarta a palavra. Uma senha só de letras minúsculas ("flamengo"), sem
+rótulo, continua não reconhecida: é igual a qualquer palavra de conversa.
