@@ -136,15 +136,24 @@ export function buildNoSynthesisNotice(cycleHistory: Array<{ tool: string; statu
         `Peça para eu resumir o resultado.`;
 }
 
-export function buildInterruptionNotice(
-    cycleHistory: Array<{ tool: string; status: string }>,
-    guardLabel: string,
-): string {
-    const feito = resumoPorFerramenta(cycleHistory);
-    return `Execução interrompida pela trava de segurança (${guardLabel}). ` +
-        (feito ? `Até aqui: ${feito}. ` : 'Nenhuma ferramenta chegou a ser concluída. ') +
-        `Não foi possível concluir o pedido neste turno — peça para continuar ou reformule.`;
+export function buildInterruptionNotice(cycleHistory: Array<{ tool: string; status: string }>): string {
+    const falhas = cycleHistory.filter(h => h.status !== 'success').length;
+    const total = cycleHistory.length;
+    // Sem nome de ferramenta nem de trava: isso vai para o log. Quem lê é a pessoa.
+    const feito = total === 0 ? 'Nada chegou a ser feito.'
+        : `Fiz ${total} ${total === 1 ? 'consulta ou ação' : 'consultas e ações'}` +
+            (falhas === 0 ? ', sem falha, mas não cheguei à resposta.' : ` (${falhas} com falha) e não cheguei à resposta.`);
+    return `Parei antes de concluir este pedido. ${feito} Peça para eu continuar ou reformule.`;
 }
+
+/** O modelo pediu ferramenta na hora de escrever a resposta final (S599): dito a ele, para não pedir de novo na última tentativa. */
+export function avisoDeFerramentaNaSintese(resposta: Pick<LLMResult, 'toolCalls'>): string {
+    const nomes = [...new Set((resposta.toolCalls ?? []).map(c => c.name))];
+    return nomes.length === 0 ? '' : `Você acabou de pedir ${nomes.join(', ')} em vez de responder. O pedido não rodou e não vai rodar. `;
+}
+
+const FERRAMENTAS_ENCERRADAS = 'As ferramentas deste turno acabaram: nenhuma chamada será executada. Escreva a resposta com o que já foi obtido, no formato que o pedido manda; ' +
+    'se algo ficou sem conferir, diga o quê.';
 
 /**
  * Issue 052 (Sprint 1) — o que a trava `same_tool_limit` conta.
@@ -164,6 +173,7 @@ export function buildInterruptionNotice(
 export class SameToolLoopTracker {
     private readonly seenOutputs = new Map<string, Set<string>>();
     private readonly unproductive = new Map<string, number>();
+    private readonly enderecosVistos = new Set<string>();
 
     /** Registra uma chamada e devolve quantas chamadas IMPRODUTIVAS a ferramenta acumulou no turno. */
     record(tool: string, success: boolean, output: string): number {
@@ -174,6 +184,22 @@ export class SameToolLoopTracker {
         seen.add(digest);
         const count = (this.unproductive.get(tool) ?? 0) + (isUnproductive ? 1 : 0);
         this.unproductive.set(tool, count);
+        return count;
+    }
+
+    /**
+     * A mesma regra para um grupo de ferramentas de busca (S599, 28/12/2026): devolve quantas chamadas IMPRODUTIVAS o grupo
+     * acumulou. Antes contava toda chamada, e uma varredura com 8 buscas diferentes, todas com páginas novas, era cortada na 6ª.
+     *
+     * A saída idêntica não serve aqui: a busca repete a consulta e a hora no texto, e nunca sai igual. O fato observável é o
+     * endereço: produtiva é a chamada que trouxe um ainda não visto por aquela ação (abrir uma página que a busca listou é novo).
+     */
+    recordGroup(group: string, tool: string, action: unknown, success: boolean, output: string): number {
+        const chaves = (output.match(/https?:\/\/[^\s"'<>)\]]+/g) ?? []).map(url => `${tool}|${String(action ?? '')}|${url}`);
+        const trouxeNovo = success && chaves.some(c => !this.enderecosVistos.has(c));
+        chaves.forEach(c => this.enderecosVistos.add(c));
+        const count = (this.unproductive.get(`group:${group}`) ?? 0) + (trouxeNovo ? 0 : 1);
+        this.unproductive.set(`group:${group}`, count);
         return count;
     }
 }
@@ -477,6 +503,8 @@ export interface TurnState {
     groundingBlock?: GroundingBlock;
     /** O provedor de LLM não respondeu e o turno terminou com a mensagem fixa (issue 053) — `run()` o devolve. */
     providerFailure?: ProviderFailure;
+    /** O turno terminou sem cumprir o pedido (S599) — `run()` o devolve em `ProcessedResult`. */
+    naoConcluido?: ProcessedResult['naoConcluido'];
     /** O roteador declarou que este pedido exige ferramenta (`IntentDecision.requiresTools`) — portão de `verificarAcaoAfirmada`. */
     exigeFerramenta?: boolean;
     /**
@@ -1485,6 +1513,11 @@ export class AgentLoop {
         return lines.join('\n');
     }
 
+    /** Nenhuma ferramenta foi sequer pedida: refazer o turno não repete efeito nenhum. Sem rastro, não se sabe. */
+    private static nenhumaFerramentaPedida(trace?: ExecutionTrace): boolean {
+        return trace?.steps !== undefined && !trace.steps.some(s => s.type === 'tool_call' || s.type === 'tool_result');
+    }
+
     private async verificarAcaoAfirmada(
         response: string,
         userText: string,
@@ -1523,6 +1556,7 @@ export class AgentLoop {
                 contexto: { conversationId },
             });
             if (!bloquear) return response;
+            if (AgentLoop.nenhumaFerramentaPedida(trace)) this.getTurnState(conversationId).naoConcluido = 'sem_execucao';
             return veredito.extras?.mensagem_ao_usuario?.trim()
                 || 'Eu disse que tinha feito a ação, mas nenhuma ferramenta correspondente foi confirmada — nada foi feito para essa ação. Pode pedir de novo?';
         } catch (err) {
@@ -1544,6 +1578,7 @@ export class AgentLoop {
         const last = turnState.lastToolExecution;
         // Vale o veredito da ÚLTIMA resposta comprometida: um commit posterior que passa apaga o bloqueio anterior.
         turnState.groundingBlock = undefined;
+        turnState.naoConcluido = undefined;
 
         // When no tool succeeded but tools did run and fail, the LLM may fabricate a success
         // message. The normal validator is skipped when last===null, so we guard here first.
@@ -1594,6 +1629,7 @@ export class AgentLoop {
         // the turn ended there — nothing was ever generated or sent.
         if (!last && AgentLoop.looksLikePendingActionPromise(response)) {
             log.warn(`[${this.ts()}] [COMMIT] Pending-action promise with zero tool calls this turn — blocking response`);
+            if (AgentLoop.nenhumaFerramentaPedida(trace)) turnState.naoConcluido = 'sem_execucao';
             return 'Falei que ia fazer algo agora, mas nenhuma ferramenta foi executada neste turno — nada foi gerado ou enviado ainda. ' +
                    'Pode pedir de novo? Desta vez a ação será executada de verdade antes de eu responder.';
         }
@@ -2078,6 +2114,7 @@ export class AgentLoop {
             const facts = {
                 ...(turnState?.groundingBlock ? { groundingBlock: turnState.groundingBlock } : {}),
                 ...(turnState?.providerFailure ? { providerFailure: turnState.providerFailure } : {}),
+                ...(turnState?.naoConcluido ? { naoConcluido: turnState.naoConcluido } : {}),
             };
             // ADR-028: o que mudou vai junto de QUALQUER resposta do turno — a normal, a bloqueada pelo juiz, o pedido de
             // confirmação. Anexado aqui, depois do juiz, porque é fato do sistema e não afirmação do modelo. Passo de
@@ -3098,6 +3135,7 @@ export class AgentLoop {
         requiresReasoning: boolean,
         lastBestContentAntesDaAcao = false,
     ): Promise<string | ProcessedResult> {
+        let pediuFerramenta = '';
         // Post-loop synthesis
         const executedToolsInLastStep = cycleHistory.length > 0;
         // Turno encerrado por trava de segurança (`dedupAbort`): o último texto do LLM é, por
@@ -3212,7 +3250,7 @@ export class AgentLoop {
             // produzir só thinking sem content (chain-of-thought vazando para o usuário).
             const synthesisProfile = this.profileRegistry.getProfileByCategory('execution') ?? chatProfile;
             const _synthLastUser = loopMessages.findLast(m => m.role === 'user');
-            const synthInstrucao = `SÍNTESE FINAL OBRIGATÓRIA — RESPONDA EM TEXTO PURO (NÃO use JSON, NÃO use formato action/thought):\n\n${synthesisBody}\n\nResponda DIRETAMENTE em linguagem natural.`;
+            const synthInstrucao = `SÍNTESE FINAL OBRIGATÓRIA — RESPONDA EM TEXTO PURO (NÃO use JSON, NÃO use formato action/thought):\n\n${synthesisBody}\n\n${FERRAMENTAS_ENCERRADAS}\n\nResponda DIRETAMENTE em linguagem natural.`;
             const synthToolMessages = AgentLoop.resultadosParaSintese(trace, loopMessages,
                 await AgentLoop.tetoDoPrompt(this.providerFactory, synthesisProfile.model)
                 - (loopMessages[0]?.content?.length ?? 0) - (_synthLastUser?.content?.length ?? 0) - synthInstrucao.length);
@@ -3263,7 +3301,8 @@ export class AgentLoop {
                 return await this.commitResponse(synthesisText, userText, trace, conversationId, turnSignal, toolFailureCount, channelContext);
             }
 
-            log.warn(`[${this.ts()}] [SYNTHESIS] Failed to extract useful text (raw=${rawSynthesis.length}, extracted=${synthesisText?.length || 0})`);
+            pediuFerramenta = avisoDeFerramentaNaSintese(synthesisResponse);
+            log.warn(`[${this.ts()}] [SYNTHESIS] Failed to extract useful text (raw=${rawSynthesis.length}, extracted=${synthesisText?.length || 0}, toolCalls=${synthesisResponse.toolCalls?.length ?? 0})`);
         }
 
         // Síntese depois da ação falhou: a narração de antes da ação ainda não é a resposta — tenta a síntese de
@@ -3288,7 +3327,7 @@ export class AgentLoop {
             ...fbResultados,
             {
                 role: 'system' as const,
-                content: 'FINALIZAÇÃO OBRIGATÓRIA — RESPONDA EM TEXTO PURO (NÃO use JSON): Forneça uma resposta honesta agora. Se não obteve dados suficientes, admita a limitação claramente. Responda diretamente em linguagem natural.',
+                content: `FINALIZAÇÃO OBRIGATÓRIA — RESPONDA EM TEXTO PURO (NÃO use JSON): ${pediuFerramenta}${FERRAMENTAS_ENCERRADAS} Forneça uma resposta honesta agora. Se não obteve dados suficientes, admita a limitação claramente. Responda diretamente em linguagem natural.`,
             },
         ];
         move('LLM_REQUEST', { step: stepCount, phase: 'fallback' });
@@ -3306,14 +3345,17 @@ export class AgentLoop {
         if (!text || text.length < 20) {
             text = extractFinalText(finalResponse, parseLLMResponse(rawFinal));
         }
+        let semResposta = false;
         // If the final synthesis call also returned nothing useful, fall back to the
         // best content seen during the turn rather than sending a generic error.
         if (dedupAbort && (!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?')) {
-            log.warn(`[${this.ts()}] [FALLBACK] Turno interrompido por trava (${dedupAbortTool}) e a síntese falhou — relatando só o estado factual`);
-            text = buildInterruptionNotice(cycleHistory, dedupAbortTool);
-        } else if ((!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?') && lastBestContentAntesDaAcao && cycleHistory.length > 0) {
-            log.warn(`[${this.ts()}] [FALLBACK] Síntese vazia e o único texto é a narração de antes da ação — relatando só o estado factual`);
+            log.warn(`[${this.ts()}] [FALLBACK] Turno interrompido por trava (${dedupAbortTool}) e a síntese falhou — relatando só o estado factual: ${resumoPorFerramenta(cycleHistory)}`);
+            text = buildInterruptionNotice(cycleHistory);
+            semResposta = true;
+        } else if ((!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?') && (lastBestContentAntesDaAcao || !lastBestContent) && cycleHistory.length > 0) {
+            log.warn(`[${this.ts()}] [FALLBACK] Síntese vazia e nenhum texto depois da ação — relatando só o estado factual`);
             text = buildNoSynthesisNotice(cycleHistory);
+            semResposta = true;
         } else if ((!text || text === 'Desculpe, não consegui gerar uma resposta. Pode reformular a pergunta?') && lastBestContent) {
             log.warn(`[${this.ts()}] [FALLBACK] Final synthesis empty — using lastBestContent (${lastBestContent.length} chars)`);
             text = lastBestContent;
@@ -3324,7 +3366,9 @@ export class AgentLoop {
         this.persistTrace(trace, stepCount, stepCount >= maxSteps ? 'max_iterations' : 'completed', text, channelContext);
         // removed: this.activeTurns.delete(conversationId);
 
-        return await this.commitResponse(text, userText, trace, conversationId, turnSignal, toolFailureCount, channelContext);
+        const saida = await this.commitResponse(text, userText, trace, conversationId, turnSignal, toolFailureCount, channelContext);
+        if (semResposta) this.getTurnState(conversationId).naoConcluido = 'sem_resposta';
+        return saida;
     }
 
     /**
@@ -3647,14 +3691,15 @@ export class AgentLoop {
                 if (atomicGroup) {
                     const agCount = (groupCallCount.get(atomicGroup) ?? 0) + 1;
                     groupCallCount.set(atomicGroup, agCount);
-                    if (agCount >= MAX_GROUP_CALLS && !dedupAbort) {
+                    const agSemNovidade = sameToolTracker.recordGroup(atomicGroup, resolvedToolName, resolvedArgs.action, result.success, String(result.output ?? ''));
+                    if (agSemNovidade >= MAX_GROUP_CALLS && !dedupAbort) {
                         log.warn(
                             `[${this.ts()}] [SAFETY-GUARD] type=tool_group_loop reason=group_limit ` +
-                            `value=${agCount} threshold=${MAX_GROUP_CALLS} group=${atomicGroup}`
+                            `value=${agSemNovidade} threshold=${MAX_GROUP_CALLS} group=${atomicGroup} calls=${agCount}`
                         );
                         loopMessages.push({
                             role: 'system',
-                            content: `[LOOP DE GRUPO] O grupo "${atomicGroup}" foi usado ${agCount} vezes. Responda com os dados disponíveis.`,
+                            content: `[LOOP DE GRUPO] ${agSemNovidade} chamadas do grupo "${atomicGroup}" falharam ou não trouxeram nada novo. Responda com os dados disponíveis.`,
                         });
                         dedupAbort = true;
                         dedupAbortTool = `group:${atomicGroup}:loop`;
@@ -4181,15 +4226,16 @@ export class AgentLoop {
         if (toolGroup) {
             const gCount = (groupCallCount.get(toolGroup) ?? 0) + 1;
             groupCallCount.set(toolGroup, gCount);
-            if (gCount >= MAX_GROUP_CALLS && !dedupAbort) {
+            const gSemNovidade = sameToolTracker.recordGroup(toolGroup, resolvedToolName, resolvedArgs.action, result.success, String(result.output ?? ''));
+            if (gSemNovidade >= MAX_GROUP_CALLS && !dedupAbort) {
                 log.warn(
                     `[${this.ts()}] [SAFETY-GUARD] type=tool_group_loop reason=group_limit ` +
-                    `value=${gCount} threshold=${MAX_GROUP_CALLS} group=${toolGroup}`
+                    `value=${gSemNovidade} threshold=${MAX_GROUP_CALLS} group=${toolGroup} calls=${gCount}`
                 );
                 loopMessages.push({
                     role: 'system',
-                    content: `[LOOP DE GRUPO] O grupo de ferramentas "${toolGroup}" foi usado ${gCount} vezes neste turno. ` +
-                        `Interrompendo. Responda com os dados disponíveis em memória.`,
+                    content: `[LOOP DE GRUPO] ${gSemNovidade} chamadas do grupo de ferramentas "${toolGroup}" falharam ou não trouxeram nada novo neste turno. ` +
+                        `Interrompendo. Responda com os dados já obtidos.`,
                 });
                 dedupAbort = true;
                 dedupAbortTool = `group:${toolGroup}:loop`;

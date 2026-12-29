@@ -46,7 +46,7 @@ import { composeSessionKey, parseSessionKey, fromFileSafeId, toFileSafeId } from
 import { SessionContext } from '../session/SessionContext';
 import { ClassificationMemory } from '../memory/ClassificationMemory';
 import { DecisionMemory } from '../memory/DecisionMemory';
-import { SchedulerService, textoDoLembreteNoHorario, pedidoDaTarefaAgendada, entregarAvisoDoDisparo } from '../services/SchedulerService';
+import { SchedulerService, textoDoLembreteNoHorario, pedidoDaTarefaAgendada, rodarDisparo, entregarAvisoDoDisparo } from '../services/SchedulerService';
 import { ResponsabilidadesStore } from '../services/ResponsabilidadesStore';
 import { VigiaDasFontes } from '../services/VigiaDasFontes';
 import { EntregaDosAvisos } from '../services/EntregaDosAvisos';
@@ -710,7 +710,7 @@ export class AgentController {
         this.eventBusUnsubscribe = this._eventBus.onAny(async (event: AppEvent) => {
             if (event.type !== EventTypes.SCHEDULER_TRIGGER) return;
             try {
-                const { chatId, channel, prompt, taskId, entregaDireta, paraOPainel } = event.payload as {
+                const { chatId, channel, prompt, taskId, label, entregaDireta, paraOPainel } = event.payload as {
                     chatId: string; channel: string; prompt: string; taskId: number; actionType: string; label: string; entregaDireta?: string; paraOPainel?: boolean;
                 };
                 // ADR-049, T8: o painel não tem push; o aviso fica gravado e o painel mostra a notificação do sistema. A
@@ -753,7 +753,8 @@ export class AgentController {
                 // Na fila da conversa, como uma mensagem: dois disparos no mesmo minuto rodam um depois do outro.
                 const aceito = this.messageBus.enfileirarNaConversa({ channel, userId: chatId }, async () => {
                   try {
-                    const result = await executarNaConversa(composeSessionKey({ channel, userId: chatId }), () => this.agentLoop.process(chatId, prompt, chatId, schedulerContext));
+                    const result = await rodarDisparo(prompt, label, pedido =>
+                        executarNaConversa(composeSessionKey({ channel, userId: chatId }), () => this.agentLoop.process(chatId, pedido, chatId, schedulerContext)));
                     // Turno que não passa pela fila (objetivo retomado) ainda pode ocupar a trava: a recusa não é um aviso.
                     if (typeof result !== 'string' && result.concurrentTurnRejected) throw new Error('outro turno ocupava a conversa; a tarefa não rodou');
                     const texto = typeof result === 'string' ? result : result.text;

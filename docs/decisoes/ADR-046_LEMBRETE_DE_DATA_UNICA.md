@@ -345,3 +345,8 @@ descartado: seria regex decidindo semântica, e em um idioma só.
 quando o canal confirma; aí entra no histórico. A política é a da fila das responsabilidades (ADR-056, RD-4 e P13): nova
 tentativa em 1 min, dobrando até 30, sem desistir; cópia no painel depois de 3 falhas; o reenvio diz de quando é o aviso e, com
 resultado desconhecido, que ele pode ter chegado antes. Canal que não envia por conta própria (WhatsApp, Signal): direto ao painel.
+
+**Disparo que não executou nada (S599, 28/12/2026).** Em produção, o modelo escreveu avisos inventados sem rodar o script; o juiz
+barrou, e a rodada se perdeu. O turno que não cumpriu o pedido agora devolve `naoConcluido`. Com `sem_execucao` (nenhuma ferramenta
+foi pedida), o disparo é refeito uma vez; se alguma já rodou, não é, para não repetir efeito. O que ainda assim não se cumpriu sai
+com o nome da tarefa.
