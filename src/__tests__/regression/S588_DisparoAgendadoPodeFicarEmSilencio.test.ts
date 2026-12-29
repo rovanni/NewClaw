@@ -57,7 +57,7 @@ function assert(c: boolean, m: string, d?: unknown): void {
     // A ligação: o disparo do agente passa pelas duas funções.
     const fonte = fs.readFileSync(path.join(__dirname, '../../core/AgentController.ts'), 'utf-8');
     assert(/prompt = pedidoDaTarefaAgendada\(params\.message \|\| task\.label\)/.test(fonte), 'a tarefa custom usa o pedido com a regra de entrega');
-    assert(/agentLoop\.process\(chatId, prompt, chatId, schedulerContext\)[\s\S]{0,600}await entregarAvisoDoDisparo\(/.test(fonte), 'a resposta do agente só sai por entregarAvisoDoDisparo');
+    assert(/agentLoop\.process\(chatId, pedido, chatId, schedulerContext\)[\s\S]{0,600}await entregarAvisoDoDisparo\(/.test(fonte), 'a resposta do agente só sai por entregarAvisoDoDisparo');
 
     // Dois disparos no mesmo minuto: um depois do outro, os dois rodam, e outra conversa não espera.
     const bus = new MessageBus({ process: async () => 'ok' } as never, {} as never);

@@ -413,6 +413,12 @@ export interface ProcessedResult {
      * (issue 053). Mesmo motivo de `groundingBlock`: num goal essa frase virava o output do step.
      */
     providerFailure?: ProviderFailure;
+    /**
+     * O turno terminou sem cumprir o pedido, e `text` só explica isso (S599). `sem_execucao`: a resposta afirmava uma ação e
+     * nenhuma ferramenta foi pedida — refazer o turno não repete efeito. `sem_resposta`: as ferramentas rodaram, mas o modelo não
+     * escreveu a resposta.
+     */
+    naoConcluido?: 'sem_execucao' | 'sem_resposta';
 }
 
 /** O provedor de LLM não respondeu ao turno (issue 053). */

@@ -58,9 +58,9 @@ async function main(): Promise<void> {
     {
         const r = await rodar({ dedupAbort: true, llmContent: '' });
         assert(r.text !== NARRACAO && !r.text.includes('Executando agora'), 'a narração do LLM não é a resposta final', r.text);
-        assert(r.text.includes('Execução interrompida'), 'informa que a execução foi interrompida', r.text);
-        assert(r.text.includes('exec_command (2 com sucesso, 1 com erro)') && r.text.includes('write (1 com sucesso)'), 'relata só o estado factual (contagem por ferramenta)', r.text);
-        assert(/não foi possível concluir/i.test(r.text), 'diz que o pedido não foi concluído', r.text);
+        assert(r.text.startsWith('Parei antes de concluir'), 'informa que parou antes do fim', r.text);
+        assert(r.text.includes('Fiz 4 consultas e ações (1 com falha)') && !/exec_command|loop|trava/.test(r.text), 'relata só o estado factual, sem nome de ferramenta nem de trava (S599)', r.text);
+        assert(/não cheguei à resposta/.test(r.text), 'diz que o pedido não foi concluído', r.text);
     }
 
     console.log('\n=== S298.2 — trava + síntese OK → a síntese é usada, mesmo com narração > 100 chars ===');
@@ -90,8 +90,8 @@ async function main(): Promise<void> {
 
     console.log('\n=== S298.4 — buildInterruptionNotice: sem ferramentas concluídas ===');
     {
-        const t = buildInterruptionNotice([], 'exec_command:loop');
-        assert(t.includes('Nenhuma ferramenta chegou a ser concluída'), 'não inventa progresso', t);
+        const t = buildInterruptionNotice([]);
+        assert(t.includes('Nada chegou a ser feito'), 'não inventa progresso', t);
     }
 
     console.log(`\nS298 RESULTADO: ${passed} passou | ${failed} falhou`);

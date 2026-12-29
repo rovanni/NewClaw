@@ -11,6 +11,7 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import { createLogger } from '../shared/AppLogger';
+import type { ProcessedResult } from '../loop/agentLoopTypes';
 const log = createLogger('Schedulerservice');
 
 export interface ScheduledTask {
@@ -182,6 +183,25 @@ export function pedidoDaTarefaAgendada(instrucao: string): string {
 export function avisoDoDisparo(texto: string): string | undefined {
     const resto = texto.split(MARCA_SEM_AVISO).join('').trim();
     return /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(resto) ? resto : undefined;
+}
+
+/**
+ * Roda o turno de um disparo (S599, 28/12/2026). O turno que não executou nada é refeito uma vez: em produção, o modelo escreveu
+ * três avisos inventados sem rodar o script; o juiz barrou, e a rodada se perdeu. Só `sem_execucao`: nenhuma ferramenta foi
+ * pedida, então refazer não repete efeito. O que ainda assim não se cumpriu sai com o nome da tarefa, para a pessoa saber qual foi.
+ */
+export async function rodarDisparo(
+    pedido: string,
+    tarefa: string,
+    rodar: (pedido: string) => Promise<string | ProcessedResult>,
+): Promise<string | ProcessedResult> {
+    const naoConcluido = (r: string | ProcessedResult) => typeof r === 'string' ? undefined : r.naoConcluido;
+    let r = await rodar(pedido);
+    if (naoConcluido(r) === 'sem_execucao') {
+        log.warn(`disparo de "${tarefa}" não executou nada; tentando mais uma vez`);
+        r = await rodar(`${pedido}\n\n[SEGUNDA TENTATIVA: na primeira, a resposta foi escrita sem executar nada e foi descartada. Execute a instrução com as ferramentas e responda só com o resultado delas.]`);
+    }
+    return typeof r !== 'string' && r.naoConcluido ? { ...r, text: `⚠️ Tarefa agendada "${tarefa}": ${r.text}` } : r;
 }
 
 /** Entrega o aviso, quando há um. `false`: disparo em silêncio. Quem entrega grava no histórico, quando o aviso chega. */
